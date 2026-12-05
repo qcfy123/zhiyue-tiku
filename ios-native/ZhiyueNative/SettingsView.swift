@@ -335,7 +335,7 @@ struct SettingsView: View {
             HStack {
                 Text("版本")
                 Spacer()
-                Text("原生 1.0.2 · 数据格式 v2").foregroundColor(.secondary)
+                Text("原生 1.0.1 (build 2) · 数据格式 v2").foregroundColor(.secondary)
             }
             .font(.footnote)
         }
