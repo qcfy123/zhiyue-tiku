@@ -20,6 +20,7 @@ struct QuizView: View {
     @State private var showNav = false
     @State private var showSubmitAlert = false
     @State private var result: ExamRecord?
+    @State private var aiCtx: AIContext?
 
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -33,6 +34,9 @@ struct QuizView: View {
                 ResultView(record: rec, onDone: { dismiss() }, onRetry: { restart() })
             } else {
                 quizBody
+                    .sheet(item: $aiCtx) { ctx in
+                        AITutorView(ctx: ctx, settings: store.settings)
+                    }
             }
         }
         .onAppear(perform: prepare)
@@ -287,6 +291,18 @@ struct QuizView: View {
                     .font(.caption2)
                     .foregroundColor(.green)
             }
+            Button {
+                aiCtx = AIContext(question: q,
+                                  userAnswer: answers[q.id] ?? "",
+                                  label: "第 " + String(index + 1) + " 题",
+                                  answerText: r.answerDisplay)
+            } label: {
+                Label(store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
+                      systemImage: "sparkles")
+                    .font(.footnote)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

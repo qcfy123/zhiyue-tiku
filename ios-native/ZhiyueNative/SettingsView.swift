@@ -10,6 +10,12 @@ struct SettingsView: View {
     @State private var working = false
     @State private var showRestore = false
     @State private var restoreMsg: String?
+    @State private var aiKeyInput = ""
+    @State private var aiKeySaved = false
+    @State private var aiMsg = ""
+    @State private var aiModels: [String] = []
+    @State private var showModels = false
+    @State private var aiWorking = false
 
     var body: some View {
         NavigationStack {
@@ -19,6 +25,7 @@ struct SettingsView: View {
                 examSection
                 gradingSection
                 wrongSection
+                aiSection
                 syncSection
                 dataSection
             }
@@ -31,7 +38,33 @@ struct SettingsView: View {
             .onAppear {
                 if !loaded {
                     draft = store.settings
+                    aiKeySaved = !AIKeyStore.load().isEmpty
                     loaded = true
+                }
+            }
+            .sheet(isPresented: $showModels) {
+                NavigationStack {
+                    List(aiModels, id: \.self) { m in
+                        Button {
+                            draft.ai.model = m
+                            showModels = false
+                        } label: {
+                            HStack {
+                                Text(m).font(.footnote)
+                                Spacer()
+                                if draft.ai.model == m {
+                                    Image(systemName: "checkmark").font(.footnote)
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("选择模型")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { showModels = false }
+                        }
+                    }
                 }
             }
             .fileImporter(isPresented: $showRestore,
@@ -138,6 +171,83 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: AI 辅导
+
+    private var aiSection: some View {
+        Section {
+            Picker("接口格式", selection: $draft.ai.format) {
+                ForEach(Array(AIClient.formats.enumerated()), id: \.offset) { pair in
+                    Text(pair.element.name).tag(pair.element.id)
+                }
+            }
+            TextField("Base URL（留空用默认）", text: $draft.ai.base)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+                .keyboardType(.URL)
+            Text("实际请求：" + aiBaseShown)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            TextField("模型名，如 gpt-4o-mini", text: $draft.ai.model)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+            Button {
+                fetchModels()
+            } label: {
+                Label(aiWorking ? "正在请求…" : "抓取模型列表", systemImage: "arrow.down.circle")
+            }
+            .disabled(aiWorking)
+            HStack {
+                SecureField("API Key（只存本机钥匙串）", text: $aiKeyInput)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+                Button("保存") {
+                    let v = aiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let ok = AIKeyStore.save(v)
+                    if ok {
+                        aiKeySaved = !v.isEmpty
+                        aiMsg = v.isEmpty ? "已清除本机 Key" : "Key 已写入钥匙串"
+                        aiKeyInput = ""
+                    } else {
+                        aiMsg = "写入钥匙串失败，检查设备是否设置了锁屏密码"
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            Text(aiKeySaved ? "Key 状态：已保存" : "Key 状态：未保存")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Stepper(value: $draft.ai.temperature, in: 0...2, step: 0.1) {
+                Text("温度 " + String(format: "%.1f", draft.ai.temperature))
+            }
+            Text("人设 / 讲解要求")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            TextEditor(text: $draft.ai.system)
+                .frame(minHeight: 92)
+                .font(.footnote)
+            Button {
+                testAI()
+            } label: {
+                Label("测试一下", systemImage: "bolt.horizontal.circle")
+            }
+            .disabled(aiWorking)
+            if !aiMsg.isEmpty {
+                Text(aiMsg).font(.caption).foregroundColor(.secondary)
+            }
+        } header: {
+            Text("AI 辅导")
+        } footer: {
+            Text("配好之后，练习判分卡、成绩单的每一题、错题详情里都会出现「AI 讲解」，可以连续追问。Key 只存本机钥匙串，导出备份和云同步都不会带上它；换设备需要重新填一次。")
+        }
+    }
+
+    private var aiBaseShown: String {
+        var s = draft.ai.base.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { s = AIClient.defaultBase(draft.ai.format) }
+        return s
+    }
+
     // MARK: 同步
 
     private var syncSection: some View {
@@ -225,13 +335,49 @@ struct SettingsView: View {
             HStack {
                 Text("版本")
                 Spacer()
-                Text("原生 1.0.1 · 数据格式 v2").foregroundColor(.secondary)
+                Text("原生 1.0.2 · 数据格式 v2").foregroundColor(.secondary)
             }
             .font(.footnote)
         }
     }
 
     // MARK: 动作
+
+    private func fetchModels() {
+        store.settings = draft
+        store.save()
+        aiWorking = true
+        aiMsg = ""
+        let client = AIClient(cfg: draft.ai, key: AIKeyStore.load())
+        Task {
+            do {
+                let list = try await client.models()
+                aiModels = list
+                aiMsg = "拿到 " + String(list.count) + " 个模型，点一个填进去"
+                showModels = true
+            } catch {
+                aiMsg = "抓取失败：" + error.localizedDescription
+            }
+            aiWorking = false
+        }
+    }
+
+    private func testAI() {
+        store.settings = draft
+        store.save()
+        aiWorking = true
+        aiMsg = "正在请求模型…"
+        let client = AIClient(cfg: draft.ai, key: AIKeyStore.load())
+        Task {
+            do {
+                let reply = try await client.ping()
+                aiMsg = "✓ 通了，模型回：" + reply
+            } catch {
+                aiMsg = "✗ " + error.localizedDescription
+            }
+            aiWorking = false
+        }
+    }
 
     private func applyDraft() {
         store.settings = draft

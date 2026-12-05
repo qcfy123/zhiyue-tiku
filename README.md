@@ -48,6 +48,7 @@
 | 错题集 | 自动收集（可关闭）+ 手动添加；按题型归档；支持从错题重练 |
 | 成绩记录 | 每次作答存档，含得分、正确率、用时、逐题明细 |
 | 题目解析 | 每题可带解析；可接入 AI 做逐题讲解 |
+| AI 辅导 | 题干 + 你的作答 + 标准答案一起发给模型，逐题讲考点与错因，可连续追问；网页版 Key 存加密保险库，原生版存系统钥匙串 |
 | 云同步 | iCloud 云盘三形态：iOS 应用内、桌面浏览器文件夹授权、导出数据包 |
 | 外观 | 浅色 / 深色主题；手机、平板、电脑自适应；刘海屏安全区适配 |
 | 打包 | 内置 iOS 工程与 GitHub Actions 工作流，Windows 也能出 ipa |
@@ -251,7 +252,14 @@ WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`），随时
 | 同步 | iCloud（走网页里的 Cloud 抽象） | 本机为主 + WebDAV（URLSession 直连，无需中转） |
 | 出包 | `.github/workflows/build-ipa.yml` | `.github/workflows/build-native-ipa.yml` |
 
-原生版覆盖网页版的全部功能：题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、错题集（自动收集 / 掌握标记 / 按题型筛选）、成绩记录与逐题明细、设置项（主题、字号、乱序、判分规则、错题上限）、WebDAV 上传下载。
+原生版覆盖网页版的全部功能：题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、错题集（自动收集 / 掌握标记 / 按题型筛选）、成绩记录与逐题明细、设置项（主题、字号、乱序、判分规则、错题上限）、WebDAV 上传下载、AI 讲解。
+
+AI 讲解在原生版里是「设置 → AI 辅导」+ 三处入口（练习判分卡、成绩单逐题、错题详情）：
+
+- 三种接口格式与网页版一致：通用 OpenAI 兼容（`/chat/completions`）、DeepSeek 官方、百炼 qwen 原生（`/services/aigc/text-generation/generation`，带 `X-DashScope-SSE`）；Base URL 留空即用各家默认值。
+- 模型列表可一键抓取（先试 `base/models`，非 qwen 再试 `base/v1/models`），也可手填；温度 0–2 可调；系统人设可改。
+- 请求走 `URLSession.shared.bytes(for:)` 逐行读 SSE，增量渲染到气泡里，可以接着追问，回答支持长按复制。
+- API Key 存系统钥匙串（service `com.zhiyue.tiku.ai`），不进 `data.json`、不进备份、不随 WebDAV 同步，换设备需要重填一次。
 
 判分引擎与网页版逐条对齐：填空全角转半角、中文标点归一、忽略大小写与空格、按空给分、宽松包含匹配；多选漏选半分；判断接受 `A/B`；简答按关键词命中率或阈值给分，也可切纯人工批阅。
 
@@ -373,6 +381,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | v2.6 | 恢复 WebDAV 作为第二个同步后端（与 iCloud 并存、共用目录）；修同步卡片与设置项联动 |
 | 原生 1.0 | SwiftUI 全原生重写：同一套判分引擎、题库 / 错题 / 记录 / 设置四页、WebDAV 同步、独立出包工作流 |
 | 原生 1.0.1 | Bundle ID 与网页壳对齐（`com.zhiyue.tiku`，可覆盖升级安装）；同步设置去掉原生版无意义的 CORS 中转项 |
+| 原生 1.0.2 | 补齐 AI 讲解：三种接口格式、SSE 流式渲染、连续追问、模型列表抓取、Keychain 存 Key；`Settings` 改为宽容解码，旧数据与网页版备份不再因缺键整体回落 |
 
 ## 文件清单
 

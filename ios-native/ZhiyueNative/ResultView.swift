@@ -2,9 +2,13 @@ import SwiftUI
 import UIKit
 
 struct ResultView: View {
+    @EnvironmentObject var store: Store
+
     let record: ExamRecord
     var onDone: () -> Void
     var onRetry: (() -> Void)? = nil
+
+    @State private var aiCtx: AIContext?
 
     private var pct: Double {
         record.fullScore > 0 ? record.gotScore / record.fullScore : 0
@@ -50,6 +54,25 @@ struct ResultView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("成绩单")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $aiCtx) { ctx in
+            AITutorView(ctx: ctx, settings: store.settings)
+        }
+    }
+
+    /// 记录里只存了题干，能反查到原题就带上选项与解析，反查不到就拼一道最小题目。
+    private func lookup(_ it: RecordItem) -> Question {
+        if let p = store.papers.first(where: { $0.id == record.paperId }),
+           let q = p.questions.first(where: { $0.id == it.id }) { return q }
+        for p in store.papers {
+            if let q = p.questions.first(where: { $0.id == it.id }) { return q }
+        }
+        return Question(id: it.id,
+                        type: it.type,
+                        question: it.question,
+                        options: [],
+                        answer: it.answerDisplay,
+                        score: it.full,
+                        explanation: "")
     }
 
     private var scoreCard: some View {
@@ -128,6 +151,15 @@ struct ResultView: View {
                             : (it.correct == false ? "xmark.circle.fill" : "questionmark.circle"))
                 .foregroundColor(it.correct == true ? .green : (it.correct == false ? .red : .orange))
                 .font(.footnote)
+            Button {
+                aiCtx = AIContext(question: lookup(it),
+                                  userAnswer: it.userAnswer,
+                                  label: "第 " + String(i + 1) + " 题",
+                                  answerText: it.answerDisplay)
+            } label: {
+                Image(systemName: "sparkles").font(.footnote)
+            }
+            .buttonStyle(.borderless)
         }
         .padding(.vertical, 3)
     }
