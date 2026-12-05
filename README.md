@@ -267,6 +267,16 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 或在 Actions 里跑「构建 iOS 原生安装包」，产物是 `ZhiyueNative-unsigned.ipa`。
 
+### 装到手机（手上没有 Mac 也行）
+
+1. 打开仓库 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`。
+2. 解压得到 `ZhiyueNative-unsigned.ipa`（约 520 KB，内部 `Payload/ZhiyueNative.app` 可执行文件 2.2 MB）。
+3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
+4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
+5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
+
+已核对的产物信息：Bundle ID `com.zhiyue.tiku.native`，最低系统 iOS 16.0，支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
+
 ## 目录结构
 
 ```
