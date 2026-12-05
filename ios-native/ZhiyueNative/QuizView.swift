@@ -420,7 +420,7 @@ struct QuizView: View {
     private func restart() {
         result = nil
         answers = [:]
-        revealed = [:]
+        revealed = []
         flagged = []
         index = 0
         elapsed = 0
