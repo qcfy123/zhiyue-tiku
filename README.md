@@ -275,7 +275,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
 
-已核对的产物信息：Bundle ID `com.zhiyue.tiku.native`，最低系统 iOS 16.0，支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
+已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 16.0，支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
 
 ## 目录结构
 
