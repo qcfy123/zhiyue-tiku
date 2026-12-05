@@ -158,10 +158,7 @@ struct SettingsView: View {
                 TextField("云端根目录", text: $draft.sync.davRoot)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
-                TextField("CORS 中转（可选）", text: $draft.sync.davProxy)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
-                Text("原生版用 URLSession 直连 WebDAV，不需要中转；这一项只为与网页版备份保持一致而保留。坚果云请在「安全选项」里生成应用密码。")
+                Text("原生版用系统网络层直连 WebDAV，不受浏览器跨域限制，也不需要中转。坚果云请先在「安全选项 → 添加应用密码」生成一个应用密码填入上面。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
