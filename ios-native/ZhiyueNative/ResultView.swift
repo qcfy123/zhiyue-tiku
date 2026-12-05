@@ -27,7 +27,7 @@ struct ResultView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .background(Color(.secondarySystemGroupedBackground))
+                .paneBG()
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 VStack(spacing: 10) {
@@ -51,7 +51,7 @@ struct ResultView: View {
             }
             .padding(16)
         }
-        .background(Color(.systemGroupedBackground))
+        .pageBG()
         .navigationTitle("成绩单")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $aiCtx) { ctx in
@@ -116,7 +116,7 @@ struct ResultView: View {
         }
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
@@ -133,9 +133,9 @@ struct ResultView: View {
             Text(String(i + 1))
                 .font(.caption.bold())
                 .frame(width: 22, height: 22)
-                .background(Circle().fill(Color(.tertiarySystemFill)))
+                .background(Circle().fill(store.pal.fill))
             VStack(alignment: .leading, spacing: 3) {
-                Text(it.question).font(.subheadline).lineLimit(2)
+                MarkupText(raw: it.question).font(.subheadline).lineLimit(2)
                 HStack(spacing: 6) {
                     Text(it.type.short).font(.caption2).foregroundColor(.secondary)
                     Text(String(format: "%.1f/%.0f", it.got, it.full))

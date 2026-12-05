@@ -1,0 +1,59 @@
+{
+  "name": "HTML 标记回归测试",
+  "questions": [
+    {
+      "id": "m1",
+      "type": "single",
+      "question": "<br>1|工作日|晴|有|是<br>2|休息日|阴|无|否<br>3|工作日|雨|有|是",
+      "options": [
+        "照常",
+        "顺延",
+        "取消",
+        "视情况"
+      ],
+      "answer": "A",
+      "score": 5,
+      "explanation": "表格三行的第一列都是「星期」，说明按工作日/休息日排班。"
+    },
+    {
+      "id": "m2",
+      "type": "fill",
+      "question": "水的化学式是 H<sub>2</sub>O，勾股定理写作 a<sup>2</sup>+b<sup>2</sup>=c<sup>2</sup>，请写出 H<sub>2</sub>O 中氢的原子个数：___",
+      "answer": "2",
+      "score": 5,
+      "explanation": "下标 2 表示两个氢原子。"
+    },
+    {
+      "id": "m3",
+      "type": "judge",
+      "question": "HTML 实体 &nbsp; 表示一个不换行空格，&lt; 表示小于号。",
+      "options": [],
+      "answer": "true",
+      "score": 5,
+      "explanation": "实体解码后应显示为空格与 <。"
+    },
+    {
+      "id": "m4",
+      "type": "single",
+      "question": "下面这张图是哪种数据结构？<br><img src=\"https://upload.wikimedia.org/wikipedia/commons/thumb/8/83/Binary_tree.svg/240px-Binary_tree.svg.png\">",
+      "options": [
+        "链表",
+        "二叉树",
+        "栈",
+        "队列"
+      ],
+      "answer": "B",
+      "score": 5,
+      "explanation": "图示为二叉树。"
+    },
+    {
+      "id": "m5",
+      "type": "short_answer",
+      "question": "请用一句话说明 <b>加粗</b> 与 <i>斜体</i> 在原生版里的显示方式。",
+      "options": [],
+      "answer": "去掉标签|保留文字",
+      "score": 10,
+      "explanation": "原生版会剥离标签，只留文字。"
+    }
+  ]
+}

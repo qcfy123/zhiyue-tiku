@@ -21,6 +21,8 @@ struct QuizView: View {
     @State private var showSubmitAlert = false
     @State private var result: ExamRecord?
     @State private var aiCtx: AIContext?
+    @State private var aiBusy = Set<String>()
+    @State private var aiOverrides: [String: GradeResult] = [:]
 
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -71,7 +73,7 @@ struct QuizView: View {
             }
             footer
         }
-        .background(Color(.systemGroupedBackground))
+        .pageBG()
         .navigationTitle(isPractice ? "练习模式" : "考试模式")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -99,7 +101,7 @@ struct QuizView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
     }
 
     private var footer: some View {
@@ -125,7 +127,7 @@ struct QuizView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
     }
 
     // MARK: 题卡
@@ -135,7 +137,7 @@ struct QuizView: View {
             HStack(spacing: 8) {
                 Text("第 " + String(index + 1) + " 题")
                     .font(.subheadline.bold())
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(store.pal.primary)
                 Chip(text: q.type.short)
                 Chip(text: String(format: "%.0f 分", q.score > 0 ? q.score : 5))
                 Spacer(minLength: 4)
@@ -149,10 +151,11 @@ struct QuizView: View {
                 .foregroundColor(flagged.contains(q.id) ? .orange : .secondary)
             }
 
-            Text(q.question)
-                .font(.system(size: store.settings.fontSize, weight: .medium))
+            MarkupText(raw: q.question, size: store.settings.fontSize, weight: .medium, imageHint: false)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            MarkupImages(raw: q.question)
 
             switch q.type {
             case .single, .multi:
@@ -186,7 +189,7 @@ struct QuizView: View {
                 TextEditor(text: binding(q))
                     .frame(minHeight: 120)
                     .padding(6)
-                    .background(Color(.tertiarySystemGroupedBackground))
+                    .background(store.pal.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .disabled(revealed.contains(q.id))
             }
@@ -196,11 +199,19 @@ struct QuizView: View {
             }
 
             if revealed.contains(q.id) {
+                if aiBusy.contains(q.id) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("🤖 AI 正在复核本题…")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
                 feedbackCard(q)
             }
         }
         .padding(16)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
@@ -212,11 +223,34 @@ struct QuizView: View {
     private func confirmButton(_ q: Question) -> some View {
         Button {
             revealed.insert(q.id)
+            runAIReview(q)
         } label: {
             Label("确认本题并看解析", systemImage: "checkmark.circle")
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
+        .disabled(aiBusy.contains(q.id))
+    }
+
+    /// 练习态「确认本题」后：先亮本地判分，再让 AI 复核这一题，结论覆盖到判分卡并随交卷落库。
+    private func runAIReview(_ q: Question) {
+        let ua = answers[q.id] ?? ""
+        let local = Grader(store.settings.grading).grade(q, ua)
+        guard AIGrade.eligible(q, local, settings: store.settings) else { return }
+        aiBusy.insert(q.id)
+        Task { @MainActor in
+            // 错题统一在交卷时按 overrides 收集，练习中不重复计数。
+            if let r = await AIGrade.review(q, userAnswer: ua, local: local, settings: store.settings) {
+                aiOverrides[q.id] = r
+            }
+            aiBusy.remove(q.id)
+        }
+    }
+
+    /// 本地判分；本题已由 AI 复核过就用 AI 的结果。
+    private func effectResult(_ q: Question) -> GradeResult {
+        if let r = aiOverrides[q.id] { return r }
+        return Grader(store.settings.grading).grade(q, answers[q.id] ?? "")
     }
 
     private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
@@ -227,10 +261,9 @@ struct QuizView: View {
                 Text(String(letter))
                     .font(.system(size: 13, weight: .bold))
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(chosen ? Color.accentColor : Color(.tertiarySystemFill)))
+                    .background(Circle().fill(chosen ? store.pal.primary : store.pal.fill))
                     .foregroundColor(chosen ? .white : .primary)
-                Text(text)
-                    .font(.system(size: store.settings.fontSize))
+                MarkupText(raw: text, size: store.settings.fontSize)
                     .foregroundColor(.primary)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -240,11 +273,11 @@ struct QuizView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(chosen ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground))
+                    .fill(chosen ? store.pal.primary.opacity(0.12) : store.pal.surface2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(chosen ? Color.accentColor : Color(.separator), lineWidth: 1)
+                    .stroke(chosen ? store.pal.primary : Color(.separator), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -252,7 +285,7 @@ struct QuizView: View {
     }
 
     private func feedbackCard(_ q: Question) -> some View {
-        let r = Grader(store.settings.grading).grade(q, answers[q.id] ?? "")
+        let r = effectResult(q)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: r.needManual ? "person.crop.circle.badge.questionmark"
@@ -273,16 +306,16 @@ struct QuizView: View {
             }
             HStack(alignment: .top, spacing: 6) {
                 Text("正确答案").font(.caption).foregroundColor(.secondary)
-                Text(r.answerDisplay).font(.footnote.weight(.semibold))
+                MarkupText(raw: r.answerDisplay).font(.footnote.weight(.semibold))
             }
             HStack(alignment: .top, spacing: 6) {
                 Text("你的作答").font(.caption).foregroundColor(.secondary)
-                Text(r.userDisplay).font(.footnote)
+                MarkupText(raw: r.userDisplay).font(.footnote)
             }
             if store.settings.practice.showExplanation && !q.explanation.isEmpty {
                 Divider()
                 Text("解析").font(.caption).foregroundColor(.secondary)
-                Text(q.explanation)
+                MarkupText(raw: q.explanation)
                     .font(.footnote)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -306,7 +339,7 @@ struct QuizView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.tertiarySystemGroupedBackground))
+        .background(store.pal.surface2)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
@@ -346,10 +379,10 @@ struct QuizView: View {
     }
 
     private func cellColor(_ q: Question, current: Bool) -> Color {
-        if current { return .accentColor }
+        if current { return store.pal.primary }
         if flagged.contains(q.id) { return .orange.opacity(0.25) }
-        if answered(q) { return Color.accentColor.opacity(0.16) }
-        return Color(.tertiarySystemFill)
+        if answered(q) { return store.pal.primary.opacity(0.16) }
+        return store.pal.fill
     }
 
     private func cellText(_ q: Question, current: Bool) -> Color {
@@ -456,9 +489,35 @@ struct QuizView: View {
         guard result == nil else { return }
         var p = paper
         p.questions = session
-        let rec = store.submit(paper: p, mode: mode, answers: answers, startAt: startAt, usedSec: elapsed)
-        result = rec
-        store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")
+        let qs = session
+        let ans = answers
+        let sec = elapsed
+        Task { @MainActor in
+            // 交卷前先把「填空 / 大题」交给 AI 复核，结论以 override 形式一次性并入判分。
+            var overrides: [String: GradeResult] = [:]
+            var pending = 0
+            for q in qs {
+                let ua = ans[q.id] ?? ""
+                let local = Grader(store.settings.grading).grade(q, ua)
+                if AIGrade.eligible(q, local, settings: store.settings) { pending += 1 }
+            }
+            if pending > 0 {
+                store.toast("🤖 AI 正在复核 " + String(pending) + " 道主观题…")
+            }
+            for q in qs {
+                let ua = ans[q.id] ?? ""
+                let local = Grader(store.settings.grading).grade(q, ua)
+                guard AIGrade.eligible(q, local, settings: store.settings) else { continue }
+                if let r = await AIGrade.review(q, userAnswer: ua, local: local, settings: store.settings) {
+                    overrides[q.id] = r
+                }
+            }
+            let rec = store.submit(paper: p, mode: mode, answers: ans,
+                                   startAt: startAt, usedSec: sec, overrides: overrides)
+            aiOverrides.merge(overrides) { a, _ in a }
+            result = rec
+            store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")
+        }
     }
 
     // MARK: 组卷（乱序 + 选项重排并同步重映射答案）

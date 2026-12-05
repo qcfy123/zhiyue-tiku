@@ -9,7 +9,9 @@ struct ZhiyueNativeApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                .preferredColorScheme(store.settings.theme == "dark" ? .dark : (store.settings.theme == "light" ? .light : nil))
+                .environment(\.pal, store.pal)
+                .tint(store.pal.primary)
+                .preferredColorScheme(store.settings.theme == "auto" ? nil : (store.pal.dark ? .dark : .light))
         }
     }
 }

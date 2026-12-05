@@ -32,6 +32,38 @@ struct GradingCfg: Codable {
     var shortGiveMode = "ratio"
     var shortPassRatio = 60.0
     var keywordSplit = "auto"
+
+    // AI 复核（与网页版同名同义）
+    var aiFill = false
+    var aiShort = false
+    var aiReviewMode = "rescue"   // rescue 只复核判错的题 / always 全部交 AI
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case fillIgnoreCase, fillIgnoreSpace, fillFullWidth, fillPartialScore, fillLoose
+        case multiPartialScore, judgeAcceptAB, shortMode, shortGiveMode, shortPassRatio
+        case keywordSplit, aiFill, aiShort, aiReviewMode
+    }
+
+    /// 老备份没有 ai* 三键，逐个宽容取值，别让整份判分配置回落。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fillIgnoreCase = c.dv("fillIgnoreCase", true)
+        fillIgnoreSpace = c.dv("fillIgnoreSpace", true)
+        fillFullWidth = c.dv("fillFullWidth", true)
+        fillPartialScore = c.dv("fillPartialScore", true)
+        fillLoose = c.dv("fillLoose", false)
+        multiPartialScore = c.dv("multiPartialScore", false)
+        judgeAcceptAB = c.dv("judgeAcceptAB", true)
+        shortMode = c.dv("shortMode", "auto")
+        shortGiveMode = c.dv("shortGiveMode", "ratio")
+        shortPassRatio = c.dvNum("shortPassRatio", 60)
+        keywordSplit = c.dv("keywordSplit", "auto")
+        aiFill = c.dv("aiFill", false)
+        aiShort = c.dv("aiShort", false)
+        aiReviewMode = c.dv("aiReviewMode", "rescue")
+    }
 }
 
 struct WrongCfg: Codable {
@@ -103,7 +135,7 @@ struct Settings: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let t = c.dv("theme", "light")
-        theme = (t == "dark" || t == "auto" || t == "light") ? t : "light"
+        theme = (t == "auto" || Themes.ids.contains(t)) ? t : "light"
         fontSize = min(24, max(12, c.dvNum("fontSize", 16)))
         reduceMotion = c.dv("reduceMotion", false)
         practice = c.dv("practice", PracticeCfg())

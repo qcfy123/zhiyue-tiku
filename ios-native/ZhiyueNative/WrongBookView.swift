@@ -68,7 +68,7 @@ struct WrongBookView: View {
                     }
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .pageBG()
             .navigationTitle("错题集")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -105,7 +105,7 @@ struct WrongBookView: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(item.question.question)
+            MarkupText(raw: item.question.question)
                 .font(.subheadline)
                 .foregroundColor(.primary)
                 .lineLimit(3)
@@ -123,7 +123,7 @@ struct WrongBookView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
@@ -148,9 +148,10 @@ struct WrongDetailView: View {
                         Chip(text: "错 " + String(item.wrongCount) + " 次")
                         Spacer()
                     }
-                    Text(item.question.question)
-                        .font(.system(size: store.settings.fontSize, weight: .medium))
+                    MarkupText(raw: item.question.question, size: store.settings.fontSize, weight: .medium, imageHint: false)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    MarkupImages(raw: item.question.question)
 
                     if !item.question.options.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -159,8 +160,8 @@ struct WrongDetailView: View {
                                     Text(String(Grader.letters[pair.offset]))
                                         .font(.caption.bold())
                                         .frame(width: 20, height: 20)
-                                        .background(Circle().fill(Color(.tertiarySystemFill)))
-                                    Text(pair.element).font(.subheadline)
+                                        .background(Circle().fill(store.pal.fill))
+                                    MarkupText(raw: pair.element).font(.subheadline)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
                                 }
@@ -170,27 +171,27 @@ struct WrongDetailView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("正确答案").font(.caption).foregroundColor(.secondary)
-                        Text(answerText).font(.subheadline.weight(.semibold)).foregroundColor(.green)
+                        MarkupText(raw: answerText).font(.subheadline.weight(.semibold)).foregroundColor(.green)
                         Text("你的作答").font(.caption).foregroundColor(.secondary).padding(.top, 4)
-                        Text(item.userAnswer.isEmpty ? "（未作答）" : item.userAnswer)
+                        MarkupText(raw: item.userAnswer.isEmpty ? "（未作答）" : item.userAnswer)
                             .font(.subheadline)
                             .foregroundColor(.red)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
-                    .background(Color(.tertiarySystemGroupedBackground))
+                    .background(store.pal.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     if !item.question.explanation.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("解析").font(.caption).foregroundColor(.secondary)
-                            Text(item.question.explanation)
+                            MarkupText(raw: item.question.explanation)
                                 .font(.footnote)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(Color(.tertiarySystemGroupedBackground))
+                        .background(store.pal.surface2)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
@@ -213,7 +214,7 @@ struct WrongDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .pageBG()
             .navigationTitle("错题详情")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $aiCtx) { ctx in

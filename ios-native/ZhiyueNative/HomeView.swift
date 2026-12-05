@@ -34,7 +34,7 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .background(Color(.systemGroupedBackground))
+            .pageBG()
             .navigationTitle("智阅题库")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -120,7 +120,7 @@ struct HomeView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
@@ -134,7 +134,7 @@ struct HomeView: View {
                         .font(.system(size: 11))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color(.tertiarySystemFill))
+                        .background(store.pal.fill)
                         .foregroundColor(.secondary)
                         .clipShape(Capsule())
                 }
@@ -148,8 +148,8 @@ struct HomeView: View {
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Color.accentColor.opacity(0.12))
-            .foregroundColor(.accentColor)
+            .background(store.pal.primary.opacity(0.12))
+            .foregroundColor(store.pal.primary)
             .clipShape(Capsule())
     }
 
@@ -169,7 +169,7 @@ struct HomeView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(Color(.secondarySystemGroupedBackground))
+        .paneBG()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
@@ -204,7 +204,7 @@ struct PaperDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .background(Color(.secondarySystemGroupedBackground))
+                .paneBG()
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 Button {
@@ -232,10 +232,10 @@ struct PaperDetailView: View {
                             Text(String(pair.offset + 1))
                                 .font(.caption.bold())
                                 .frame(width: 20, height: 20)
-                                .background(Color(.tertiarySystemFill))
+                                .background(store.pal.fill)
                                 .clipShape(Circle())
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(pair.element.question).font(.subheadline).lineLimit(2)
+                                MarkupText(raw: pair.element.question).font(.subheadline).lineLimit(2)
                                 Text(pair.element.type.short + " · " + String(format: "%.0f", pair.element.score) + " 分")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
@@ -247,7 +247,7 @@ struct PaperDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .background(Color(.secondarySystemGroupedBackground))
+                .paneBG()
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 Button(role: .destructive) {
@@ -260,7 +260,7 @@ struct PaperDetailView: View {
             }
             .padding(16)
         }
-        .background(Color(.systemGroupedBackground))
+        .pageBG()
         .navigationTitle("试卷详情")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $startPractice) {

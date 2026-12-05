@@ -6,6 +6,7 @@ final class Store: ObservableObject {
     @Published var papers: [Paper] = []
     @Published var wrong: [WrongItem] = []
     @Published var records: [ExamRecord] = []
+    @Published var chats: [String: [AIChatMessage]] = [:]
     @Published var settings = Settings()
     @Published var toastMsg: String?
     @Published var busy = false
@@ -32,6 +33,33 @@ final class Store: ObservableObject {
         var wrong: [WrongItem] = []
         var records: [ExamRecord] = []
         var settings = Settings()
+        /// AI 讲解会话：key = aiChatKey(题目)，value = 只含 user/assistant 的对话。
+        var chats: [String: [AIChatMessage]] = [:]
+
+        init() {}
+
+        init(papers: [Paper], wrong: [WrongItem], records: [ExamRecord], settings: Settings,
+             chats: [String: [AIChatMessage]] = [:]) {
+            self.papers = papers
+            self.wrong = wrong
+            self.records = records
+            self.settings = settings
+            self.chats = chats
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case version, papers, wrong, records, settings, chats
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = c.dv("version", 2)
+            papers = c.dv("papers", [Paper]())
+            wrong = c.dv("wrong", [WrongItem]())
+            records = c.dv("records", [ExamRecord]())
+            settings = c.dv("settings", Settings())
+            chats = c.dv("chats", [String: [AIChatMessage]]())
+        }
     }
 
     private struct MetaOut: Codable {
@@ -84,6 +112,7 @@ final class Store: ObservableObject {
             papers = p.papers
             wrong = p.wrong
             records = p.records
+            chats = p.chats
             settings = p.settings
         }
         let flag = Store.dir.appendingPathComponent(".seeded")
@@ -95,7 +124,7 @@ final class Store: ObservableObject {
     }
 
     func save() {
-        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings)
+        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats)
         guard let data = try? JSONEncoder().encode(p) else { return }
         try? data.write(to: dataURL, options: .atomic)
     }
@@ -269,7 +298,8 @@ final class Store: ObservableObject {
         return true
     }
 
-    func submit(paper: Paper, mode: String, answers: [String: String], startAt: Date, usedSec: Int) -> ExamRecord {
+    func submit(paper: Paper, mode: String, answers: [String: String], startAt: Date, usedSec: Int,
+                overrides: [String: GradeResult] = [:]) -> ExamRecord {
         let grader = Grader(settings.grading)
         var items: [RecordItem] = []
         var got = 0.0
@@ -281,7 +311,7 @@ final class Store: ObservableObject {
         var pending = 0
         for q in paper.questions {
             let ua = answers[q.id] ?? ""
-            let r = grader.grade(q, ua)
+            let r = overrides[q.id] ?? grader.grade(q, ua)
             got += r.got
             full += r.full
             if r.needManual {
@@ -309,6 +339,46 @@ final class Store: ObservableObject {
         return rec
     }
 
+    // MARK: - AI 讲解会话（与网页版 aiChatStore / aiChatSave 对齐）
+
+    static let chatKeep = 60
+    static let chatMaxMsgs = 40
+
+    /// key = 题号 + 题干前 40 字，避免同 id 复用串味。
+    static func aiChatKey(_ q: Question) -> String {
+        let head = q.question.components(separatedBy: .whitespacesAndNewlines).joined()
+        return q.id + "·" + String(head.prefix(40))
+    }
+
+    func chatTurns(_ key: String) -> [AIChatMessage] {
+        chats[key] ?? []
+    }
+
+    /// 已聊过几轮（按 assistant 条数算）。
+    func chatRoundCount(_ key: String) -> Int {
+        (chats[key] ?? []).filter { $0.role == "assistant" }.count
+    }
+
+    func saveChat(_ key: String, _ turns: [AIChatMessage]) {
+        let keep = turns.filter { $0.role == "user" || $0.role == "assistant" }
+        chats[key] = Array(keep.suffix(Store.chatMaxMsgs))
+        if chats.count > Store.chatKeep {
+            let drop = chats.count - Store.chatKeep
+            for k in chats.keys.sorted().prefix(drop) { chats.removeValue(forKey: k) }
+        }
+        save()
+    }
+
+    func clearChat(_ key: String) {
+        chats.removeValue(forKey: key)
+        save()
+    }
+
+    func clearAllChats() {
+        chats = [:]
+        save()
+    }
+
     // MARK: - 错题操作
 
     func toggleMastered(_ item: WrongItem) {
@@ -333,7 +403,7 @@ final class Store: ObservableObject {
     // MARK: - 备份
 
     func backupText() -> String {
-        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings)
+        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats)
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let d = try? e.encode(p), let s = String(data: d, encoding: .utf8) else { return "{}" }
@@ -348,6 +418,7 @@ final class Store: ObservableObject {
         papers = p.papers
         wrong = p.wrong
         records = p.records
+        chats = p.chats
         settings = p.settings
         save()
         return "已恢复 " + String(papers.count) + " 套试卷、" + String(wrong.count) + " 条错题、" + String(records.count) + " 条记录"

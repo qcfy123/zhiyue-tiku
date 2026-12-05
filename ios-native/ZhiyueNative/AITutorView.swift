@@ -21,6 +21,9 @@ final class AITutor: ObservableObject {
     @Published var bubbles: [Bubble] = []
     @Published var input = ""
     @Published var busy = false
+    /// 只存 user / assistant，供外层写回 Store（与网页版一样不落 system）。
+    @Published var transcript: [AIChatMessage] = []
+    @Published var rounds = 0
 
     private let cfg: AICfg
     private let key: String
@@ -42,21 +45,33 @@ final class AITutor: ObservableObject {
     static func block(_ c: AIContext) -> String {
         var out: [String] = []
         out.append("【题型】" + c.question.type.short)
-        out.append("【题干】" + c.question.question)
+        out.append("【题干】" + Markup.plain(c.question.question))
         if !c.question.options.isEmpty {
             let opts = c.question.options.enumerated().map { pair -> String in
                 let letter = Grader.letters[min(pair.offset, Grader.letters.count - 1)]
-                return String(letter) + ". " + pair.element
+                return String(letter) + ". " + Markup.plain(pair.element)
             }
             out.append("【选项】" + opts.joined(separator: " / "))
         }
-        let answer = c.answerText.isEmpty ? c.question.answer : c.answerText
+        let answer = Markup.plain(c.answerText.isEmpty ? c.question.answer : c.answerText)
         out.append("【参考答案】" + answer)
         if !c.question.explanation.isEmpty {
-            out.append("【解析】" + c.question.explanation)
+            out.append("【解析】" + Markup.plain(c.question.explanation))
         }
-        out.append("【我的作答】" + (c.userAnswer.isEmpty ? "（未作答）" : c.userAnswer))
+        out.append("【我的作答】" + (c.userAnswer.isEmpty ? "（未作答）" : Markup.plain(c.userAnswer)))
         return out.joined(separator: "\n")
+    }
+
+    /// 上次聊过的内容回填：只补一次，且不触发自动讲解。
+    func hydrate(_ saved: [AIChatMessage]) {
+        guard !started, !saved.isEmpty else { return }
+        for m in saved where m.role == "user" || m.role == "assistant" {
+            bubbles.append(Bubble(mine: m.role == "user", text: m.content))
+            history.append(m)
+            transcript.append(m)
+        }
+        rounds = transcript.filter { $0.role == "assistant" }.count
+        started = true
     }
 
     func start() {
@@ -83,6 +98,7 @@ final class AITutor: ObservableObject {
         input = ""
         bubbles.append(Bubble(mine: true, text: t))
         history.append(AIChatMessage("user", t))
+        transcript.append(AIChatMessage("user", t))
         let slot = bubbles.count
         bubbles.append(Bubble(mine: false, text: ""))
         busy = true
@@ -103,6 +119,8 @@ final class AITutor: ObservableObject {
                     }
                 } else {
                     self.history.append(AIChatMessage("assistant", final))
+                    self.transcript.append(AIChatMessage("assistant", final))
+                    self.rounds = self.transcript.filter { $0.role == "assistant" }.count
                 }
             } catch {
                 if slot < self.bubbles.count {
@@ -113,12 +131,29 @@ final class AITutor: ObservableObject {
             self.busy = false
         }
     }
+
+    /// 清空本对话：DOM 与 transcript 一起清，system 保留。
+    func clearChat() {
+        bubbles.removeAll()
+        transcript.removeAll()
+        rounds = 0
+        started = false
+        if let sys = history.first, sys.role == "system" {
+            history = [sys]
+        } else {
+            history = []
+        }
+    }
 }
 
 struct AITutorView: View {
     let ctx: AIContext
+    @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: AITutor
+    @State private var confirmClear = false
+
+    private var chatKey: String { Store.aiChatKey(ctx.question) }
 
     init(ctx: AIContext, settings: Settings) {
         self.ctx = ctx
@@ -132,6 +167,11 @@ struct AITutorView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
                             header
+                            if model.rounds > 0 {
+                                Text("接着上次的对话继续问，历史已恢复。")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
                             ForEach(model.bubbles) { b in
                                 bubble(b).id(b.id)
                             }
@@ -153,15 +193,39 @@ struct AITutorView: View {
                 }
                 inputBar
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("AI 讲解")
+            .background(store.pal.bg)
+            .navigationTitle(model.rounds > 0 ? "AI 讲解（上次聊过 " + String(model.rounds) + " 轮）" : "AI 讲解")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("关闭") { dismiss() }
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        confirmClear = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(model.bubbles.isEmpty)
+                }
             }
-            .task { model.start() }
+            .alert("清空本对话？", isPresented: $confirmClear) {
+                Button("清空", role: .destructive) {
+                    model.clearChat()
+                    store.clearChat(chatKey)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只清除这道题的 AI 聊天记录，题目和作答不受影响。")
+            }
+            .task {
+                model.hydrate(store.chatTurns(chatKey))
+                model.start()
+            }
+            .onChange(of: model.transcript) { turns in
+                if turns.isEmpty { return }
+                store.saveChat(chatKey, turns)
+            }
         }
     }
 
@@ -170,14 +234,14 @@ struct AITutorView: View {
             Text(ctx.label + " · " + ctx.question.type.short)
                 .font(.caption2)
                 .foregroundColor(.secondary)
-            Text(ctx.question.question)
+            MarkupText(raw: ctx.question.question)
                 .font(.footnote)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(store.pal.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
@@ -187,13 +251,12 @@ struct AITutorView: View {
             Text(b.text.isEmpty ? " " : b.text)
                 .font(.system(size: 15))
                 .textSelection(.enabled)
-                .foregroundColor(b.failed ? .red : .primary)
+                .foregroundColor(b.failed ? store.pal.bad : .primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(b.mine ? Color.accentColor.opacity(0.16)
-                                     : Color(.secondarySystemGroupedBackground))
+                        .fill(b.mine ? store.pal.primary.opacity(0.16) : store.pal.surface)
                 )
                 .contextMenu {
                     Button {
@@ -212,7 +275,7 @@ struct AITutorView: View {
             TextField("继续追问…", text: $model.input, axis: .vertical)
                 .lineLimit(1...4)
                 .padding(10)
-                .background(Color(.secondarySystemGroupedBackground))
+                .background(store.pal.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             Button {
                 model.send(model.input)
