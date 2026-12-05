@@ -47,29 +47,35 @@ enum QType: String, Codable, CaseIterable, Identifiable {
 // MARK: - 宽容解码
 
 extension KeyedDecodingContainer {
-    func dv<T: Decodable>(_ key: Key, _ fallback: T) -> T {
-        guard let v = try? decodeIfPresent(T.self, forKey: key) else { return fallback }
+    private func key(named name: String) -> Key? {
+        allKeys.first { $0.stringValue == name }
+    }
+
+    func dv<T: Decodable>(_ name: String, _ fallback: T) -> T {
+        guard let k = key(named: name),
+              let v = try? decodeIfPresent(T.self, forKey: k) else { return fallback }
         return v ?? fallback
     }
 
-    func dvNum(_ key: Key, _ fallback: Double) -> Double {
-        if let v = try? decodeIfPresent(Double.self, forKey: key), let n = v { return n }
-        if let v = try? decodeIfPresent(Int.self, forKey: key), let n = v { return Double(n) }
-        if let v = try? decodeIfPresent(String.self, forKey: key), let s = v {
-            if let n = Double(s.trimmingCharacters(in: .whitespaces)) { return n }
-        }
+    func dvNum(_ name: String, _ fallback: Double) -> Double {
+        guard let k = key(named: name) else { return fallback }
+        if let v = try? decodeIfPresent(Double.self, forKey: k), let n = v { return n }
+        if let v = try? decodeIfPresent(Int.self, forKey: k), let n = v { return Double(n) }
+        if let v = try? decodeIfPresent(String.self, forKey: k), let s = v,
+           let n = Double(s.trimmingCharacters(in: .whitespaces)) { return n }
         return fallback
     }
 
-    func dvInt(_ key: Key, _ fallback: Int) -> Int {
-        Int(dvNum(key, Double(fallback)))
+    func dvInt(_ name: String, _ fallback: Int) -> Int {
+        Int(dvNum(name, Double(fallback)))
     }
 
-    func dvAnswer(_ key: Key) -> String {
-        if let v = try? decodeIfPresent(String.self, forKey: key), let s = v { return s }
-        if let v = try? decodeIfPresent(Bool.self, forKey: key), let b = v { return b ? "true" : "false" }
-        if let v = try? decodeIfPresent(Int.self, forKey: key), let n = v { return String(n) }
-        if let v = try? decodeIfPresent([String].self, forKey: key), let a = v { return a.joined(separator: "|") }
+    func dvAnswer(_ name: String) -> String {
+        guard let k = key(named: name) else { return "" }
+        if let v = try? decodeIfPresent(String.self, forKey: k), let s = v { return s }
+        if let v = try? decodeIfPresent(Bool.self, forKey: k), let b = v { return b ? "true" : "false" }
+        if let v = try? decodeIfPresent(Int.self, forKey: k), let n = v { return String(n) }
+        if let v = try? decodeIfPresent([String].self, forKey: k), let a = v { return a.joined(separator: "|") }
         return ""
     }
 }
@@ -117,7 +123,7 @@ struct Question: Codable, Identifiable, Hashable {
         var opts = c.dv("options", [String]())
         if opts.isEmpty { opts = c.dv("choices", [String]()) }
         options = opts
-        answer = c.dvAnswer(.answer)
+        answer = c.dvAnswer("answer")
         score = c.dvNum("score", 5)
         let exp = c.dv("explanation", "")
         explanation = exp.isEmpty ? c.dv("analysis", "") : exp
@@ -243,7 +249,7 @@ struct WrongItem: Codable, Identifiable, Hashable {
         key = k.isEmpty ? (id + "|" + q.question) : k
         paperId = c.dv("paperId", "")
         paperTitle = c.dv("paperTitle", "")
-        userAnswer = c.dvAnswer(.userAnswer)
+        userAnswer = c.dvAnswer("userAnswer")
         got = c.dvNum("got", 0)
         full = c.dvNum("full", q.score)
         wrongCount = max(1, c.dvInt("wrongCount", 1))

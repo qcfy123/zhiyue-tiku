@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import Combine
 
 struct QuizView: View {
     @EnvironmentObject var store: Store
