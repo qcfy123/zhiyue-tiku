@@ -19,7 +19,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: ZhiyueNative
-        PRODUCT_BUNDLE_IDENTIFIER: com.zhiyue.tiku.native
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhiyue.tiku
         INFOPLIST_FILE: Support/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
