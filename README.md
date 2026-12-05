@@ -416,6 +416,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 原生 1.0 | SwiftUI 全原生重写：同一套判分引擎、题库 / 错题 / 记录 / 设置四页、WebDAV 同步、独立出包工作流 |
 | 原生 2.7 | 与网页版对齐：12 套主题走 `Theme.swift` + 环境注入；对话按题存 `Store.chats`（60 题 / 40 条上限）；`AIGrade` 复核接入练习判分卡与交卷批改，练习态 AI 判错补进错题集 |
 | 原生 2.7.1 | 修复含 HTML 标记的题库在原生版原样显示 `<br>` 的问题：新增 `Markup.swift` 统一转纯文本（块级换行、Unicode 上下标、实体解码、`|` 表格等宽），题干图片改用 `AsyncImage` 加载，AI 提示词同样先净化 |
+| 原生 1.0.2（build 3） | 修 iOS 16.0 编译失败：`MarkupText` 表格分支用的 `.fontDesign(.monospaced)` 需要 16.1+，改为等价的 `.font(.system(.body, design: .monospaced))`；原生版与网页壳 App 版本号统一为 1.0.2 |
 | 原生 1.0.1（build 2） | Bundle ID 与网页壳对齐（`com.zhiyue.tiku`，可覆盖升级安装）；同步设置去掉原生版无意义的 CORS 中转项；补齐 AI 讲解：三种接口格式、SSE 流式渲染、连续追问、模型列表抓取、Keychain 存 Key；`Settings` 改为宽容解码，旧数据与网页版备份不再因缺键整体回落 |
 
 ## 文件清单

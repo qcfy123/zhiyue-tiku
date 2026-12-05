@@ -152,7 +152,7 @@ struct MarkupText: View {
                 if let sz = size {
                     Text(text).font(.system(size: sz, weight: weight ?? .regular, design: .monospaced))
                 } else {
-                    Text(text).fontDesign(.monospaced)
+                    Text(text).font(.system(.body, design: .monospaced))
                 }
             } else if let sz = size {
                 Text(text).font(.system(size: sz, weight: weight ?? .regular))
