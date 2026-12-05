@@ -1,0 +1,122 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ImportView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var text = ""
+    @State private var message: String?
+    @State private var showFilePicker = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("试卷名称") {
+                    TextField("留空则用文件里的标题", text: $title)
+                }
+
+                Section("从「文件」App 选择") {
+                    Button {
+                        showFilePicker = true
+                    } label: {
+                        Label("选择 JSON 或 CSV 文件", systemImage: "folder")
+                    }
+                    Text("支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Section("粘贴文本导入") {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 140)
+                        .font(.system(.footnote, design: .monospaced))
+                    HStack {
+                        Button("按 JSON 导入") { runJSON() }
+                            .buttonStyle(.borderedProminent)
+                        Button("按 CSV 导入") { runCSV() }
+                            .buttonStyle(.bordered)
+                        Spacer()
+                        Button("清空") { text = "" }
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Section("示例") {
+                    Button {
+                        for p in SampleBank.papers() { store.addPaper(p) }
+                        store.toast("已载入 2 套示例试卷")
+                        dismiss()
+                    } label: {
+                        Label("载入内置示例题库", systemImage: "sparkles")
+                    }
+                }
+            }
+            .navigationTitle("导入题库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .fileImporter(isPresented: $showFilePicker,
+                          allowedContentTypes: [UTType.json, UTType.commaSeparatedText, UTType.plainText],
+                          allowsMultipleSelection: false) { result in
+                handlePick(result)
+            }
+            .alert("导入结果", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("好") {
+                    let m = message ?? ""
+                    message = nil
+                    if m.hasPrefix("已导入") { dismiss() }
+                }
+            } message: {
+                Text(message ?? "")
+            }
+        }
+    }
+
+    private func runJSON() {
+        let t = title.isEmpty ? "导入的试卷" : title
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            message = "先粘贴 JSON 内容"
+            return
+        }
+        message = store.importJSON(text, fallbackTitle: t)
+    }
+
+    private func runCSV() {
+        let t = title.isEmpty ? "CSV 导入的试卷" : title
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            message = "先粘贴 CSV 内容"
+            return
+        }
+        message = store.importCSV(text, title: t)
+    }
+
+    private func handlePick(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let e):
+            message = "打开文件失败：" + e.localizedDescription
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                message = "读不到文件内容"
+                return
+            }
+            guard let body = String(data: data, encoding: .utf8) else {
+                message = "文件不是 UTF-8 文本，请另存为 UTF-8 再试"
+                return
+            }
+            let name = url.deletingPathExtension().lastPathComponent
+            let t = title.isEmpty ? name : title
+            if url.pathExtension.lowercased() == "csv" {
+                message = store.importCSV(body, title: t)
+            } else {
+                message = store.importJSON(body, fallbackTitle: t)
+            }
+        }
+    }
+}

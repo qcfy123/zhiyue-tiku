@@ -1,0 +1,69 @@
+name: 构建 iOS 原生安装包
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/build-native-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: 打包未签名 IPA（原生版）
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示 Xcode 版本
+        run: |
+          xcodebuild -version
+          xcode-select -print-path
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          cd ios-native
+          xcodegen generate
+          ls -l ZhiyueTikuNative.xcodeproj
+
+      - name: 编译 Release（不签名）
+        run: |
+          xcodebuild 
+            -project ios-native/ZhiyueTikuNative.xcodeproj 
+            -scheme ZhiyueNative 
+            -configuration Release 
+            -sdk iphoneos 
+            -destination "generic/platform=iOS" 
+            -derivedDataPath build 
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} 
+            MARKETING_VERSION=1.0 
+            CODE_SIGNING_ALLOWED=NO 
+            CODE_SIGN_IDENTITY="" 
+            CODE_SIGNING_REQUIRED=NO 
+            build
+
+      - name: 校验产物存在
+        run: |
+          test -d build/Build/Products/Release-iphoneos/ZhiyueNative.app
+          ls -l build/Build/Products/Release-iphoneos/ZhiyueNative.app
+
+      - name: 组装未签名 IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/ZhiyueNative.app out/Payload/
+          cd out
+          zip -qry ZhiyueNative-unsigned.ipa Payload
+          ls -lh ZhiyueNative-unsigned.ipa
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZhiyueNative-ipa-r${{ github.run_number }}
+          path: out/ZhiyueNative-unsigned.ipa
+          retention-days: 90
+          if-no-files-found: error

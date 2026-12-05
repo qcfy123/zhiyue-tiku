@@ -18,6 +18,7 @@
 - [成绩与报告](#成绩与报告)
 - [数据存在哪里 / 云同步](#数据存在哪里--云同步)
 - [打包成 iOS 应用](#打包成-ios-应用)
+- [iOS 原生版](#ios-原生版swiftui)
 - [目录结构](#目录结构)
 - [技术实现](#技术实现)
 - [本地自测](#本地自测)
@@ -211,6 +212,20 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 
 设置里可开关自动同步；手动同步有「⬆ 上传」「⬇ 下载」两个按钮，冲突时以较新的记录为准。
 
+### 另一个后端：WebDAV
+
+没有 iCloud、或要在 Windows / 安卓上也自动同步，就把同步方式切成「WebDAV」，指向任意兼容 WebDAV 的网盘：
+
+| 服务 | 服务器地址写法 | 密码 |
+| --- | --- | --- |
+| 坚果云 | `https://dav.jianguoyun.com/dav` | 「安全选项 → 添加应用密码」生成的应用密码，登录密码无效 |
+| 群晖 | `http://域名:5005` | WebDAV Server 套件里建的账号密码 |
+| Nextcloud | `https://域名/remote.php/dav/files/用户名` | 同上 |
+
+WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`），随时切换不丢数据；云端根目录默认 `zhiyue-tiku`，可改。
+
+**网页版的双击打开限制**：直接双击 HTML 时页面源是 `file://`，浏览器会拦掉跨域 WebDAV 请求。两种解法：①「CORS 中转地址」填 `https://corsproxy.io/?url={url}` 这类中转（`{url}` 会被替换成真实地址，密码会经第三方，介意就自建 Cloudflare Worker 反代）；②本地起静态服务再打开：`python -m http.server 8000` 然后访问 `http://127.0.0.1:8000/自动批改网页.html`。**原生版不受此限**，走系统网络层直连。
+
 ## 打包成 iOS 应用
 
 完整步骤见 [`iOS打包指南.md`](iOS打包指南.md)。摘要：
@@ -224,6 +239,33 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 - **免费 Apple ID 签名**：7 天有效、最多 3 个自签 App、**不支持 iCloud 能力**（要 iCloud 需 99 美元/年的付费开发者账号）；
 - **运行器标签会退役**：`macos-13` 已于 2025-12-04 退役、`macos-14` 已于 2026-11-02 退役，工作流当前用 `macos-15`。用退役标签的典型表现是任务永远停在「Waiting for a runner」，或报 `The configuration ... is not supported`；
 - **每次改网页只需重新出包**：网页在构建时被复制进 App 的 `www/index.html`，覆盖安装不丢数据。
+
+## iOS 原生版（SwiftUI）
+
+仓库里同时存在两套 iOS 产物，用途不同：
+
+| | 网页壳（`ios/`） | 原生版（`ios-native/`） |
+| --- | --- | --- |
+| 实现 | WKWebView 载入单文件网页 | SwiftUI 全原生重写，不加载网页 |
+| 数据 | 网页 localStorage + 原生 iCloud 桥 | 本机 Documents 下的 `tiku/data.json`，可被「文件」App 直接看到 |
+| 同步 | iCloud（走网页里的 Cloud 抽象） | 本机为主 + WebDAV（URLSession 直连，无需中转） |
+| 出包 | `.github/workflows/build-ipa.yml` | `.github/workflows/build-native-ipa.yml` |
+
+原生版覆盖网页版的全部功能：题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、错题集（自动收集 / 掌握标记 / 按题型筛选）、成绩记录与逐题明细、设置项（主题、字号、乱序、判分规则、错题上限）、WebDAV 上传下载。
+
+判分引擎与网页版逐条对齐：填空全角转半角、中文标点归一、忽略大小写与空格、按空给分、宽松包含匹配；多选漏选半分；判断接受 `A/B`；简答按关键词命中率或阈值给分，也可切纯人工批阅。
+
+构建：
+
+```bash
+cd ios-native
+xcodegen generate                       # 由 project.yml 生成工程，不需要手写 pbxproj
+xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
+  -configuration Release -sdk iphoneos -destination "generic/platform=iOS" \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+或在 Actions 里跑「构建 iOS 原生安装包」，产物是 `ZhiyueNative-unsigned.ipa`。
 
 ## 目录结构
 
@@ -247,7 +289,26 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 │   │   ├── Info.plist
 │   │   └── ZhiyueTiku.entitlements
 │   └── build-ipa.sh             Mac 本地出包脚本
-└── .github/workflows/build-ipa.yml   云端出包工作流
+├── ios-native/                  SwiftUI 原生版（另一套产物）
+│   ├── project.yml              xcodegen 描述，生成工程用
+│   ├── Support/Info.plist
+│   └── ZhiyueNative/
+│       ├── App.swift            @main + 四页 TabView
+│       ├── Models.swift         题目 / 试卷 / 错题 / 记录模型
+│       ├── Settings.swift       设置项与默认值
+│       ├── Grader.swift         判分引擎（与网页版逐条对齐）
+│       ├── Store.swift          本地存储 + 导入 + 交卷 + WebDAV 同步
+│       ├── WebDAV.swift         WebDAV 客户端（含中转地址拼接）
+│       ├── HomeView.swift       题库列表 / 试卷详情
+│       ├── ImportView.swift     导入（文件 / 粘贴 / 示例）
+│       ├── QuizView.swift       练习与考试答题
+│       ├── ResultView.swift     成绩单
+│       ├── WrongBookView.swift  错题集
+│       ├── RecordsView.swift    做题记录
+│       └── SettingsView.swift   设置
+└── .github/workflows/
+    ├── build-ipa.yml            网页壳出包
+    └── build-native-ipa.yml     原生版出包
 ```
 
 ## 技术实现
@@ -299,6 +360,8 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | v2.3 | 同步支持相对路径与同源部署，多设备共用同一份数据 |
 | v2.4 | 全面转向 iCloud 云盘；新增 iOS 工程、原生桥、云端出包工作流 |
 | v2.5 | 本机只读服务替代 file:// 载入；刘海屏安全区适配；出包指南与一键推送脚本 |
+| v2.6 | 恢复 WebDAV 作为第二个同步后端（与 iCloud 并存、共用目录）；修同步卡片与设置项联动 |
+| 原生 1.0 | SwiftUI 全原生重写：同一套判分引擎、题库 / 错题 / 记录 / 设置四页、WebDAV 同步、独立出包工作流 |
 
 ## 文件清单
 
@@ -309,6 +372,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `iOS打包指南.md` | 出包、签名、装机、更新的完整流程 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 14 个 Swift 文件） |
 
 ## 许可
 
