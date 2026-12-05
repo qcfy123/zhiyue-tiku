@@ -372,6 +372,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | v2.5 | 本机只读服务替代 file:// 载入；刘海屏安全区适配；出包指南与一键推送脚本 |
 | v2.6 | 恢复 WebDAV 作为第二个同步后端（与 iCloud 并存、共用目录）；修同步卡片与设置项联动 |
 | 原生 1.0 | SwiftUI 全原生重写：同一套判分引擎、题库 / 错题 / 记录 / 设置四页、WebDAV 同步、独立出包工作流 |
+| 原生 1.0.1 | Bundle ID 与网页壳对齐（`com.zhiyue.tiku`，可覆盖升级安装）；同步设置去掉原生版无意义的 CORS 中转项 |
 
 ## 文件清单
 
