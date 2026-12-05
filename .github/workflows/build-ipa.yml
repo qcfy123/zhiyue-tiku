@@ -13,11 +13,21 @@ on:
 jobs:
   ipa:
     name: 打包未签名 IPA
+    # 运行环境：只能用 GitHub 当前仍在维护的标准标签。
+    # 退役时间线：macos-13 → 2025-12-04 退役；macos-14 → 2026-11-02 退役。
+    # 用已退役标签的两种表现：①一直 "Waiting for a runner"（等一台不存在的机器）
+    # ②立刻报 The configuration 'macos-14-arm64-us-xl' is not supported（被映射到需要付费计划的更大规格运行器）。
+    # 当前可用：macos-15（推荐）、macos-26；不想再被退役影响就写 macos-latest，它只指向在维护的镜像。
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: 取出代码
         uses: actions/checkout@v4
+
+      - name: 显示 Xcode 版本
+        run: |
+          xcodebuild -version
+          xcode-select -print-path
 
       - name: 显示将要打包的网页
         run: |
