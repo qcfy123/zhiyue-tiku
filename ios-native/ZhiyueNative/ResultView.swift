@@ -1,0 +1,133 @@
+import SwiftUI
+
+struct ResultView: View {
+    let record: ExamRecord
+    var onDone: () -> Void
+    var onRetry: (() -> Void)? = nil
+
+    private var pct: Double {
+        record.fullScore > 0 ? record.gotScore / record.fullScore : 0
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                scoreCard
+                statCard
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("逐题明细").font(.headline)
+                    ForEach(Array(record.items.enumerated()), id: \.element.id) { pair in
+                        itemRow(pair.offset, pair.element)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                VStack(spacing: 10) {
+                    if let retry = onRetry {
+                        Button {
+                            retry()
+                        } label: {
+                            Label("再练一次", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                    Button {
+                        onDone()
+                    } label: {
+                        Text("返回").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+            }
+            .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("成绩单")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var scoreCard: some View {
+        VStack(spacing: 8) {
+            Text(record.paperTitle)
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.9))
+                .multilineTextAlignment(.center)
+            Text(String(format: "%.1f", record.gotScore) + " / " + String(format: "%.0f", record.fullScore))
+                .font(.system(size: 40, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+            Text(String(format: "得分率 %.0f%%", pct * 100))
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.85))
+            if record.pending > 0 {
+                Text(String(record.pending) + " 题待人工批阅")
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.22)))
+                    .foregroundColor(.white)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(
+            LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.95),
+                                    Color(red: 0.45, green: 0.36, blue: 0.92)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var statCard: some View {
+        HStack(spacing: 0) {
+            cell("正确", String(record.correctCount))
+            cell("错误", String(record.wrongCount))
+            cell("待批", String(record.pending))
+            cell("用时", Clock.mmss(record.usedSec))
+            cell("模式", record.mode == "exam" ? "考试" : "练习")
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func cell(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value).font(.system(size: 16, weight: .bold))
+            Text(label).font(.system(size: 11)).foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func itemRow(_ i: Int, _ it: RecordItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(String(i + 1))
+                .font(.caption.bold())
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color(.tertiarySystemFill)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(it.question).font(.subheadline).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(it.type.short).font(.caption2).foregroundColor(.secondary)
+                    Text(String(format: "%.1f/%.0f", it.got, it.full))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    if !it.note.isEmpty {
+                        Text(it.note).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            Image(systemName: it.correct == true ? "checkmark.circle.fill"
+                            : (it.correct == false ? "xmark.circle.fill" : "questionmark.circle"))
+                .foregroundColor(it.correct == true ? .green : (it.correct == false ? .red : .orange))
+                .font(.footnote)
+        }
+        .padding(.vertical, 3)
+    }
+}

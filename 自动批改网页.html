@@ -733,7 +733,8 @@ const DEFAULT_SETTINGS = {
     keywordSplit:"auto"
   },
   wrong:{ autoCollect:true, maxItems:1000, dedupe:true },
-  sync:{ enabled:false, mode:"auto", root:"智阅题库", auto:false },
+  sync:{ enabled:false, provider:"icloud", mode:"auto", root:"智阅题库", auto:false,
+         davBase:"", davUser:"", davRoot:"zhiyue-tiku", davProxy:"" },
   ai:{ format:"openai", base:"", model:"", temperature:0.3, system:"你是一位耐心严谨的老师。请围绕用户给出的题目讲解：先点明考点，再逐步推理，最后总结易错点。用简洁的中文回答用户的追问。" },
   bank:{ keepAnswersInExport:true }
 };
@@ -2290,6 +2291,7 @@ ROUTES.quiz = function(){
   if(!s){ go("home"); return }
   Quiz.mountGuards();
   const isExam = s.mode === "exam";
+  const showNav = cfg(isExam ? "exam.showNav" : "practice.showNav") !== false;
   $view.innerHTML =
     '<div class="quiz-head">' +
       '<button class="icon-btn" id="q-exit" title="退出" aria-label="退出">✕</button>' +
@@ -2298,12 +2300,12 @@ ROUTES.quiz = function(){
         (isExam ? ' · 切屏 <b id="switch-count">' + s.tabSwitch + '</b> 次' : "") + '</span></div>' +
       (cfg("exam.showProgress") || !isExam ? '<div class="progress" title="答题进度"><i id="pbar" style="width:0%"></i></div>' : "") +
       (s.endAt ? '<div class="timer" id="timer">⏱ ' + fmtDur(Quiz.remain()) + '</div>' : '<div class="timer" id="timer-up">⏱ 00:00</div>') +
-      '<button class="btn s g only-mobile" id="q-navbtn">题号</button>' +
+      (showNav ? '<button class="btn s g only-mobile" id="q-navbtn">题号</button>' : '') +
       '<button class="btn s p" id="q-submit">' + (isExam ? "交卷" : "完成") + '</button>' +
     '</div>' +
     '<div class="quiz-layout">' +
       '<div id="q-main"></div>' +
-      '<aside class="quiz-side" id="q-side"></aside>' +
+      (showNav ? '<aside class="quiz-side" id="q-side"></aside>' : '') +
     '</div>' +
     '<div class="qfoot" id="q-foot"></div>';
   document.getElementById("q-exit").onclick = () => Quiz.quit();
@@ -2583,6 +2585,7 @@ Quiz.refreshNav = function(){
 Quiz.paintFoot = function(){
   const s = Quiz.s; const f = document.getElementById("q-foot");
   if(!f) return;
+  const showNav = cfg(s.mode === "exam" ? "exam.showNav" : "practice.showNav") !== false;
   if(s.layout === "all"){
     f.innerHTML = '<span class="small muted grow">整卷模式：共 ' + s.questions.length + ' 题，已答 <b id="fdone">' + Quiz.answeredCount() + '</b> 题</span>' +
       '<button class="btn s g" data-top>回到顶部</button>' +
@@ -2599,6 +2602,7 @@ Quiz.paintFoot = function(){
     const pv = f.querySelector("[data-prev]"); if(pv) pv.onclick = () => Quiz.goto(s.idx - 1);
     const nx = f.querySelector("[data-next]"); if(nx) nx.onclick = () => Quiz.goto(s.idx + 1);
   }
+  if(!showNav) f.querySelectorAll("[data-navopen]").forEach(b => b.remove());
   const sb = f.querySelector("[data-submit]"); if(sb) sb.onclick = () => Quiz.submit({});
   const nb = f.querySelector("[data-navopen]"); if(nb) nb.onclick = () => openNavDrawer();
 };
@@ -3343,6 +3347,7 @@ ROUTES.records = function(){
 
 /* ========== 16. 设置 ========== */
 function cfgRow(it){
+  if(typeof it.when === "function" && !it.when()) return "";
   const v = cfg(it.path);
   if(it.kind === "switch")
     return '<div class="switch-row"><div class="sw-txt"><b>' + it.label + '</b>' + (it.desc ? '<span>' + it.desc + '</span>' : "") + '</div>' +
@@ -3370,6 +3375,12 @@ function bindCfg(root, after){
     };
     el.onchange = h;
   });
+}
+function rerenderSettings(){
+  const y = window.scrollY || document.documentElement.scrollTop || 0;
+  const vy = $view.scrollTop || 0;
+  ROUTES.settings();
+  requestAnimationFrame(() => { $view.scrollTop = vy; window.scrollTo(0, y); });
 }
 ROUTES.settings = function(){
   const groups = [
@@ -3421,10 +3432,15 @@ ROUTES.settings = function(){
       { path:"wrong.dedupe", kind:"switch", label:"同题去重", desc:"重复答错只累加错误次数" },
       { path:"wrong.maxItems", kind:"number", label:"错题集最大条数", desc:"超出后自动淘汰最早的条目", min:50, max:5000, step:50 }
     ]},
-    { t:"🍎 iCloud 云同步", items:[
-      { path:"sync.enabled", kind:"switch", label:"启用 iCloud 同步", desc:"在 iCloud 云盘 / 智阅题库 下按固定结构存放试卷与错题集（含解析），手机上装好打包的应用就自动生效" },
-      { path:"sync.mode", kind:"select", label:"运行形态", desc:"自动 = 检测环境自选：应用内 iCloud（iOS 应用）→ iCloud 云盘文件夹（电脑浏览器）→ 文件导入导出（兜底）", options:[{v:"auto",t:"自动识别（推荐）"},{v:"app",t:"应用内 iCloud（iOS 应用）"},{v:"dir",t:"iCloud 云盘文件夹（电脑浏览器）"},{v:"file",t:"文件导入导出（手动）"}] },
-      { path:"sync.root", kind:"text", label:"云盘文件夹名", desc:"在 iCloud 云盘根目录下自动创建，内含 papers/ 与 wrong/（含 by-type/）分类子目录", ph:"智阅题库" },
+    { t:"☁️ 云同步（iCloud / WebDAV）", items:[
+      { path:"sync.enabled", kind:"switch", label:"启用云同步", desc:"开关只管自动上传；手动「上传同步 / 下载合并」始终可用" },
+      { path:"sync.provider", kind:"select", label:"同步方式", desc:"iCloud = 系统云盘（苹果生态，需应用版或桌面 Chrome/Edge 授权文件夹）；WebDAV = 自己的服务器（坚果云 / Nextcloud / 群晖 / 123pan 等）", options:[{v:"icloud",t:"iCloud 云盘"},{v:"webdav",t:"WebDAV 服务器"}] },
+      { path:"sync.mode", kind:"select", when:function(){ return syncProvider() === "icloud"; }, label:"iCloud 运行形态", desc:"自动 = 检测环境自选：应用内 iCloud（iOS 应用）→ iCloud 云盘文件夹（电脑浏览器）→ 文件导入导出（兜底）", options:[{v:"auto",t:"自动识别（推荐）"},{v:"app",t:"应用内 iCloud（iOS 应用）"},{v:"dir",t:"iCloud 云盘文件夹（电脑浏览器）"},{v:"file",t:"文件导入导出（手动）"}] },
+      { path:"sync.root", kind:"text", when:function(){ return syncProvider() === "icloud"; }, label:"iCloud 文件夹名", desc:"在 iCloud 云盘根目录下自动创建，内含 papers/ 与 wrong/（含 by-type/）分类子目录", ph:"智阅题库" },
+      { path:"sync.davBase", kind:"text", when:function(){ return syncProvider() === "webdav"; }, label:"WebDAV 地址", desc:"填到站点根或 dav 目录，例：https://dav.jianguoyun.com/dav 、https://your-nas:5006 ；不带结尾斜杠也行", ph:"https://dav.jianguoyun.com/dav" },
+      { path:"sync.davUser", kind:"text", when:function(){ return syncProvider() === "webdav"; }, label:"WebDAV 账号", desc:"坚果云填登录邮箱；群晖 / Nextcloud 填用户名", ph:"you@example.com" },
+      { path:"sync.davRoot", kind:"text", when:function(){ return syncProvider() === "webdav"; }, label:"WebDAV 远端目录", desc:"不填默认 zhiyue-tiku；坚果云需先在「我的文件」里建同名文件夹", ph:"zhiyue-tiku" },
+      { path:"sync.davProxy", kind:"text", when:function(){ return syncProvider() === "webdav"; }, label:"CORS 中转地址（可选）", desc:"浏览器直接双击打开时会被跨域拦截；填中转可绕过：含 {url} 会替换成编码后的目标地址，否则当作前缀拼接", ph:"https://你的worker.workers.dev/?url={url}" },
       { path:"sync.auto", kind:"switch", label:"改动后自动上传", desc:"错题集 / 试卷变化后延迟 8 秒自动增量上传" }
     ]},
     { t:"🤖 AI 讲解", items:[
@@ -3447,6 +3463,7 @@ ROUTES.settings = function(){
     '</div>' +
     groups.map(g => '<div class="card pad" style="margin-bottom:1rem"><h3 style="margin:0 0 .3rem;font-size:.95rem">' + g.t + '</h3>' +
       g.items.map(cfgRow).join("") + '</div>').join("") +
+    syncCardHTML() +
     vaultCardHTML() +
     '<div class="card pad" style="margin-bottom:1rem"><h3 style="margin:0 0 .7rem;font-size:.95rem">💾 数据管理</h3>' +
       '<div class="alert info"><span class="ai">ℹ️</span><div>所有<b>设置项</b>修改后即时自动保存到本机（localStorage），下次打开自动恢复；也可用「导出设置 / 导入设置」做文件级备份迁移（不含任何密钥）。</div></div>' +
@@ -3466,12 +3483,16 @@ ROUTES.settings = function(){
       '单文件 HTML，无需联网、无需安装；支持手机 / 平板 / 电脑自适应；含练习、考试双模式、错题集与成绩报告。<br>' +
       '快捷键：答题时 <span class="kbd">A</span>-<span class="kbd">H</span> 选选项，<span class="kbd">←</span><span class="kbd">→</span> 翻题，<span class="kbd">Esc</span> 关闭弹窗。</p></div>';
 
-  $view.querySelectorAll("[data-th]").forEach(b => b.onclick = () => { setCfg("theme", b.dataset.th); applyTheme(); go("settings") });
+  $view.querySelectorAll("[data-th]").forEach(b => b.onclick = () => {
+    setCfg("theme", b.dataset.th); applyTheme();
+    $view.querySelectorAll("[data-th]").forEach(x => x.classList.toggle("on", x.dataset.th === b.dataset.th));
+  });
   const fs = document.getElementById("fs");
   fs.oninput = () => { setCfg("fontSize", fs.value); applyTheme(); fs.previousElementSibling && 0;
     document.querySelector("#fs").parentElement.querySelector(".sw-txt span").textContent = "当前 " + fs.value + "px，适配手机 / 平板 / 电脑"; };
   document.getElementById("rm").onchange = e => { setCfg("reduceMotion", e.target.checked); applyTheme() };
-  $view.querySelectorAll(".card.pad").forEach(c => bindCfg(c));
+  $view.querySelectorAll(".card.pad").forEach(c => bindCfg(c, p => { if(p.indexOf("sync.") === 0 || p === "theme") rerenderSettings(); }));
+  bindSyncCard();
   bindVaultCard();
   document.getElementById("d-exs").onclick = () => { download("智阅题库设置_" + new Date().toISOString().slice(0,10) + ".json", JSON.stringify({ app:"zhiyue-settings", settings:S() }, null, 2), "application/json"); toast("设置已导出（不含任何密钥）","ok"); };
   document.getElementById("d-ims").onclick = () => {
@@ -3746,13 +3767,110 @@ async function ensureUnlocked(){
    file 移动端浏览器兜底：只能整包导入导出
    云盘目录结构与此前完全一致：根/meta.json、根/papers/index.json、根/papers/<id>.json、
    根/wrong/wrong-book.json、根/wrong/by-type/<题型>.json */
-const CLOUD_MODE_NAME = { app:"应用内 iCloud（iOS 应用）", dir:"iCloud 云盘文件夹（桌面浏览器）", file:"文件导入导出（浏览器兜底）" };
+/* ---------- WebDAV 读写层（与 iCloud 并列的第二后端） ----------
+   同一份远端目录结构：根/meta.json、根/papers/index.json、根/papers/<id>.json、
+   根/wrong/wrong-book.json、根/wrong/by-type/<题型>.json；
+   方法：MKCOL 建目录 / PUT 写 / GET 读 / PROPFIND 列目录，Basic 鉴权，密码存本机保险库。 */
+function syncProvider(){ return String(cfg("sync.provider") || "icloud") === "webdav" ? "webdav" : "icloud"; }
+function cloudLabel(){ return syncProvider() === "webdav" ? "WebDAV" : "iCloud"; }
+function davRootName(){
+  const r = String(cfg("sync.davRoot") || "zhiyue-tiku").trim().replace(/^\/+|\/+$/g, "");
+  return r || "zhiyue-tiku";
+}
+function davBase(){
+  let b = String(cfg("sync.davBase") || "").trim();
+  if(!b) return "";
+  if(!/^https?:\/\//i.test(b)) b = "https://" + b;
+  return b.replace(/\/+$/, "");
+}
+function davEncodePath(rel){
+  const segs = String(rel || "").split("/").map(s => s.trim()).filter(Boolean);
+  return "/" + [davRootName()].concat(segs).map(encodeURIComponent).join("/");
+}
+function davTarget(rel){
+  const base = davBase();
+  if(!base) throw new Error("还没填 WebDAV 地址（设置 → 云同步 → WebDAV 地址）");
+  const full = base + davEncodePath(rel);
+  const px = String(cfg("sync.davProxy") || "").trim();
+  if(!px) return full;
+  return px.indexOf("{url}") >= 0 ? px.replace(/\{url\}/g, encodeURIComponent(full)) : px + encodeURIComponent(full);
+}
+async function davPassword(){
+  let p = await vaultGetSecret("davPass");
+  if(!p && await ensureUnlocked()) p = await vaultGetSecret("davPass");
+  if(!p) throw new Error("还没保存 WebDAV 密码：在云同步卡片里粘贴后点「保存密码」");
+  return p;
+}
+async function davAuth(){
+  const u = String(cfg("sync.davUser") || "").trim();
+  if(!u) throw new Error("还没填 WebDAV 账号（设置 → 云同步）");
+  const p = await davPassword();
+  return "Basic " + btoa(unescape(encodeURIComponent(u + ":" + p)));
+}
+async function davReq(method, rel, body, headers){
+  const url = davTarget(rel);
+  const h = Object.assign({ "Authorization": await davAuth() }, headers || {});
+  try{
+    return await fetch(url, { method:method, headers:h, body:body, mode:"cors", credentials:"omit", redirect:"follow" });
+  }catch(e){
+    throw new Error("网络请求被拦截或地址不可达（" + (e && e.message ? e.message : e) + "）；双击打开本页时请填「CORS 中转地址」，或改用本地 http 服务打开");
+  }
+}
+async function davMkdir(rel){
+  const res = await davReq("MKCOL", rel, null, {});
+  if(res.ok || res.status === 201 || res.status === 405 || res.status === 301) return true;
+  if(res.status === 401 || res.status === 403) throw new Error("WebDAV 鉴权失败（" + res.status + "）：账号或应用密码不对");
+  if(res.status === 409) throw new Error("上级目录不存在：" + rel);
+  throw new Error("创建目录失败 " + res.status + "：" + rel);
+}
+async function davMkdirPath(rel){
+  const segs = String(rel || "").split("/").filter(Boolean);
+  let cur = "";
+  await davMkdir(cur);
+  for(const s of segs){ cur = cur ? cur + "/" + s : s; await davMkdir(cur); }
+  return true;
+}
+async function davPut(rel, text){
+  const res = await davReq("PUT", rel, new Blob([String(text)], { type:"application/json;charset=utf-8" }), { "Content-Type":"application/json;charset=utf-8" });
+  if(res.ok || res.status === 201 || res.status === 204) return true;
+  if(res.status === 401 || res.status === 403) throw new Error("WebDAV 鉴权失败（" + res.status + "）");
+  if(res.status === 409) throw new Error("远端目录不存在：" + rel + "（先在服务器上建好根目录 " + davRootName() + "）");
+  throw new Error("写入失败 " + res.status + "：" + rel);
+}
+async function davGet(rel){
+  const res = await davReq("GET", rel, null, {});
+  if(res.status === 404) return null;
+  if(res.status === 401 || res.status === 403) throw new Error("WebDAV 鉴权失败（" + res.status + "）");
+  if(!res.ok) throw new Error("读取失败 " + res.status + "：" + rel);
+  return await res.text();
+}
+async function davList(rel){
+  const body = '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>';
+  const res = await davReq("PROPFIND", rel, body, { "Depth":"1", "Content-Type":"application/xml;charset=utf-8" });
+  if(res.status === 404) return [];
+  if(res.status === 401 || res.status === 403) throw new Error("WebDAV 鉴权失败（" + res.status + "）");
+  if(!res.ok && res.status !== 207) throw new Error("列目录失败 " + res.status + "：" + rel);
+  const xml = await res.text();
+  const out = [];
+  const blocks = xml.match(/<(?:d:)?response[\s>][\s\S]*?<\/(?:d:)?response>/gi) || [];
+  blocks.forEach(b => {
+    const href = (b.match(/<(?:d:)?href>([\s\S]*?)<\/(?:d:)?href>/i) || [])[1] || "";
+    const isDir = /<(?:d:)?collection\s*\/?>/i.test(b);
+    let name = "";
+    try{ name = decodeURIComponent(href.trim().replace(/\/$/, "").split("/").pop() || ""); }catch(e){ name = href.trim().split("/").pop() || ""; }
+    if(!name || name === davRootName()) return;
+    out.push({ name:name, kind:isDir ? "directory" : "file" });
+  });
+  return out;
+}
+const CLOUD_MODE_NAME = { app:"应用内 iCloud（iOS 应用）", dir:"iCloud 云盘文件夹（桌面浏览器）", file:"文件导入导出（浏览器兜底）", dav:"WebDAV 服务器" };
 function cloudRootName(){
   const r = String(cfg("sync.root") || "智阅题库").trim().replace(/^\/+|\/+$/g, "");
   return r || "智阅题库";
 }
 function cloudBridge(){ return (window.__icloud && typeof window.__icloud.postMessage === "function") ? window.__icloud : null; }
 function cloudMode(){
+  if(syncProvider() === "webdav") return "dav";
   const m = String(cfg("sync.mode") || "auto");
   if(m === "app" || m === "dir" || m === "file") return m;
   if(cloudBridge()) return "app";
@@ -3840,12 +3958,14 @@ const Cloud = {
   async mkdir(path){
     const m = cloudMode();
     if(m === "app"){ await cloudBridgeCall("mkdir", { path:path }); return true; }
+    if(m === "dav"){ await davMkdirPath(path); return true; }
     if(m === "dir"){ const root = await cloudDir(true); if(path) await cloudResolve(root, path, true); return true; }
     return false;
   },
   async read(path){
     const m = cloudMode();
     if(m === "app"){ const r = await cloudBridgeCall("read", { path:path }); return (r && typeof r.text === "string") ? r.text : (typeof r === "string" ? r : null); }
+    if(m === "dav"){ return await davGet(path); }
     if(m === "dir"){
       const root = await cloudDir(false);
       const r = await cloudResolve(root, path, false);
@@ -3857,6 +3977,7 @@ const Cloud = {
   async write(path, text){
     const m = cloudMode();
     if(m === "app"){ await cloudBridgeCall("write", { path:path, text:String(text) }); return true; }
+    if(m === "dav"){ await davPut(path, String(text)); return true; }
     if(m === "dir"){
       const root = await cloudDir(true);
       const r = await cloudResolve(root, path, true);
@@ -3871,6 +3992,7 @@ const Cloud = {
   async list(path){
     const m = cloudMode();
     if(m === "app"){ const r = await cloudBridgeCall("list", { path:path }); return Array.isArray(r) ? r : ((r && r.items) || []); }
+    if(m === "dav"){ return await davList(path); }
     if(m === "dir"){
       const root = await cloudDir(false);
       let dir = root;
@@ -3931,9 +4053,9 @@ async function syncUpload(manual){
     for(const pr of puts) await Cloud.write(pr[0], pr[1]);
     DB.settings.sync.lastUpload = new Date().toISOString();
     saveDB();
-    if(manual) toast("已写入 iCloud：" + DB.papers.length + " 套试卷 / " + DB.wrong.length + " 条错题（含解析）", "ok");
+    if(manual) toast("已写入 " + cloudLabel() + "：" + DB.papers.length + " 套试卷 / " + DB.wrong.length + " 条错题（含解析）", "ok");
     return true;
-  }catch(e){ if(manual) toast("iCloud 上传失败：" + e.message, "bad", 4600); return false; }
+  }catch(e){ if(manual) toast(cloudLabel() + " 上传失败：" + e.message, "bad", 5200); return false; }
 }
 async function syncDownload(manual){
   if(cloudMode() === "file"){ if(manual) toast("当前浏览器不支持直接读取 iCloud，请用「恢复备份」导入文件", "warn", 4200); return null; }
@@ -3963,15 +4085,15 @@ async function syncDownload(manual){
       });
     }
     if(addedP || addedW) saveDB(true);
-    if(manual) toast("iCloud 合并完成：新增 " + addedP + " 套试卷 / " + addedW + " 条错题", "ok");
+    if(manual) toast(cloudLabel() + " 合并完成：新增 " + addedP + " 套试卷 / " + addedW + " 条错题", "ok");
     return { addedP:addedP, addedW:addedW };
-  }catch(e){ if(manual) toast("iCloud 下载失败：" + e.message, "bad", 4600); return null; }
+  }catch(e){ if(manual) toast(cloudLabel() + " 下载失败：" + e.message, "bad", 5200); return null; }
 }
 async function syncTest(){
   const m = cloudMode();
   const steps = [];
   steps.push("⓪ 运行形态：" + (CLOUD_MODE_NAME[m] || m));
-  steps.push("　　目标文件夹：iCloud 云盘 / " + cloudRootName());
+  steps.push("　　目标：" + (m === "dav" ? ("WebDAV " + (davBase() || "(未填地址)") + " / " + davRootName() + "/") : ("iCloud 云盘 / " + cloudRootName())));
   if(m === "file"){
     steps.push("① 当前浏览器没有目录写入能力（多为 iOS/Android 移动浏览器）。");
     steps.push("② 替代做法：安装本页打包的 iOS 应用（应用内直接读写 iCloud），或在电脑 Chrome / Edge 里点「📁 选择 iCloud 文件夹」。");
@@ -3981,9 +4103,9 @@ async function syncTest(){
   }
   try{
     if(m === "dir"){ const h = await cloudDir(true); steps.push("① 文件夹写入授权已获得：" + (h.name || "(未命名)")); }
-    else { await Cloud.mkdir(""); steps.push("① iCloud 容器可访问"); }
+    else { await Cloud.mkdir(""); steps.push(m === "dav" ? ("① WebDAV 根目录可访问 / 已创建：" + davRootName() + "/") : "① iCloud 容器可访问"); }
   }catch(e){
-    steps.push("① 文件夹不可用：" + e.message);
+    steps.push("① " + (m === "dav" ? "WebDAV 不可用：" : "文件夹不可用：") + e.message);
     cloudReport(steps.join("\n"));
     return false;
   }
@@ -4125,6 +4247,70 @@ function openAIChat(q, ctx){
   inp.onkeydown = e => { if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send.onclick(); } };
   setTimeout(() => inp.focus(), 60);
 }
+function syncCardHTML(){
+  const p = syncProvider();
+  const md = cloudMode();
+  const targetTxt = p === "webdav"
+    ? ("WebDAV · " + (davBase() || "未填地址") + " / " + davRootName() + "/")
+    : ("iCloud 云盘 / " + cloudRootName() + "/");
+  return '<div class="card pad" id="sync-card" style="margin-bottom:1rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">☁️ 云同步</h3>' +
+    '<div class="kv-row"><span class="small muted">方式：<b>' + (p === "webdav" ? "WebDAV 服务器" : "iCloud 云盘") + '</b>　运行形态：<b id="sv-mode">' + esc(CLOUD_MODE_NAME[md] || md) + '</b></span></div>' +
+    '<div class="kv-row"><span class="small muted" style="word-break:break-all">目标目录：<b>' + esc(targetTxt) + '</b></span></div>' +
+    (p === "webdav" ? '<div class="kv-row"><input type="password" id="sv-pass" placeholder="WebDAV 密码 / 坚果云应用密码（保存后清空输入框）" autocomplete="off">' +
+      '<button class="btn s p" id="sv-pass-save">保存密码</button><span id="sv-pass-st" class="small muted"></span></div>' : "") +
+    '<div class="btn-group" style="margin-top:.5rem">' +
+      '<button class="btn g" id="sv-test">🔌 测试连接</button>' +
+      '<button class="btn p" id="sv-up">⬆ 上传同步</button>' +
+      '<button class="btn" id="sv-down">⬇ 下载合并</button></div>' +
+    '<div class="btn-group" style="margin-top:.4rem">' +
+      (p === "webdav" ? '<button class="btn" id="sv-list">📂 远端文件</button>' : '<button class="btn" id="sv-pick">📁 选择 iCloud 文件夹</button>') +
+      '<button class="btn" id="sv-export">⬇ 导出全部文件</button><button class="btn" id="sv-import">⬆ 从文件导入</button>' +
+      '<span id="sv-status" class="small muted"></span></div></div>';
+}
+function bindSyncCard(){
+  const gid = id => document.getElementById(id);
+  const say = t => { const s = gid("sv-status"); if(s) s.textContent = t; };
+  const ps = gid("sv-pass-save");
+  if(ps) ps.onclick = async () => {
+    const v = gid("sv-pass").value.trim();
+    if(!v){ toast("请先粘贴 WebDAV 密码", "warn"); return; }
+    if(!await ensureUnlocked()) return;
+    await vaultPutSecret("davPass", v);
+    gid("sv-pass").value = "";
+    const st = gid("sv-pass-st"); if(st) st.textContent = "已加密保存 ✓";
+    toast("WebDAV 密码已保存到本机保险库", "ok");
+  };
+  const pk = gid("sv-pick");
+  if(pk) pk.onclick = async () => {
+    try{ await cloudPickDir(); say("已绑定文件夹：" + ((CLOUD_DIR && CLOUD_DIR.name) || "")); }
+    catch(e){ if(e && e.name === "AbortError") return; toast("选择文件夹失败：" + e.message, "bad", 4200); }
+  };
+  const lb = gid("sv-list");
+  if(lb) lb.onclick = async () => {
+    say("列目录中…");
+    try{
+      const items = await Cloud.list("");
+      say("远端 " + items.length + " 项");
+      modal({ title:"远端文件（" + davRootName() + "/）", body:'<div class="small" style="line-height:2">' + (items.length ? items.map(x => (x.kind === "directory" ? "📁 " : "📄 ") + esc(x.name)).join("<br>") : "空目录") + '</div>', footer:'<button class="btn g" data-cls>关闭</button>', closeOnBg:true });
+    }catch(e){ say("列目录失败"); toast(e.message, "bad", 5200); }
+  };
+  const exb = gid("sv-export"); if(exb) exb.onclick = () => cloudExportBundle();
+  const imb = gid("sv-import"); if(imb) imb.onclick = async () => { await cloudImportBundle(); };
+  const t = gid("sv-test"); if(t) t.onclick = async () => { say("连接中…"); const ok = await syncTest(); say(ok ? "最近测试：成功" : "最近测试：失败"); };
+  const up = gid("sv-up"); if(up) up.onclick = async () => {
+    if(!await ensureUnlocked()) return;
+    say("上传中…");
+    const ok = await syncUpload(true);
+    say(ok ? "最近上传：成功" : "最近上传：失败");
+  };
+  const dn = gid("sv-down"); if(dn) dn.onclick = async () => {
+    if(!await ensureUnlocked()) return;
+    say("下载中…");
+    const r = await syncDownload(true);
+    say(r ? ("最近下载：+" + r.addedP + " 卷 / +" + r.addedW + " 错题") : "最近下载：失败");
+    if(r && (r.addedP || r.addedW)) rerenderSettings();
+  };
+}
 function vaultCardHTML(){
   const has = vaultHas();
   return '<div class="card pad" style="margin-bottom:1rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">🔑 密钥与保险库（本地加密）</h3>' +
@@ -4136,17 +4322,11 @@ function vaultCardHTML(){
       '<button class="btn s p" id="v-aikey-save">保存 API Key</button><span id="v-aikey-st" class="small muted"></span></div>' +
     '<div class="kv-row"><button class="btn s g" id="v-models">⬇ 抓取模型列表</button>' +
       '<input type="text" id="v-model" list="v-models-dl" placeholder="模型名，如 gpt-4o-mini / qwen-plus / deepseek-chat" value="' + esc(cfg("ai.model")||"") + '"><datalist id="v-models-dl"></datalist></div>' +
-    '<div class="kv-row"><span class="small muted">同步形态：<b id="sv-mode">—</b>　云盘目录：iCloud 云盘 / <b>' + esc(cloudRootName()) + '</b></span></div>' +
-    '<div class="btn-group" style="margin-top:.5rem"><button class="btn g" id="sv-test">🔌 测试连接</button>' +
-      '<button class="btn p" id="sv-up">⬆ 上传同步</button><button class="btn" id="sv-down">⬇ 下载合并</button></div>' +
-    '<div class="btn-group" style="margin-top:.4rem"><button class="btn" id="sv-pick">📁 选择 iCloud 文件夹</button>' +
-      '<button class="btn" id="sv-export">⬇ 导出全部文件</button><button class="btn" id="sv-import">⬆ 从文件导入</button>' +
-      '<span id="sv-status" class="small muted"></span></div></div>';
+    '';
 }
 function bindVaultCard(){
   const gid = id => document.getElementById(id);
   const st = gid("v-status");
-  const refreshMode = () => { const mm = gid("sv-mode"); if(mm) mm.textContent = (CLOUD_MODE_NAME[cloudMode()] || cloudMode()); };
   const refresh = () => { if(!st) return; st.className = "badge " + (VAULT.key ? "ok" : "gray"); st.textContent = VAULT.key ? "🔓 本会话已解锁" : (vaultHas() ? "🔒 保险库已锁定" : "未创建保险库"); };
   const ub = gid("v-unlock"); if(ub) ub.onclick = async () => { const ok = await ensureUnlocked(); toast(ok ? "保险库已解锁" : "解锁取消或失败", ok ? "ok" : "warn"); refresh(); };
   const lb = gid("v-lock"); if(lb) lb.onclick = () => { vaultLock(); toast("保险库已锁定","ok"); refresh(); };
@@ -4163,12 +4343,6 @@ function bindVaultCard(){
     if(!await ensureUnlocked()) return;
     await vaultPutSecret("aiKey", v); gid("v-aikey").value = ""; gid("v-aikey-st").textContent = "已加密保存 ✓"; toast("API Key 已加密保存","ok");
   };
-  const pk = gid("sv-pick"); if(pk) pk.onclick = async () => {
-    try{ await cloudPickDir(); const s = gid("sv-status"); if(s) s.textContent = "已绑定文件夹：" + ((CLOUD_DIR && CLOUD_DIR.name) || ""); if(typeof refreshMode === "function") refreshMode(); }
-    catch(e){ if(e && e.name === "AbortError") return; toast("选择文件夹失败：" + e.message, "bad", 4200); }
-  };
-  const exb = gid("sv-export"); if(exb) exb.onclick = () => cloudExportBundle();
-  const imb = gid("sv-import"); if(imb) imb.onclick = async () => { await cloudImportBundle(); };
   const mb = gid("v-models"); if(mb) mb.onclick = async () => {
     mb.disabled = true; mb.textContent = "抓取中…";
     const ids = await aiFetchModels();
@@ -4178,10 +4352,7 @@ function bindVaultCard(){
       setCfg("ai.model", mi.value.trim()); toast("抓到 " + ids.length + " 个模型","ok"); }
   };
   const mi = gid("v-model"); if(mi) mi.onchange = () => setCfg("ai.model", mi.value.trim());
-  const t = gid("sv-test"); if(t) t.onclick = async () => { const s = gid("sv-status"); s.textContent = "连接中…"; const ok = await syncTest(); s.textContent = ok ? "最近测试：成功" : "最近测试：失败"; };
-  const up = gid("sv-up"); if(up) up.onclick = async () => { if(!await ensureUnlocked()) return; const s = gid("sv-status"); s.textContent = "上传中…"; const ok = await syncUpload(true); s.textContent = ok ? "最近上传：成功" : "最近上传：失败"; };
-  const dn = gid("sv-down"); if(dn) dn.onclick = async () => { if(!await ensureUnlocked()) return; const s = gid("sv-status"); s.textContent = "下载中…"; const r = await syncDownload(true); s.textContent = r ? ("最近下载：+" + r.addedP + " 卷 / +" + r.addedW + " 错题") : "最近下载：失败"; if(r && (r.addedP || r.addedW)) go("settings"); };
-  refresh(); refreshMode();
+  refresh();
 }
 /* ========== 18. 初始化 / 路由 / 续考 ========== */
 let HASH_LOCK = false;

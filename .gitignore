@@ -1,6 +1,9 @@
-﻿.DS_Store
+.DS_Store
 Thumbs.db
 build/
 out/
 _*
 %SystemDrive%
+ios-native/*.xcodeproj
+ios-native/*.xcworkspace
+DerivedData/
