@@ -52,17 +52,17 @@ extension KeyedDecodingContainer {
     }
 
     func dv<T: Decodable>(_ name: String, _ fallback: T) -> T {
-        guard let k = key(named: name),
-              let v = try? decodeIfPresent(T.self, forKey: k) else { return fallback }
-        return v ?? fallback
+        guard let k = key(named: name) else { return fallback }
+        guard let v: T = try? decode(T.self, forKey: k) else { return fallback }
+        return v
     }
 
     func dvNum(_ name: String, _ fallback: Double) -> Double {
         guard let k = key(named: name) else { return fallback }
-        if let v = try? decodeIfPresent(Double.self, forKey: k), let n = v { return n }
-        if let v = try? decodeIfPresent(Int.self, forKey: k), let n = v { return Double(n) }
-        if let v = try? decodeIfPresent(String.self, forKey: k), let s = v,
-           let n = Double(s.trimmingCharacters(in: .whitespaces)) { return n }
+        if let v: Double = try? decode(Double.self, forKey: k) { return v }
+        if let v: Int = try? decode(Int.self, forKey: k) { return Double(v) }
+        if let v: String = try? decode(String.self, forKey: k),
+           let n = Double(v.trimmingCharacters(in: .whitespaces)) { return n }
         return fallback
     }
 
@@ -72,10 +72,10 @@ extension KeyedDecodingContainer {
 
     func dvAnswer(_ name: String) -> String {
         guard let k = key(named: name) else { return "" }
-        if let v = try? decodeIfPresent(String.self, forKey: k), let s = v { return s }
-        if let v = try? decodeIfPresent(Bool.self, forKey: k), let b = v { return b ? "true" : "false" }
-        if let v = try? decodeIfPresent(Int.self, forKey: k), let n = v { return String(n) }
-        if let v = try? decodeIfPresent([String].self, forKey: k), let a = v { return a.joined(separator: "|") }
+        if let v: String = try? decode(String.self, forKey: k) { return v }
+        if let v: Bool = try? decode(Bool.self, forKey: k) { return v ? "true" : "false" }
+        if let v: Int = try? decode(Int.self, forKey: k) { return String(v) }
+        if let v: [String] = try? decode([String].self, forKey: k) { return v.joined(separator: "|") }
         return ""
     }
 }
@@ -179,7 +179,8 @@ struct Paper: Codable, Identifiable, Hashable {
         let t = c.dv("title", "")
         title = t.isEmpty ? "未命名试卷" : t
         duration = max(1, c.dvInt("duration", 30))
-        summary = c.dv("summary", "")
+        let s = c.dv("summary", "")
+        summary = s.isEmpty ? c.dv("description", "") : s
         createdAt = c.dv("createdAt", Clock.iso())
         questions = c.dv("questions", [Question]())
     }
@@ -235,7 +236,7 @@ struct WrongItem: Codable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, key, paperId, paperTitle, question, userAnswer, answer, got, full
+        case id, key, paperId, paperTitle, question, userAnswer, got, full
         case wrongCount, firstAt, lastAt, mastered, source
     }
 
