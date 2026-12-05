@@ -152,6 +152,8 @@ AltStore 需要电脑常驻 AltServer 做续签；SideStore 可以脱离电脑�
 
 ## 9. 常见问题
 
+- **任务一直卡在 `Waiting for a runner to pick up this job...`（超过 5 分钟）**：`runs-on` 用了已退役的镜像标签。退役不是报错，是「没这台机器」——任务只会永远排队。截至现在：`macos-13` 2025-12-04 退役，`macos-14` 2026-11-02 退役。改用 `macos-15`，或直接写 `macos-latest`（永远指向在维护的镜像）。正常排队几十秒到两分钟。
+- **报错 `The configuration 'macos-14-arm64-us-xl' is not supported`**：标签失效后被映射到了「更大规格运行器」，而那需要 Team/Enterprise 付费计划，个人账号用不了。同类报错只要看后缀：带 `-xl`、`-large`、`-arm64-us-` 的都是付费规格。把 `runs-on` 写成一个当前在维护的裸标签（`macos-15` 或 `macos-latest`）即可。
 - **Actions 报 `test -d ... ZhiyueTiku.app` 失败**：编译真的失败了，往上翻「编译」步骤，找第一处 `error:`。常见是 pbxproj 被手动改坏，把 `ios/` 整个还原即可。
 - **Sideloadly 报 `Unable to install` / 卡在 Generating**：多为 Apple ID 触发了风控或双重认证密码填错；改用 App 专用密码，或在 iPhone 上先登录一次 iCloud。
 - **装上打不开，闪退**：九成是没在「设置 → 通用 → VPN 与设备管理」里信任证书。
