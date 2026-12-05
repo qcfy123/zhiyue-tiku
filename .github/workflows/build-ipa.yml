@@ -1,0 +1,63 @@
+name: 构建 iOS 安装包
+
+# 只要网页或 iOS 壳工程有改动就自动重打包；也可以在 Actions 页面手动点运行
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "自动批改网页.html"
+      - "ios/**"
+      - ".github/workflows/build-ipa.yml"
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    name: 打包未签名 IPA
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      - name: 显示将要打包的网页
+        run: |
+          ls -l *.html
+          echo "HTML 大小: $(wc -c < *.html) 字节"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios/ZhiyueTiku.xcodeproj \
+            -scheme ZhiyueTiku \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            build | xcpretty || true
+          test -d build/Build/Products/Release-iphoneos/ZhiyueTiku.app
+
+      - name: 校验网页已打进包里
+        run: |
+          ls -l build/Build/Products/Release-iphoneos/ZhiyueTiku.app/www/index.html
+          echo "包内网页字节: $(wc -c < build/Build/Products/Release-iphoneos/ZhiyueTiku.app/www/index.html)"
+
+      - name: 组装 IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/ZhiyueTiku.app out/Payload/
+          cd out
+          zip -qry ZhiyueTiku-unsigned.ipa Payload
+          ls -lh ZhiyueTiku-unsigned.ipa
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZhiyueTiku-ipa-r${{ github.run_number }}
+          path: out/ZhiyueTiku-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90

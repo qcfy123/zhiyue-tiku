@@ -1,0 +1,247 @@
+{
+  "papers": [
+    {
+      "id": "paper-ds-ch1",
+      "title": "数据结构 · 第一章综合测验",
+      "duration": 30,
+      "description": "覆盖时间复杂度、线性表、栈与队列，五种题型全含。",
+      "questions": [
+        {
+          "id": "q001",
+          "type": "single",
+          "question": "下列时间复杂度中，随 n 增长最快的是？",
+          "options": [
+            "O(log n)",
+            "O(n)",
+            "O(n log n)",
+            "O(n²)"
+          ],
+          "answer": "D",
+          "score": 5,
+          "explanation": "n² 的增长速度高于 n log n、n 与 log n。",
+          "tags": [
+            "第一章",
+            "复杂度"
+          ]
+        },
+        {
+          "id": "q002",
+          "type": "single",
+          "question": "顺序表在第 i 个位置插入元素，平均需要移动多少个元素？",
+          "options": [
+            "n/2",
+            "(n-1)/2",
+            "n",
+            "0"
+          ],
+          "answer": "A",
+          "score": 5,
+          "explanation": "平均移动 n/2 个元素，时间复杂度 O(n)。",
+          "tags": [
+            "第二章",
+            "线性表"
+          ]
+        },
+        {
+          "id": "q003",
+          "type": "multi",
+          "question": "以下属于线性结构的有？",
+          "options": [
+            "数组",
+            "链表",
+            "二叉树",
+            "栈",
+            "队列"
+          ],
+          "answer": "ABDE",
+          "score": 6,
+          "explanation": "二叉树是树形（非线性）结构，其余均为线性结构。",
+          "tags": [
+            "第一章",
+            "结构分类"
+          ]
+        },
+        {
+          "id": "q004",
+          "type": "multi",
+          "question": "关于栈和队列，下列说法正确的有？",
+          "options": [
+            "栈是后进先出",
+            "队列是先进先出",
+            "栈只能在一端插入和删除",
+            "队列两端都可以插入"
+          ],
+          "answer": "ABC",
+          "score": 6,
+          "explanation": "队列只能在队尾插入、队头删除。",
+          "tags": [
+            "第三章",
+            "栈与队列"
+          ]
+        },
+        {
+          "id": "q005",
+          "type": "judge",
+          "question": "队列是一种先进先出（FIFO）的线性表。",
+          "answer": "true",
+          "score": 4,
+          "explanation": "正确，队列的插入在队尾、删除在队头。",
+          "tags": [
+            "第三章"
+          ]
+        },
+        {
+          "id": "q006",
+          "type": "judge",
+          "question": "链式存储的随机访问性能优于顺序存储。",
+          "answer": "错误",
+          "score": 4,
+          "explanation": "错误。链表必须顺序遍历，随机访问性能差于顺序表。",
+          "tags": [
+            "第二章"
+          ]
+        },
+        {
+          "id": "q007",
+          "type": "fill",
+          "question": "一个长度为 n 的有序数组做二分查找，最坏情况下的比较次数约为 ___ （用 log₂n 表示）。",
+          "answer": "log2n|log₂n|log2 n|⌈log₂(n+1)⌉",
+          "score": 4,
+          "explanation": "最坏比较次数为 ⌈log₂(n+1)⌉，量级 log₂n。",
+          "tags": [
+            "第七章",
+            "查找"
+          ]
+        },
+        {
+          "id": "q008",
+          "type": "fill",
+          "question": "栈的两种基本操作是入栈和 ___ 。",
+          "answer": "出栈|弹栈|pop",
+          "score": 4,
+          "explanation": "入栈 push / 出栈 pop。",
+          "tags": [
+            "第三章"
+          ]
+        },
+        {
+          "id": "q009",
+          "type": "short_answer",
+          "question": "简述二分查找（折半查找）的前提条件。",
+          "answer": "有序|顺序存储|可随机访问|线性表",
+          "score": 10,
+          "explanation": "必须：① 序列按关键字有序；② 采用顺序存储结构，支持随机访问；③ 是线性表。",
+          "tags": [
+            "第七章",
+            "简答"
+          ]
+        },
+        {
+          "id": "q010",
+          "type": "short_answer",
+          "question": "请说明数组和链表在插入、删除、访问三个操作上的性能差异。",
+          "answer": "数组随机访问 O(1);链表访问 O(n);数组插入删除 O(n);链表插入删除 O(1)",
+          "score": 10,
+          "explanation": "数组：访问 O(1)、插删 O(n)；链表：访问 O(n)、已知结点位置时插删 O(1)。",
+          "tags": [
+            "第二章",
+            "简答"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "paper-mid-mock",
+      "title": "期中模拟卷 · 计算机网络",
+      "duration": 60,
+      "description": "多套试卷演示：导入后可在题库中任选一套开始考试。",
+      "questions": [
+        {
+          "id": "n001",
+          "type": "single",
+          "question": "TCP 协议工作在 OSI 参考模型的哪一层？",
+          "options": [
+            "数据链路层",
+            "网络层",
+            "传输层",
+            "应用层"
+          ],
+          "answer": "C",
+          "score": 5,
+          "explanation": "TCP/UDP 属于传输层协议。",
+          "tags": [
+            "网络体系结构"
+          ]
+        },
+        {
+          "id": "n002",
+          "type": "single",
+          "question": "HTTP 默认使用的端口号是？",
+          "options": [
+            "21",
+            "23",
+            "80",
+            "443"
+          ],
+          "answer": "C",
+          "score": 5,
+          "explanation": "HTTP 默认 80，HTTPS 默认 443。",
+          "tags": [
+            "应用层"
+          ]
+        },
+        {
+          "id": "n003",
+          "type": "multi",
+          "question": "下列属于私有 IP 地址的有？",
+          "options": [
+            "10.0.0.1",
+            "172.16.5.4",
+            "192.168.1.1",
+            "8.8.8.8"
+          ],
+          "answer": "ABC",
+          "score": 6,
+          "explanation": "8.8.8.8 是公网地址。",
+          "tags": [
+            "网络层"
+          ]
+        },
+        {
+          "id": "n004",
+          "type": "judge",
+          "question": "UDP 提供面向连接的、可靠的数据传输服务。",
+          "answer": "false",
+          "score": 4,
+          "explanation": "UDP 是无连接、不可靠的；TCP 才是面向连接可靠传输。",
+          "tags": [
+            "传输层"
+          ]
+        },
+        {
+          "id": "n005",
+          "type": "fill",
+          "question": "IP 地址 192.168.1.100/24 的子网掩码是 ___ 。",
+          "answer": "255.255.255.0",
+          "score": 4,
+          "explanation": "/24 对应 255.255.255.0。",
+          "tags": [
+            "网络层"
+          ]
+        },
+        {
+          "id": "n006",
+          "type": "short_answer",
+          "question": "简述 TCP 三次握手的过程。",
+          "answer": "SYN;SYN+ACK;ACK;客户端发送连接请求;服务器确认并请求;客户端再次确认",
+          "score": 10,
+          "explanation": "① 客户端发 SYN；② 服务器回 SYN+ACK；③ 客户端发 ACK，连接建立。",
+          "tags": [
+            "传输层",
+            "简答"
+          ]
+        }
+      ]
+    }
+  ]
+}
