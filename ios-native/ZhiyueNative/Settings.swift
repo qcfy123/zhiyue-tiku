@@ -53,6 +53,35 @@ struct SyncCfg: Codable {
     var lastUpload = ""
 }
 
+// MARK: - AI 辅导
+
+struct AICfg: Codable {
+    static let defaultSystem = "你是一位耐心严谨的老师。请围绕用户给出的题目讲解：先点明考点，再逐步推理，最后总结易错点。用简洁的中文回答用户的追问。"
+
+    var format = "openai"
+    var base = ""
+    var model = ""
+    var temperature = 0.3
+    var system = AICfg.defaultSystem
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case format, base, model, temperature, system
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let f = c.dv("format", "openai")
+        format = f.isEmpty ? "openai" : f
+        base = c.dv("base", "")
+        model = c.dv("model", "")
+        temperature = min(2, max(0, c.dvNum("temperature", 0.3)))
+        let s = c.dv("system", "")
+        system = s.isEmpty ? AICfg.defaultSystem : s
+    }
+}
+
 struct Settings: Codable {
     var theme = "light"
     var fontSize = 16.0
@@ -62,6 +91,28 @@ struct Settings: Codable {
     var grading = GradingCfg()
     var wrong = WrongCfg()
     var sync = SyncCfg()
+    var ai = AICfg()
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case theme, fontSize, reduceMotion, practice, exam, grading, wrong, sync, ai
+    }
+
+    /// 宽容解码：旧版 data.json、网页版导出的备份都可能缺键，不能让整份数据回落成空。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let t = c.dv("theme", "light")
+        theme = (t == "dark" || t == "auto" || t == "light") ? t : "light"
+        fontSize = min(24, max(12, c.dvNum("fontSize", 16)))
+        reduceMotion = c.dv("reduceMotion", false)
+        practice = c.dv("practice", PracticeCfg())
+        exam = c.dv("exam", ExamCfg())
+        grading = c.dv("grading", GradingCfg())
+        wrong = c.dv("wrong", WrongCfg())
+        sync = c.dv("sync", SyncCfg())
+        ai = c.dv("ai", AICfg())
+    }
 
     static func load(_ data: Data?) -> Settings {
         guard let data = data else { return Settings() }

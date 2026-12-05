@@ -133,6 +133,8 @@ struct WrongDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let item: WrongItem
 
+    @State private var aiCtx: AIContext?
+
     private var answerText: String {
         Grader(store.settings.grading).displayAnswer(item.question)
     }
@@ -192,6 +194,19 @@ struct WrongDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
+                    Button {
+                        aiCtx = AIContext(question: item.question,
+                                          userAnswer: item.userAnswer,
+                                          label: "错题",
+                                          answerText: answerText)
+                    } label: {
+                        Label(store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
+                              systemImage: "sparkles")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
                     Text("来源：" + item.paperTitle)
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -201,6 +216,9 @@ struct WrongDetailView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("错题详情")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $aiCtx) { ctx in
+                AITutorView(ctx: ctx, settings: store.settings)
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("关闭") { dismiss() }
