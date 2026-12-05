@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var aiModels: [String] = []
     @State private var showModels = false
     @State private var aiWorking = false
+    @State private var lastPick = "light"
 
     var body: some View {
         NavigationStack {
@@ -84,12 +85,23 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section("外观与阅读") {
-            Picker("主题", selection: $draft.theme) {
-                Text("浅色").tag("light")
-                Text("深色").tag("dark")
-                Text("跟随系统").tag("auto")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                      spacing: 10) {
+                ForEach(Themes.all) { pal in
+                    Button {
+                        lastPick = pal.id
+                        draft.theme = pal.id
+                    } label: {
+                        ThemeSwatch(pal: pal, selected: draft.theme == pal.id)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .pickerStyle(.segmented)
+            .padding(.vertical, 4)
+            Toggle("跟随系统深浅色", isOn: Binding(
+                get: { draft.theme == "auto" },
+                set: { on in draft.theme = on ? "auto" : lastPick }
+            ))
             Stepper(value: $draft.fontSize, in: 12...24, step: 1) {
                 Text("题目字号 " + String(format: "%.0f", draft.fontSize))
             }
@@ -150,6 +162,12 @@ struct SettingsView: View {
                 Text("自动").tag("auto")
                 Text("按竖线").tag("pipe")
                 Text("按分号/换行").tag("sentence")
+            }
+            Toggle("填空题 AI 批改", isOn: $draft.grading.aiFill)
+            Toggle("大题 AI 批改", isOn: $draft.grading.aiShort)
+            Picker("AI 复核范围", selection: $draft.grading.aiReviewMode) {
+                Text("仅复核判错的题").tag("rescue")
+                Text("全部交 AI").tag("always")
             }
         }
     }
@@ -232,13 +250,19 @@ struct SettingsView: View {
                 Label("测试一下", systemImage: "bolt.horizontal.circle")
             }
             .disabled(aiWorking)
+            Button(role: .destructive) {
+                store.clearAllChats()
+                aiMsg = "已清空全部 AI 对话记录"
+            } label: {
+                Label("清空 AI 对话记录", systemImage: "trash")
+            }
             if !aiMsg.isEmpty {
                 Text(aiMsg).font(.caption).foregroundColor(.secondary)
             }
         } header: {
             Text("AI 辅导")
         } footer: {
-            Text("配好之后，练习判分卡、成绩单的每一题、错题详情里都会出现「AI 讲解」，可以连续追问。Key 只存本机钥匙串，导出备份和云同步都不会带上它；换设备需要重新填一次。")
+            Text("配好之后，练习判分卡、成绩单的每一题、错题详情里都会出现「AI 讲解」，可以连续追问，聊天记录按题保存在本机（每 60 题滚动淘汰）。打开「判分规则」里的 AI 批改后，填空和大题会先按本地规则判一遍，再交给 AI 复核。Key 只存本机钥匙串，导出备份和云同步都不会带上它；换设备需要重新填一次。")
         }
     }
 

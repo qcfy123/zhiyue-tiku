@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-struct AIChatMessage: Codable {
+struct AIChatMessage: Codable, Equatable, Hashable {
     var role: String
     var content: String
 
@@ -211,6 +211,45 @@ struct AIClient {
         if let whole = AIClient.whole(plain, format: cfg.format) {
             onDelta(whole)
             return
+        }
+        throw AIError.empty
+    }
+
+    /// 非流式一次性问答：批改只要三行结构化结论，不需要打字机效果。
+    @MainActor
+    func chatOnce(_ messages: [AIChatMessage]) async throws -> String {
+        if key.isEmpty { throw AIError.noKey }
+        if model.isEmpty { throw AIError.noModel }
+
+        let qwen = cfg.format == "qwen"
+        let path = qwen ? "/services/aigc/text-generation/generation" : "/chat/completions"
+        guard let u = url(path) else { throw AIError.badURL }
+
+        var req = URLRequest(url: u)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 90
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let raw: [[String: Any]] = messages.map { ["role": $0.role, "content": $0.content] }
+        var body: [String: Any] = ["model": model]
+        if qwen {
+            body["input"] = ["messages": raw]
+            body["parameters"] = ["result_format": "message", "temperature": cfg.temperature]
+        } else {
+            body["messages"] = raw
+            body["stream"] = false
+            body["temperature"] = cfg.temperature
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let text = String(data: data, encoding: .utf8) ?? ""
+        if code >= 400 { throw AIError.http(code, String(text.prefix(240))) }
+        if let s = AIClient.whole(text, format: cfg.format),
+           !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return s
         }
         throw AIError.empty
     }

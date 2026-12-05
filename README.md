@@ -44,13 +44,13 @@
 | 题库导入 | JSON / CSV 两种格式；中文表头、题型别名、选项前缀自动容错；多套试卷一次导入 |
 | 练习模式 | 边做边判，即时出解析；可标记待回看；答题卡跳题；随时退出不扣分 |
 | 考试模式 | 整卷倒计时、自动交卷、答题卡、标记、切屏离开提醒、交卷前二次确认 |
-| 自动批改 | 单选 / 多选 / 判断 / 填空 / 简答五种题型，按题给分并汇总 |
+| 自动批改 | 单选 / 多选 / 判断 / 填空 / 简答五种题型，按题给分并汇总；填空与大题可选 AI 复核（仅判错题或全部） |
 | 错题集 | 自动收集（可关闭）+ 手动添加；按题型归档；支持从错题重练 |
 | 成绩记录 | 每次作答存档，含得分、正确率、用时、逐题明细 |
 | 题目解析 | 每题可带解析；可接入 AI 做逐题讲解 |
-| AI 辅导 | 题干 + 你的作答 + 标准答案一起发给模型，逐题讲考点与错因，可连续追问；网页版 Key 存加密保险库，原生版存系统钥匙串 |
+| AI 辅导 | 题干 + 你的作答 + 标准答案一起发给模型，逐题讲考点与错因，可连续追问；按题记忆对话（再打开接着聊）；网页版 Key 存加密保险库，原生版存系统钥匙串 |
 | 云同步 | iCloud 云盘三形态：iOS 应用内、桌面浏览器文件夹授权、导出数据包 |
-| 外观 | 浅色 / 深色主题；手机、平板、电脑自适应；刘海屏安全区适配 |
+| 外观 | 12 套配色主题（含午夜纯黑、高对比）+ 跟随系统深浅色；手机、平板、电脑自适应；刘海屏安全区适配 |
 | 打包 | 内置 iOS 工程与 GitHub Actions 工作流，Windows 也能出 ipa |
 
 ## 快速开始
@@ -152,6 +152,8 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 
 题干里的空位统一写 `___`（三个下划线），顺序与答案一一对应。题干支持少量 HTML：`<br>`、`<sub>`、`<sup>`、`<img>`。
 
+网页版按 HTML 渲染；原生版把同样的标记转成纯文本——`<br>` 变换行、`<sub>/<sup>` 变 Unicode 上下标（如 H₂O、x²）、`&nbsp;` 等实体解码、`<img src>` 用 `AsyncImage` 真正加载（失败显示「图片加载失败」）、多行带 `|` 的表格自动换等宽字体对齐。
+
 ## 两种做题模式
 
 | 维度 | 练习模式 | 考试模式 |
@@ -174,6 +176,8 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 - **判断**：布尔值一致才得分，导入时已统一归一化；
 - **填空**：逐空比对，忽略首尾空格与全半角差异，命中任意一个可接受答案即算对；
 - **简答**：按关键词命中比例折算，命中不足阈值给部分分。
+
+开启「填空 / 大题 AI 批改」后，这两类题会在本地判分之外多一道 AI 复核：模型只回「判定 / 得分 / 理由」三行，判对但给分过低时按满分的 60% 兜底，判错却给到及格线时压回 50%，避免判词与分数自相矛盾。复核范围可选「仅复核判错的题」（默认，省调用）或「全部交 AI」。没有配置模型时整条链路跳过，判分结果与不开启时完全一致。
 
 总分取各题 `score` 之和；试卷未写 `totalScore` 时自动计算。
 
@@ -297,6 +301,8 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 ├── 示例题库.csv                 示例数据（表格版）
 ├── 一键推送到GitHub.bat         双击即可把本目录推到仓库
 ├── 一键推送到GitHub.ps1         上面那个批处理调用的脚本
+├── icon/                        应用图标成品（1024 / 180 / 192 / 512）
+├── tools/make-icon.py           图标生成脚本（Pillow 绘制，可重跑）
 ├── ios/
 │   ├── ZhiyueTiku.xcodeproj/    Xcode 工程
 │   ├── ZhiyueTiku/
@@ -304,6 +310,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 │   │   ├── WebViewController.swift   WKWebView 容器 + 原生桥注入
 │   │   ├── CloudStore.swift          iCloud 容器读写
 │   │   ├── LocalServer.swift         本机 127.0.0.1:47100 只读服务
+│   │   ├── Assets.xcassets/          AppIcon（1024 单尺寸）
 │   │   ├── Info.plist
 │   │   └── ZhiyueTiku.entitlements
 │   └── build-ipa.sh             Mac 本地出包脚本
@@ -323,14 +330,40 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 │       ├── ResultView.swift     成绩单
 │       ├── WrongBookView.swift  错题集
 │       ├── RecordsView.swift    做题记录
-│       └── SettingsView.swift   设置
+│       ├── AIClient.swift       AI 客户端（三种接口格式 / SSE 流式 / 非流式批改）
+│       ├── AIGrade.swift        填空与大题的 AI 复核（判定解析 + 给分兜底）
+│       ├── AITutorView.swift    AI 讲解面板（按题持久化对话）
+│       ├── Markup.swift         题库 HTML 标记转纯文本（换行 / 上下标 / 实体 / 图片）
+│       ├── Theme.swift          12 套配色 + 跟随系统 + 主题修饰符
+│       ├── Assets.xcassets/     AppIcon（1024 单尺寸）
+│       └── SettingsView.swift   设置（主题色卡 / AI 批改 / 清空对话）
 └── .github/workflows/
     ├── build-ipa.yml            网页壳出包
     └── build-native-ipa.yml     原生版出包
 ```
 
-## 技术实现
+## 应用图标
 
+图标是纯代码画出来的，没有 Figma 源文件——改一行参数重跑脚本就能出新版：
+
+| 内容 | 位置 |
+| --- | --- |
+| 成品（1024 / 180 / 192 / 512） | `icon/` |
+| 生成脚本 | `tools/make-icon.py` |
+| iOS 两套工程 | `ios/ZhiyueTiku/Assets.xcassets/`、`ios-native/ZhiyueNative/Assets.xcassets/` |
+| 网页 favicon | `自动批改网页.html` 第 10 行的 data URI（SVG + 180px PNG，无外部请求） |
+
+设计取「智」字而不是书本或答题卡：应用内的品牌标记就是这个字，图标和首屏能对上；右下角橙色对勾代表自动批改。底色是蓝紫对角渐变，与界面主色同一套。
+
+要改的地方：
+
+- 底色：`tools/make-icon.py` 的 `background()` 里 `c1 / c2 / c3` 三个 RGB 常量；
+- 字形字号：「智」在 `build()` 里由 `font(1060)` 决定，字体依次找微软雅黑 Bold → 苹方 → Noto CJK；
+- 对勾徽标：`check_badge()` 的圆心比例 `(0.792S, 0.782S)` 与半径 `168`。
+
+重跑后把 `icon/AppIcon-1024.png` 覆盖到两个 asset catalog（文件名必须一致），再出一次包，桌面才会换图标。App Store 要求图标不能带 alpha 通道，脚本输出的就是 RGB。
+
+## 技术实现
 - **零依赖**：没有构建步骤、没有 npm、没有外部 CDN，双击即用，断网可用；
 - **单文件**：HTML / CSS / JS 全部内联，方便分发和塞进 App 包；
 - **存储分层**：题库、记录、错题、设置都在 localStorage；`Cloud` 是一层统一抽象，向下屏蔽「原生桥 / 文件夹句柄 / 数据包」三种后端；
@@ -379,7 +412,10 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | v2.4 | 全面转向 iCloud 云盘；新增 iOS 工程、原生桥、云端出包工作流 |
 | v2.5 | 本机只读服务替代 file:// 载入；刘海屏安全区适配；出包指南与一键推送脚本 |
 | v2.6 | 恢复 WebDAV 作为第二个同步后端（与 iCloud 并存、共用目录）；修同步卡片与设置项联动 |
+| v2.7 | 主题 6→12（海盐蓝 / 樱花粉 / 北境灰蓝 / 森野墨绿 / 午夜纯黑 / 高对比）；AI 讲解按题持久化（每 60 题滚动淘汰、可单题清空）；填空与大题支持 AI 复核判分（含复核范围开关） |
 | 原生 1.0 | SwiftUI 全原生重写：同一套判分引擎、题库 / 错题 / 记录 / 设置四页、WebDAV 同步、独立出包工作流 |
+| 原生 2.7 | 与网页版对齐：12 套主题走 `Theme.swift` + 环境注入；对话按题存 `Store.chats`（60 题 / 40 条上限）；`AIGrade` 复核接入练习判分卡与交卷批改，练习态 AI 判错补进错题集 |
+| 原生 2.7.1 | 修复含 HTML 标记的题库在原生版原样显示 `<br>` 的问题：新增 `Markup.swift` 统一转纯文本（块级换行、Unicode 上下标、实体解码、`|` 表格等宽），题干图片改用 `AsyncImage` 加载，AI 提示词同样先净化 |
 | 原生 1.0.1（build 2） | Bundle ID 与网页壳对齐（`com.zhiyue.tiku`，可覆盖升级安装）；同步设置去掉原生版无意义的 CORS 中转项；补齐 AI 讲解：三种接口格式、SSE 流式渲染、连续追问、模型列表抓取、Keychain 存 Key；`Settings` 改为宽容解码，旧数据与网页版备份不再因缺键整体回落 |
 
 ## 文件清单
@@ -391,7 +427,9 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `iOS打包指南.md` | 出包、签名、装机、更新的完整流程 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 14 个 Swift 文件） |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 19 个 Swift 文件） |
+| `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
+| `tools/` | 图标生成脚本 |
 
 ## 许可
 
