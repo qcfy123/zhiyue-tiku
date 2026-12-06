@@ -3586,9 +3586,9 @@ ROUTES.settings = function(){
       '<button class="btn d" id="d-clear">🗑 清空全部数据</button>' +
       '</div></div>' +
     '<div class="card pad" style="margin-bottom:2rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">ℹ️ 关于</h3>' +
-      '<p class="small muted" style="margin:0;line-height:1.9">智阅题库 · 纯前端自动批改刷题系统 v2.7<br>' +
+      '<p class="small muted" style="margin:0;line-height:1.9">智阅题库 · 纯前端自动批改刷题系统 1.0.2<br>' +
       '单文件 HTML，无需联网、无需安装；支持手机 / 平板 / 电脑自适应；含练习、考试双模式、错题集与成绩报告。<br>' +
-      'v2.7 新增：12 套配色主题、AI 讲解会话按题记忆、填空 / 大题可选 AI 复核判分。<br>' +
+      '1.0.2 新增：12 套配色主题、AI 讲解会话按题记忆、填空 / 大题可选 AI 复核判分。<br>' +
       '快捷键：答题时 <span class="kbd">A</span>-<span class="kbd">H</span> 选选项，<span class="kbd">←</span><span class="kbd">→</span> 翻题，<span class="kbd">Esc</span> 关闭弹窗。</p></div>';
 
   $view.querySelectorAll("[data-th]").forEach(b => b.onclick = () => {
@@ -4299,14 +4299,27 @@ async function aiFetchModels(){
   toast("抓取模型列表失败：" + lastErr + "（跨域受限可改填中转 Base URL）","bad",4200);
   return [];
 }
+/* 送给 AI 的文本统一预处理：先解码 HTML 实体（&#12298;→《、&frasl;→⁄ 等）再剥标签。
+   从 Word/WPS 导出的题库里书名号、分数横线常以实体形式存储，直接发给模型会被原样复述，
+   AI 输出框里的特殊符号就成了乱码。 */
+function decodeEnt(s){
+  const t = String(s == null ? "" : s);
+  if(t.indexOf("&") < 0) return t;
+  const ta = document.createElement("textarea");
+  ta.innerHTML = t;
+  return ta.value;
+}
+function aiPromptText(s){
+  return decodeEnt(s).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
 function aiQuestionBlock(q, ctx){
   const L = [];
   L.push("【题型】" + typeName(q.type));
-  L.push("【题干】" + String(q.question||"").replace(/<[^>]+>/g," "));
-  if(q.options && q.options.length) L.push("【选项】" + q.options.map((o,i) => LETTERS[i] + ". " + String(o).replace(/<[^>]+>/g," ")).join(" / "));
-  L.push("【参考答案】" + displayAnswer(q));
-  if(q.explanation) L.push("【解析】" + String(q.explanation).replace(/<[^>]+>/g," "));
-  if(ctx && ctx.userAnswer != null && ctx.userAnswer !== "") L.push("【我的作答】" + (Array.isArray(ctx.userAnswer) ? ctx.userAnswer.join("、") : String(ctx.userAnswer)));
+  L.push("【题干】" + aiPromptText(q.question));
+  if(q.options && q.options.length) L.push("【选项】" + q.options.map((o,i) => LETTERS[i] + ". " + aiPromptText(o)).join(" / "));
+  L.push("【参考答案】" + aiPromptText(displayAnswer(q)));
+  if(q.explanation) L.push("【解析】" + aiPromptText(q.explanation));
+  if(ctx && ctx.userAnswer != null && ctx.userAnswer !== "") L.push("【我的作答】" + (Array.isArray(ctx.userAnswer) ? aiPromptText(ctx.userAnswer.join("、")) : aiPromptText(ctx.userAnswer)));
   return L.join("\n");
 }
 async function readSSE(res, onData){
@@ -4437,14 +4450,14 @@ async function aiChatOnce(messages){
 }
 async function aiGradeOne(q, userAnswer, localR){
   const full = Number(localR && localR.full) || Number(q.score) || 5;
-  const ua = (Array.isArray(userAnswer) ? userAnswer.join(" ／ ") : String(userAnswer == null ? "" : userAnswer)).trim();
+  const ua = aiPromptText(Array.isArray(userAnswer) ? userAnswer.join(" ／ ") : String(userAnswer == null ? "" : userAnswer));
   const sys = "你是一位严格的阅卷老师。只按指定格式输出，不写任何多余的话。";
   const user = [
     "请判断下面这份作答能否得分，并给出分数。",
     "",
     "【题型】" + typeName(q.type),
-    "【题干】" + String(q.question || "").replace(/<[^>]+>/g, " "),
-    "【参考答案】" + displayAnswer(q),
+    "【题干】" + aiPromptText(q.question),
+    "【参考答案】" + aiPromptText(displayAnswer(q)),
     "【满分】" + full + " 分",
     "【学生作答】" + (ua || "（空）"),
     "",

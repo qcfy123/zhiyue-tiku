@@ -1,6 +1,6 @@
 import Foundation
 
-struct GradeResult {
+struct GradeResult: Codable {
     var full: Double = 0
     var got: Double = 0
     var correct: Bool? = false

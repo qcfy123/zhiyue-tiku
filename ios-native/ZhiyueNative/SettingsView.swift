@@ -83,24 +83,53 @@ struct SettingsView: View {
 
     // MARK: 外观
 
+    private var currentPal: Palette { Themes.of(draft.theme) }
+
+    private var currentThemeName: String {
+        if draft.theme == "auto" { return "跟随系统" }
+        return Themes.all.first { $0.id == draft.theme }?.name ?? "默认"
+    }
+
+    /// ⑪ 一级菜单只留一行：圆里填充当前主题色，点进二级菜单切换。
     private var appearanceSection: some View {
         Section("外观与阅读") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
-                      spacing: 10) {
-                ForEach(Themes.all) { pal in
-                    Button {
-                        lastPick = pal.id
-                        draft.theme = pal.id
-                    } label: {
-                        ThemeSwatch(pal: pal, selected: draft.theme == pal.id)
+            NavigationLink {
+                ThemePickerView(selected: Binding(
+                    get: { draft.theme },
+                    set: { v in
+                        draft.theme = v
+                        if v != "auto" { lastPick = v }
+                        store.settings.theme = v   // 即点即换，无需再按保存
+                        store.save()
                     }
-                    .buttonStyle(.plain)
+                ))
+            } label: {
+                HStack(spacing: 10) {
+                    Text("主题")
+                    Spacer()
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(colors: [currentPal.gradStart, currentPal.gradEnd],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                            )
+                        Circle()
+                            .stroke(Color.primary.opacity(0.15), lineWidth: 1)
+                    }
+                    .frame(width: 22, height: 22)
+                    Text(currentThemeName)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
                 }
             }
-            .padding(.vertical, 4)
             Toggle("跟随系统深浅色", isOn: Binding(
                 get: { draft.theme == "auto" },
-                set: { on in draft.theme = on ? "auto" : lastPick }
+                set: { on in
+                    let v = on ? "auto" : lastPick
+                    draft.theme = v
+                    store.settings.theme = v
+                    store.save()
+                }
             ))
             Stepper(value: $draft.fontSize, in: 12...24, step: 1) {
                 Text("题目字号 " + String(format: "%.0f", draft.fontSize))
@@ -359,7 +388,7 @@ struct SettingsView: View {
             HStack {
                 Text("版本")
                 Spacer()
-                Text("原生 1.0.1 (build 2) · 数据格式 v2").foregroundColor(.secondary)
+                Text("原生 1.0.2 · 数据格式 v3").foregroundColor(.secondary)
             }
             .font(.footnote)
         }
@@ -444,5 +473,59 @@ struct SettingsView: View {
             restoreMsg = store.restore(text)
             draft = store.settings
         }
+    }
+}
+
+/// ⑪ 主题二级菜单：圆形色卡网格，点选即切换（立即生效）。
+struct ThemePickerView: View {
+    @Binding var selected: String
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: 3)
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("点色卡即切换主题，立即生效；「跟随系统」随深浅色自动换。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(Themes.all) { pal in
+                        Button {
+                            selected = pal.id
+                        } label: {
+                            VStack(spacing: 8) {
+                                ZStack {
+                                    Circle()
+                                        .fill(
+                                            LinearGradient(colors: [pal.gradStart, pal.gradEnd],
+                                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                                        )
+                                        .frame(width: 56, height: 56)
+                                    if selected == pal.id {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 18, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .shadow(color: .black.opacity(0.3), radius: 2)
+                                    }
+                                    Circle()
+                                        .stroke(selected == pal.id
+                                                ? Color.primary.opacity(0.55)
+                                                : Color.primary.opacity(0.12),
+                                                lineWidth: selected == pal.id ? 2.5 : 1)
+                                        .frame(width: 56, height: 56)
+                                }
+                                Text(pal.name)
+                                    .font(.caption)
+                                    .foregroundColor(selected == pal.id ? .primary : .secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .pageBG()
+        .navigationTitle("主题")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

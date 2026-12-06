@@ -23,6 +23,9 @@ struct QuizView: View {
     @State private var aiCtx: AIContext?
     @State private var aiBusy = Set<String>()
     @State private var aiOverrides: [String: GradeResult] = [:]
+    @State private var genBusy = false
+    /// ⑧ iPad 手写区：草稿 / 答题两块独立画布。
+    @StateObject private var hand = HandwritingModel()
 
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -49,6 +52,9 @@ struct QuizView: View {
             Button("继续作答", role: .cancel) {}
         } message: {
             Text("还有 " + String(unansweredCount) + " 题未作答。")
+        }
+        .onDisappear {
+            if result == nil && !session.isEmpty { saveProgress(quiet: true) }
         }
     }
 
@@ -94,6 +100,14 @@ struct QuizView: View {
                 }
                 .font(.footnote)
             }
+            Button {
+                saveProgress()
+            } label: {
+                Label("保存", systemImage: "square.and.arrow.down")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             Button(isPractice ? "完成" : "交卷") { requestSubmit() }
                 .font(.footnote.bold())
                 .buttonStyle(.borderedProminent)
@@ -209,6 +223,10 @@ struct QuizView: View {
                 }
                 feedbackCard(q)
             }
+
+            if isPad {
+                handwritingSection
+            }
         }
         .padding(16)
         .paneBG()
@@ -240,8 +258,11 @@ struct QuizView: View {
         aiBusy.insert(q.id)
         Task { @MainActor in
             // 错题统一在交卷时按 overrides 收集，练习中不重复计数。
-            if let r = await AIGrade.review(q, userAnswer: ua, local: local, settings: store.settings) {
+            let out = await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: store.settings)
+            if let r = out.result {
                 aiOverrides[q.id] = r
+            } else if let e = out.error {
+                store.toast(e)   // ⑤ 失败原因透出，不再静默
             }
             aiBusy.remove(q.id)
         }
@@ -251,6 +272,70 @@ struct QuizView: View {
     private func effectResult(_ q: Question) -> GradeResult {
         if let r = aiOverrides[q.id] { return r }
         return Grader(store.settings.grading).grade(q, answers[q.id] ?? "")
+    }
+
+    /// ⑤ 填空/大题没开 AI 复核时给一句引导，不再静默失效。
+    private func aiHint(_ q: Question) -> String? {
+        if q.type == .fill && !store.settings.grading.aiFill {
+            return "填空 AI 复核未开启：设置 → 判分 打开后，语义对但写法不同的答案也能救回。"
+        }
+        if q.type == .shortAnswer && !store.settings.grading.aiShort {
+            return "大题 AI 复核未开启：设置 → 判分 打开后按要点给分。"
+        }
+        return nil
+    }
+
+    /// ② AI 出同类题：生成一道同考点同题型的新题，追加进「AI 同类题」试卷。
+    private func genSimilar(_ q: Question) {
+        guard !genBusy else { return }
+        genBusy = true
+        Task { @MainActor in
+            defer { genBusy = false }
+            do {
+                let nq = try await AIGen.generate(q, settings: store.settings)
+                store.addSimilarQuestions([nq], subject: paper.subject)
+                store.toast("已生成同类题，追加到试卷「AI 同类题」")
+            } catch {
+                store.toast("生成同类题失败：" + error.localizedDescription)
+            }
+        }
+    }
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// ⑧ iPad 手写区：草稿 / 答题双页切换，笔迹互不清除，可平移缩放。
+    private var handwritingSection: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Picker("手写页", selection: $hand.page) {
+                    ForEach(HandwritingModel.Page.allCases) { p in
+                        Text(p.rawValue).tag(p)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 170)
+                Text("双指拖动平移 · 捏合缩放")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button {
+                    hand.clearCurrent()
+                } label: {
+                    Label("清空本页", systemImage: "eraser")
+                        .font(.caption)
+                }
+                .foregroundColor(.secondary)
+            }
+            HandwritingCanvas(model: hand, page: hand.page)
+                .frame(minHeight: 320)
+                .background(Color(.systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(store.pal.line, lineWidth: 1)
+                )
+        }
     }
 
     private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
@@ -324,18 +409,35 @@ struct QuizView: View {
                     .font(.caption2)
                     .foregroundColor(.green)
             }
-            Button {
-                aiCtx = AIContext(question: q,
-                                  userAnswer: answers[q.id] ?? "",
-                                  label: "第 " + String(index + 1) + " 题",
-                                  answerText: r.answerDisplay)
-            } label: {
-                Label(store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
-                      systemImage: "sparkles")
-                    .font(.footnote)
+            if let hint = aiHint(q) {
+                Label(hint, systemImage: "lightbulb")
+                    .font(.caption2)
+                    .foregroundColor(store.pal.warn)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            HStack(spacing: 8) {
+                Button {
+                    aiCtx = AIContext(question: q,
+                                      userAnswer: answers[q.id] ?? "",
+                                      label: "第 " + String(index + 1) + " 题",
+                                      answerText: r.answerDisplay)
+                } label: {
+                    Label(store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
+                          systemImage: "sparkles")
+                        .font(.footnote)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    genSimilar(q)
+                } label: {
+                    Label(genBusy ? "生成中…" : "AI 同类题", systemImage: "wand.and.stars")
+                        .font(.footnote)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(genBusy)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -458,6 +560,26 @@ struct QuizView: View {
 
     private func prepare() {
         guard session.isEmpty else { return }
+        // ⑨ 有保存过的进度就按原题目顺序恢复（乱序卷也保持同一顺序）。
+        if let a = store.attempt(paper.id, mode) {
+            let byId = Dictionary(paper.questions.map { ($0.id, $0) },
+                                  uniquingKeysWith: { first, _ in first })
+            let restored = a.order.compactMap { byId[$0] }
+            if restored.count == paper.questions.count && !restored.isEmpty {
+                session = restored
+                answers = a.answers
+                flagged = a.flagged
+                revealed = a.revealed
+                index = min(max(0, a.index), max(0, restored.count - 1))
+                elapsed = a.elapsed
+                total = a.total
+                startAt = a.startAt
+                aiOverrides = a.aiOverrides
+                hand.restore(draft: a.draft, answer: a.answerSheet)
+                store.toast("已恢复上次保存的进度，可继续作答")
+                return
+            }
+        }
         startAt = Date()
         session = QuizView.buildSession(paper, practice: isPractice, settings: store.settings)
         let mins = isPractice ? max(1, paper.duration)
@@ -473,6 +595,9 @@ struct QuizView: View {
         flagged = []
         index = 0
         elapsed = 0
+        aiOverrides = [:]
+        hand.reset()
+        store.deleteAttempt(Store.attemptId(paper.id, mode))
         startAt = Date()
         session = QuizView.buildSession(paper, practice: isPractice, settings: store.settings)
     }
@@ -504,20 +629,39 @@ struct QuizView: View {
             if pending > 0 {
                 store.toast("🤖 AI 正在复核 " + String(pending) + " 道主观题…")
             }
+            var firstError: String?
             for q in qs {
                 let ua = ans[q.id] ?? ""
                 let local = Grader(store.settings.grading).grade(q, ua)
                 guard AIGrade.eligible(q, local, settings: store.settings) else { continue }
-                if let r = await AIGrade.review(q, userAnswer: ua, local: local, settings: store.settings) {
+                let out = await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: store.settings)
+                if let r = out.result {
                     overrides[q.id] = r
+                } else if firstError == nil {
+                    firstError = out.error
                 }
             }
+            if let e = firstError { store.toast(e) }
             let rec = store.submit(paper: p, mode: mode, answers: ans,
                                    startAt: startAt, usedSec: sec, overrides: overrides)
             aiOverrides.merge(overrides) { a, _ in a }
             result = rec
             store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")
         }
+    }
+
+    /// ⑨ 保存当前作答进度（含手写画布），退出后可继续作答。
+    private func saveProgress(quiet: Bool = false) {
+        guard result == nil, !session.isEmpty else { return }
+        let a = Attempt(id: Store.attemptId(paper.id, mode),
+                        paperId: paper.id, paperTitle: paper.title, mode: mode,
+                        index: index, answers: answers, flagged: flagged, revealed: revealed,
+                        elapsed: elapsed, total: total, startAt: startAt, aiOverrides: aiOverrides,
+                        order: session.map { $0.id },
+                        draft: hand.draftData, answerSheet: hand.answerData,
+                        savedAt: Date())
+        store.saveAttempt(a)
+        if !quiet { store.toast("进度已保存，可从试卷列表继续作答") }
     }
 
     // MARK: 组卷（乱序 + 选项重排并同步重映射答案）

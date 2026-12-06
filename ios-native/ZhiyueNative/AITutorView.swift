@@ -30,14 +30,19 @@ final class AITutor: ObservableObject {
     private let modelName: String
     private var history: [AIChatMessage] = []
     private var started = false
+    /// 自由会话（无题目上下文）：不自动发第一问。
+    let isFree: Bool
 
-    init(context: AIContext, settings: Settings) {
+    init(context: AIContext?, settings: Settings) {
         cfg = settings.ai
         key = AIKeyStore.load()
         modelName = settings.ai.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        isFree = context == nil
         let head = settings.ai.system.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sys = (head.isEmpty ? AICfg.defaultSystem : head)
-            + "\n\n当前题目：\n" + AITutor.block(context)
+        var sys = head.isEmpty ? AICfg.defaultSystem : head
+        if let context {
+            sys += "\n\n当前题目：\n" + AITutor.block(context)
+        }
         history = [AIChatMessage("system", sys)]
     }
 
@@ -87,6 +92,10 @@ final class AITutor: ObservableObject {
             bubbles.append(Bubble(mine: false,
                                   text: "还没有填模型名。打开「设置 → AI 辅导」填一个，例如 gpt-4o-mini / deepseek-chat / qwen-plus。",
                                   failed: true))
+            return
+        }
+        if isFree {
+            bubbles.append(Bubble(mine: false, text: "自由会话已就绪，直接在下方输入你的问题。"))
             return
         }
         send("请讲解这道题：先点明考点，再逐步推理，最后指出我这次作答错在哪里、以后怎么避免。")
@@ -147,17 +156,35 @@ final class AITutor: ObservableObject {
 }
 
 struct AITutorView: View {
-    let ctx: AIContext
+    /// 题目讲解上下文；自由会话为 nil。
+    let ctx: AIContext?
+    /// 自由会话 id（Store.newFreeChatId() 或历史会话续聊）。
+    let freeId: String?
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: AITutor
     @State private var confirmClear = false
 
-    private var chatKey: String { Store.aiChatKey(ctx.question) }
+    private var chatKey: String {
+        if let ctx { return Store.aiChatKey(ctx.question) }
+        return freeId ?? ""
+    }
+
+    private var titleText: String {
+        let base = ctx == nil ? "AI 会话" : "AI 讲解"
+        return model.rounds > 0 ? base + "（上次聊过 " + String(model.rounds) + " 轮）" : base
+    }
 
     init(ctx: AIContext, settings: Settings) {
         self.ctx = ctx
+        self.freeId = nil
         _model = StateObject(wrappedValue: AITutor(context: ctx, settings: settings))
+    }
+
+    init(freeSessionId: String, settings: Settings) {
+        self.ctx = nil
+        self.freeId = freeSessionId
+        _model = StateObject(wrappedValue: AITutor(context: nil, settings: settings))
     }
 
     var body: some View {
@@ -194,7 +221,7 @@ struct AITutorView: View {
                 inputBar
             }
             .background(store.pal.bg)
-            .navigationTitle(model.rounds > 0 ? "AI 讲解（上次聊过 " + String(model.rounds) + " 轮）" : "AI 讲解")
+            .navigationTitle(titleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -216,7 +243,7 @@ struct AITutorView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("只清除这道题的 AI 聊天记录，题目和作答不受影响。")
+                Text("只清除本会话的 AI 聊天记录，题目和作答不受影响。")
             }
             .task {
                 model.hydrate(store.chatTurns(chatKey))
@@ -224,25 +251,36 @@ struct AITutorView: View {
             }
             .onChange(of: model.transcript) { turns in
                 if turns.isEmpty { return }
-                store.saveChat(chatKey, turns)
+                if let ctx {
+                    store.saveChat(chatKey, turns, kind: "question",
+                                   title: String(Markup.plain(ctx.question.question).prefix(30)),
+                                   question: ctx.question)
+                } else {
+                    let firstUser = turns.first { $0.role == "user" }?.content ?? ""
+                    store.saveChat(chatKey, turns, kind: "free",
+                                   title: String(firstUser.prefix(20)))
+                }
             }
         }
     }
 
+    @ViewBuilder
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(ctx.label + " · " + ctx.question.type.short)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-            MarkupText(raw: ctx.question.question)
-                .font(.footnote)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+        if let ctx {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(ctx.label + " · " + ctx.question.type.short)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                MarkupText(raw: ctx.question.question)
+                    .font(.footnote)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(store.pal.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(store.pal.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func bubble(_ b: AITutor.Bubble) -> some View {

@@ -9,6 +9,7 @@ struct ResultView: View {
     var onRetry: (() -> Void)? = nil
 
     @State private var aiCtx: AIContext?
+    @State private var genBusyId = ""
 
     private var pct: Double {
         record.fullScore > 0 ? record.gotScore / record.fullScore : 0
@@ -99,11 +100,11 @@ struct ResultView: View {
         .padding(20)
         .frame(maxWidth: .infinity)
         .background(
-            LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.95),
-                                    Color(red: 0.45, green: 0.36, blue: 0.92)],
+            LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: store.pal.gradEnd.opacity(0.25), radius: 10, y: 5)
     }
 
     private var statCard: some View {
@@ -160,7 +161,34 @@ struct ResultView: View {
                 Image(systemName: "sparkles").font(.footnote)
             }
             .buttonStyle(.borderless)
+            Button {
+                genSimilar(lookup(it))
+            } label: {
+                if genBusyId == it.id {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "wand.and.stars").font(.footnote)
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(genBusyId == it.id)
         }
         .padding(.vertical, 3)
+    }
+
+    /// ② AI 同类题（成绩单逐题行）。
+    private func genSimilar(_ q: Question) {
+        guard genBusyId.isEmpty else { return }
+        genBusyId = q.id
+        Task { @MainActor in
+            defer { genBusyId = "" }
+            do {
+                let nq = try await AIGen.generate(q, settings: store.settings)
+                store.addSimilarQuestions([nq], subject: record.subject)
+                store.toast("已生成同类题，追加到试卷「AI 同类题」")
+            } catch {
+                store.toast("生成同类题失败：" + error.localizedDescription)
+            }
+        }
     }
 }

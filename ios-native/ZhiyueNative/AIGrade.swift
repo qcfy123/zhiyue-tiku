@@ -112,20 +112,31 @@ enum AIGrade {
         return out
     }
 
-    /// 复核一道题；没配 Key / 模型或请求失败时返回 nil，调用方保留本地判分。
+    /// 复核一道题并透出失败原因：UI 用 toast 告诉用户为什么没生效，不再静默。
     @MainActor
-    static func review(_ q: Question, userAnswer: String, local: GradeResult,
-                       settings: Settings) async -> GradeResult? {
+    static func reviewVerbose(_ q: Question, userAnswer: String, local: GradeResult,
+                              settings: Settings) async -> (result: GradeResult?, error: String?) {
         let key = AIKeyStore.load()
+        if key.isEmpty { return (nil, "AI 复核未生效：还没有保存 API Key（设置 → AI 辅导）") }
         let model = settings.ai.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty || model.isEmpty { return nil }
+        if model.isEmpty { return (nil, "AI 复核未生效：还没有填模型名（设置 → AI 辅导）") }
         let client = AIClient(cfg: settings.ai, key: key)
         do {
             let text = try await client.chatOnce(messages(q, userAnswer: userAnswer, local: local))
-            guard let v = parse(text, full: local.full) else { return nil }
-            return apply(local, v)
+            guard let v = parse(text, full: local.full) else {
+                return (nil, "AI 返回无法解析为「判定/得分/理由」，保留本地判分")
+            }
+            return (apply(local, v), nil)
         } catch {
-            return nil
+            return (nil, "AI 复核失败：" + error.localizedDescription)
         }
+    }
+
+    /// 复核一道题；失败返回 nil，调用方保留本地判分。
+    @MainActor
+    static func review(_ q: Question, userAnswer: String, local: GradeResult,
+                       settings: Settings) async -> GradeResult? {
+        let out = await reviewVerbose(q, userAnswer: userAnswer, local: local, settings: settings)
+        return out.result
     }
 }
