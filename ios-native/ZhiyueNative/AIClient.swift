@@ -290,8 +290,15 @@ struct AIClient {
         guard let data = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if format == "qwen",
-           let out = obj["output"] as? [String: Any],
-           let s = out["text"] as? String, !s.isEmpty { return s }
+           let out = obj["output"] as? [String: Any] {
+            // result_format=message 时非流式响应在 output.choices[0].message.content，
+            // 只看 output.text 会永远拿到空串（练习模式 AI 复核失效的根因）。
+            if let choices = out["choices"] as? [[String: Any]],
+               let first = choices.first,
+               let msg = first["message"] as? [String: Any],
+               let c = msg["content"] as? String, !c.isEmpty { return c }
+            if let s = out["text"] as? String, !s.isEmpty { return s }
+        }
         if let choices = obj["choices"] as? [[String: Any]],
            let first = choices.first,
            let m = first["message"] as? [String: Any],

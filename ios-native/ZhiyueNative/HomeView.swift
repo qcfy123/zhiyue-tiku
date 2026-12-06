@@ -5,6 +5,11 @@ struct HomeView: View {
     @EnvironmentObject var store: Store
     @State private var showImport = false
     @State private var pendingDelete: Paper?
+    /// ① 试卷科目筛选；"" = 全部。
+    @State private var subjectFilter = ""
+    /// ① 正在设置科目的试卷。
+    @State private var subjectEdit: Paper?
+    @State private var subjectText = ""
 
     var body: some View {
         NavigationStack {
@@ -14,7 +19,16 @@ struct HomeView: View {
                     if store.papers.isEmpty {
                         emptyCard
                     } else {
-                        ForEach(store.papers) { paper in
+                        if !store.allSubjects.isEmpty {
+                            subjectChips
+                        }
+                        if filteredPapers.isEmpty {
+                            Text("该科目下暂无试卷，长按试卷卡片可设置科目")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .padding(.vertical, 8)
+                        }
+                        ForEach(filteredPapers) { paper in
                             NavigationLink {
                                 PaperDetailView(paper: paper)
                             } label: {
@@ -22,6 +36,12 @@ struct HomeView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
+                                Button {
+                                    subjectEdit = paper
+                                    subjectText = paper.subject
+                                } label: {
+                                    Label("设置科目", systemImage: "tag")
+                                }
                                 Button(role: .destructive) {
                                     pendingDelete = paper
                                 } label: {
@@ -37,6 +57,22 @@ struct HomeView: View {
             .pageBG()
             .navigationTitle("智阅题库")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    NavigationLink {
+                        AIHubView()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("AI")
+                                .font(.system(size: 14, weight: .bold))
+                        }
+                        .foregroundStyle(
+                            LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                           startPoint: .leading, endPoint: .trailing)
+                        )
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showImport = true
@@ -60,7 +96,51 @@ struct HomeView: View {
             } message: {
                 Text("题库文件删除后不可恢复，错题集与记录不受影响。")
             }
+            .alert("设置科目", isPresented: Binding(get: { subjectEdit != nil }, set: { if !$0 { subjectEdit = nil } })) {
+                TextField("如：数学 / 语文 / 物理", text: $subjectText)
+                Button("保存") {
+                    if let p = subjectEdit {
+                        let s = subjectText.trimmingCharacters(in: .whitespaces)
+                        store.setPaperSubject(p.id, s)
+                        store.toast(s.isEmpty ? "已清除「" + p.title + "」的科目" : "「" + p.title + "」科目已设为 " + s)
+                    }
+                    subjectEdit = nil
+                }
+                Button("取消", role: .cancel) { subjectEdit = nil }
+            } message: {
+                Text("科目用于试卷 / 错题 / 记录的分类筛选；留空表示清除科目。")
+            }
         }
+    }
+
+    private var filteredPapers: [Paper] {
+        subjectFilter.isEmpty ? store.papers : store.papers.filter { $0.subject == subjectFilter }
+    }
+
+    /// ① 科目筛选 chips：全部 + 各科目。
+    private var subjectChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                subjectChip("全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
+                ForEach(store.allSubjects, id: \.self) { s in
+                    subjectChip(s, on: subjectFilter == s) { subjectFilter = s }
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func subjectChip(_ t: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(t)
+                .font(.system(size: 12, weight: on ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(on ? store.pal.primary : store.pal.fill))
+                .foregroundColor(on ? .white : .secondary)
+        }
+        .buttonStyle(.plain)
     }
 
     private var statCard: some View {
@@ -79,11 +159,11 @@ struct HomeView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.95),
-                                    Color(red: 0.45, green: 0.36, blue: 0.92)],
+            LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: store.pal.gradEnd.opacity(0.25), radius: 10, y: 5)
     }
 
     private func statItem(_ value: String, _ label: String) -> some View {
@@ -112,11 +192,17 @@ struct HomeView: View {
                     .multilineTextAlignment(.leading)
             }
             HStack(spacing: 10) {
+                if !paper.subject.isEmpty { tagChip(paper.subject) }
                 tagChip(String(paper.questions.count) + " 题")
                 tagChip("满分 " + String(format: "%.0f", paper.totalScore))
                 tagChip("建议 " + String(paper.duration) + " 分钟")
             }
             typeBar(paper)
+            if store.attempt(paper.id, "practice") != nil || store.attempt(paper.id, "exam") != nil {
+                Label("有已保存的作答进度，进入后可继续作答", systemImage: "clock.arrow.circlepath")
+                    .font(.caption2)
+                    .foregroundColor(store.pal.warn)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,6 +281,14 @@ struct PaperDetailView: View {
                         Text(paperNow.summary).font(.subheadline).foregroundColor(.secondary)
                     }
                     HStack(spacing: 10) {
+                        if !paperNow.subject.isEmpty {
+                            Text(paperNow.subject)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(store.pal.primary.opacity(0.14)))
+                                .foregroundColor(store.pal.primary)
+                        }
                         Text(String(paperNow.questions.count) + " 题")
                         Text("满分 " + String(format: "%.0f", paperNow.totalScore))
                         Text("建议 " + String(paperNow.duration) + " 分钟")
@@ -210,7 +304,10 @@ struct PaperDetailView: View {
                 Button {
                     startPractice = true
                 } label: {
-                    Label("开始练习（即时判分 + 解析）", systemImage: "pencil.and.outline")
+                    Label(store.attempt(paperNow.id, "practice") != nil
+                          ? "继续练习（有已保存进度）"
+                          : "开始练习（即时判分 + 解析）",
+                          systemImage: "pencil.and.outline")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -219,7 +316,10 @@ struct PaperDetailView: View {
                 Button {
                     startExam = true
                 } label: {
-                    Label("开始考试（限时 + 交卷统一判分）", systemImage: "timer")
+                    Label(store.attempt(paperNow.id, "exam") != nil
+                          ? "继续考试（有已保存进度）"
+                          : "开始考试（限时 + 交卷统一判分）",
+                          systemImage: "timer")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)

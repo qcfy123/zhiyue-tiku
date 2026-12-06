@@ -7,3 +7,10 @@ _*
 ios-native/*.xcodeproj
 ios-native/*.xcworkspace
 DerivedData/
+# 以下仅保留在本地，不进仓库（网页壳 IPA 相关与一键推送脚本已下线）
+/ios/
+/iOS打包指南.md
+/一键推送到GitHub.bat
+/一键推送到GitHub.ps1
+.github/workflows/build-ipa.yml
+智阅题库备份-*.json

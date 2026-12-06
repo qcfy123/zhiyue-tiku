@@ -4,9 +4,24 @@ import UIKit
 struct RecordsView: View {
     @EnvironmentObject var store: Store
     @State private var detail: ExamRecord?
+    /// ① 记录科目筛选；"" = 全部。
+    @State private var subjectFilter = ""
+
+    private var subjects: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for r in store.records where !r.subject.isEmpty && seen.insert(r.subject).inserted {
+            out.append(r.subject)
+        }
+        return out.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var filtered: [ExamRecord] {
+        subjectFilter.isEmpty ? store.records : store.records.filter { $0.subject == subjectFilter }
+    }
 
     private var avg: Double {
-        let list = store.records
+        let list = filtered
         guard !list.isEmpty else { return 0 }
         let sum = list.reduce(0.0) { $0 + ($1.fullScore > 0 ? $1.gotScore / $1.fullScore : 0) }
         return sum / Double(list.count)
@@ -28,8 +43,17 @@ struct RecordsView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 10) {
+                            if !subjects.isEmpty {
+                                subjectChips
+                            }
                             summary
-                            ForEach(store.records) { rec in
+                            if filtered.isEmpty {
+                                Text("该科目下暂无记录")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                                    .padding(.vertical, 8)
+                            }
+                            ForEach(filtered) { rec in
                                 Button {
                                     detail = rec
                                 } label: {
@@ -58,9 +82,35 @@ struct RecordsView: View {
         }
     }
 
+    /// ① 科目筛选 chips。
+    private var subjectChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                subjectChip("全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
+                ForEach(subjects, id: \.self) { s in
+                    subjectChip(s, on: subjectFilter == s) { subjectFilter = s }
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func subjectChip(_ t: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(t)
+                .font(.system(size: 12, weight: on ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(on ? store.pal.primary : store.pal.fill))
+                .foregroundColor(on ? .white : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var summary: some View {
         HStack(spacing: 0) {
-            vstack(String(store.records.count), "记录")
+            vstack(String(filtered.count), "记录")
             vstack(String(format: "%.0f%%", avg * 100), "平均得分率")
             vstack(String(store.wrong.count), "错题数")
         }
@@ -97,12 +147,20 @@ struct RecordsView: View {
                         .padding(.vertical, 2)
                         .background(Capsule().fill(store.pal.primary.opacity(0.12)))
                         .foregroundColor(store.pal.primary)
+                    if !rec.subject.isEmpty {
+                        Text(rec.subject)
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(store.pal.fill))
+                            .foregroundColor(.secondary)
+                    }
                     Text(String(format: "%.1f/%.0f 分", rec.gotScore, rec.fullScore))
                         .font(.caption2).foregroundColor(.secondary)
                     Text("对 " + String(rec.correctCount) + " 错 " + String(rec.wrongCount))
                         .font(.caption2).foregroundColor(.secondary)
                 }
-                Text(rec.endAt + " · 用时 " + Clock.mmss(rec.usedSec))
+                Text(Clock.display(rec.endAt) + " · 用时 " + Clock.mmss(rec.usedSec))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

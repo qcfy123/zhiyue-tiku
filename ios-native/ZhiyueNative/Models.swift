@@ -148,6 +148,7 @@ struct Question: Codable, Identifiable, Hashable {
 struct Paper: Codable, Identifiable, Hashable {
     var id: String
     var title: String
+    var subject: String
     var duration: Int
     var summary: String
     var createdAt: String
@@ -155,12 +156,14 @@ struct Paper: Codable, Identifiable, Hashable {
 
     init(id: String = UUID().uuidString,
          title: String = "未命名试卷",
+         subject: String = "",
          duration: Int = 30,
          summary: String = "",
          createdAt: String = Clock.iso(),
          questions: [Question] = []) {
         self.id = id
         self.title = title
+        self.subject = subject
         self.duration = duration
         self.summary = summary
         self.createdAt = createdAt
@@ -169,6 +172,7 @@ struct Paper: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, duration, questions, createdAt
+        case subject, subjectCN = "科目"
         case summary = "description"
     }
 
@@ -183,6 +187,9 @@ struct Paper: Codable, Identifiable, Hashable {
         summary = s.isEmpty ? c.dv("description", "") : s
         createdAt = c.dv("createdAt", Clock.iso())
         questions = c.dv("questions", [Question]())
+        var subj = c.dv("subject", "")
+        if subj.isEmpty { subj = c.dv("subjectCN", "") }
+        subject = subj
     }
 
     var totalScore: Double {
@@ -206,6 +213,7 @@ struct WrongItem: Codable, Identifiable, Hashable {
     var lastAt: String
     var mastered: Bool
     var source: String
+    var subject: String
 
     init(id: String = UUID().uuidString,
          key: String,
@@ -219,7 +227,8 @@ struct WrongItem: Codable, Identifiable, Hashable {
          firstAt: String = Clock.iso(),
          lastAt: String = Clock.iso(),
          mastered: Bool = false,
-         source: String = "auto") {
+         source: String = "auto",
+         subject: String = "") {
         self.id = id
         self.key = key
         self.paperId = paperId
@@ -233,11 +242,12 @@ struct WrongItem: Codable, Identifiable, Hashable {
         self.lastAt = lastAt
         self.mastered = mastered
         self.source = source
+        self.subject = subject
     }
 
     enum CodingKeys: String, CodingKey {
         case id, key, paperId, paperTitle, question, userAnswer, got, full
-        case wrongCount, firstAt, lastAt, mastered, source
+        case wrongCount, firstAt, lastAt, mastered, source, subject
     }
 
     init(from decoder: Decoder) throws {
@@ -258,6 +268,7 @@ struct WrongItem: Codable, Identifiable, Hashable {
         lastAt = c.dv("lastAt", Clock.iso())
         mastered = c.dv("mastered", false)
         source = c.dv("source", "auto")
+        subject = c.dv("subject", "")
     }
 }
 
@@ -291,6 +302,56 @@ struct ExamRecord: Codable, Identifiable {
     var correctCount: Int
     var wrongCount: Int
     var items: [RecordItem]
+    var subject: String
+
+    init(id: String, paperId: String, paperTitle: String, mode: String,
+         startAt: String, endAt: String, usedSec: Int,
+         fullScore: Double, gotScore: Double, autoFull: Double, autoGot: Double,
+         pending: Int, correctCount: Int, wrongCount: Int, items: [RecordItem],
+         subject: String = "") {
+        self.id = id
+        self.paperId = paperId
+        self.paperTitle = paperTitle
+        self.mode = mode
+        self.startAt = startAt
+        self.endAt = endAt
+        self.usedSec = usedSec
+        self.fullScore = fullScore
+        self.gotScore = gotScore
+        self.autoFull = autoFull
+        self.autoGot = autoGot
+        self.pending = pending
+        self.correctCount = correctCount
+        self.wrongCount = wrongCount
+        self.items = items
+        self.subject = subject
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, paperId, paperTitle, mode, startAt, endAt, usedSec
+        case fullScore, gotScore, autoFull, autoGot, pending
+        case correctCount, wrongCount, items, subject
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.dv("id", UUID().uuidString)
+        paperId = c.dv("paperId", "")
+        paperTitle = c.dv("paperTitle", "")
+        mode = c.dv("mode", "practice")
+        startAt = c.dv("startAt", "")
+        endAt = c.dv("endAt", "")
+        usedSec = c.dvInt("usedSec", 0)
+        fullScore = c.dvNum("fullScore", 0)
+        gotScore = c.dvNum("gotScore", 0)
+        autoFull = c.dvNum("autoFull", 0)
+        autoGot = c.dvNum("autoGot", 0)
+        pending = c.dvInt("pending", 0)
+        correctCount = c.dvInt("correctCount", 0)
+        wrongCount = c.dvInt("wrongCount", 0)
+        items = c.dv("items", [RecordItem]())
+        subject = c.dv("subject", "")
+    }
 
     var accuracy: Double {
         guard !items.isEmpty else { return 0 }
@@ -305,6 +366,21 @@ enum Clock {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f.string(from: Date())
+    }
+
+    /// 本地时区「yyyy-MM-dd HH:mm:ss」：记录落库即所见，不再差 8 小时。
+    static func string(from date: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return df.string(from: date)
+    }
+
+    /// 展示任意存量时间串（旧 ISO/UTC 或新本地格式）为本地时区文本。
+    static func display(_ stored: String) -> String {
+        if !stored.contains("T"), stored.count >= 16 { return stored }
+        guard let d = date(stored) else { return stored }
+        return string(from: d)
     }
 
     static func date(_ iso: String) -> Date? {
@@ -337,3 +413,88 @@ enum Clock {
         return String(format: "%02d:%02d", s / 60, s % 60)
     }
 }
+
+
+// MARK: - 作答进度（保存后继续作答）
+
+struct Attempt: Codable, Identifiable {
+    var id: String                    // paperId|mode
+    var paperId: String
+    var paperTitle: String
+    var mode: String                  // practice / exam
+    var index: Int
+    var answers: [String: String]
+    var flagged: Set<String>
+    var revealed: Set<String>
+    var elapsed: Int
+    var total: Int
+    var startAt: Date
+    var aiOverrides: [String: GradeResult]
+    var order: [String]               // 题目顺序（乱序卷按保存时的顺序恢复）
+    var draft: Data?                  // 手写-草稿（PKDrawing 数据）
+    var answerSheet: Data?            // 手写-答题
+    var savedAt: Date
+
+    init(id: String, paperId: String, paperTitle: String, mode: String,
+         index: Int = 0, answers: [String: String] = [:], flagged: Set<String> = [],
+         revealed: Set<String> = [], elapsed: Int = 0, total: Int = 0,
+         startAt: Date = Date(), aiOverrides: [String: GradeResult] = [:],
+         order: [String] = [], draft: Data? = nil, answerSheet: Data? = nil,
+         savedAt: Date = Date()) {
+        self.id = id
+        self.paperId = paperId
+        self.paperTitle = paperTitle
+        self.mode = mode
+        self.index = index
+        self.answers = answers
+        self.flagged = flagged
+        self.revealed = revealed
+        self.elapsed = elapsed
+        self.total = total
+        self.startAt = startAt
+        self.aiOverrides = aiOverrides
+        self.order = order
+        self.draft = draft
+        self.answerSheet = answerSheet
+        self.savedAt = savedAt
+    }
+}
+
+// MARK: - AI 会话（题目讲解 + 自由会话，共用存储）
+
+struct ChatSession: Codable, Identifiable {
+    var id: String            // 题目会话 = aiChatKey(q)；自由会话 = free|UUID
+    var kind: String          // question / free
+    var title: String         // 题干前缀或会话标题
+    var question: Question?   // 题目会话快照
+    var turns: [AIChatMessage]
+    var createdAt: String
+    var updatedAt: String
+
+    init(id: String, kind: String = "question", title: String = "", question: Question? = nil,
+         turns: [AIChatMessage] = [], createdAt: String = Clock.iso(), updatedAt: String = Clock.iso()) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.question = question
+        self.turns = turns
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, question, turns, createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.dv("id", UUID().uuidString)
+        kind = c.dv("kind", "question")
+        title = c.dv("title", "")
+        question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
+        turns = c.dv("turns", [AIChatMessage]())
+        createdAt = c.dv("createdAt", Clock.iso())
+        updatedAt = c.dv("updatedAt", createdAt)
+    }
+}
+

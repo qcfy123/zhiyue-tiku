@@ -6,7 +6,8 @@ final class Store: ObservableObject {
     @Published var papers: [Paper] = []
     @Published var wrong: [WrongItem] = []
     @Published var records: [ExamRecord] = []
-    @Published var chats: [String: [AIChatMessage]] = [:]
+    @Published var chats: [String: ChatSession] = [:]
+    @Published var attempts: [String: Attempt] = [:]
     @Published var settings = Settings()
     @Published var toastMsg: String?
     @Published var busy = false
@@ -28,27 +29,30 @@ final class Store: ObservableObject {
     private var dataURL: URL { Store.dir.appendingPathComponent("data.json") }
 
     private struct Payload: Codable {
-        var version = 2
+        var version = 3
         var papers: [Paper] = []
         var wrong: [WrongItem] = []
         var records: [ExamRecord] = []
         var settings = Settings()
-        /// AI 讲解会话：key = aiChatKey(题目)，value = 只含 user/assistant 的对话。
-        var chats: [String: [AIChatMessage]] = [:]
+        /// AI 会话：key = aiChatKey(题目) 或 free|UUID，value 含题目快照与对话。
+        var chats: [String: ChatSession] = [:]
+        /// 已保存的作答进度：key = paperId|mode。
+        var attempts: [String: Attempt] = [:]
 
         init() {}
 
         init(papers: [Paper], wrong: [WrongItem], records: [ExamRecord], settings: Settings,
-             chats: [String: [AIChatMessage]] = [:]) {
+             chats: [String: ChatSession] = [:], attempts: [String: Attempt] = [:]) {
             self.papers = papers
             self.wrong = wrong
             self.records = records
             self.settings = settings
             self.chats = chats
+            self.attempts = attempts
         }
 
         enum CodingKeys: String, CodingKey {
-            case version, papers, wrong, records, settings, chats
+            case version, papers, wrong, records, settings, chats, attempts
         }
 
         init(from decoder: Decoder) throws {
@@ -58,7 +62,22 @@ final class Store: ObservableObject {
             wrong = c.dv("wrong", [WrongItem]())
             records = c.dv("records", [ExamRecord]())
             settings = c.dv("settings", Settings())
-            chats = c.dv("chats", [String: [AIChatMessage]]())
+            attempts = c.dv("attempts", [String: Attempt]())
+            // chats：兼容旧格式 [String: [AIChatMessage]]
+            if let sessions = try? c.decode([String: ChatSession].self, forKey: .chats) {
+                chats = sessions
+            } else if let old = try? c.decode([String: [AIChatMessage]].self, forKey: .chats) {
+                var m: [String: ChatSession] = [:]
+                let now = Clock.iso()
+                for (k, v) in old {
+                    let title = k.contains("·") ? String(k.split(separator: "·", maxSplits: 1).last ?? "") : k
+                    m[k] = ChatSession(id: k, kind: "question", title: title, question: nil,
+                                       turns: v, createdAt: now, updatedAt: now)
+                }
+                chats = m
+            } else {
+                chats = [:]
+            }
         }
     }
 
@@ -113,6 +132,7 @@ final class Store: ObservableObject {
             wrong = p.wrong
             records = p.records
             chats = p.chats
+            attempts = p.attempts
             settings = p.settings
         }
         let flag = Store.dir.appendingPathComponent(".seeded")
@@ -124,7 +144,7 @@ final class Store: ObservableObject {
     }
 
     func save() {
-        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats)
+        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats, attempts: attempts)
         guard let data = try? JSONEncoder().encode(p) else { return }
         try? data.write(to: dataURL, options: .atomic)
     }
@@ -159,6 +179,64 @@ final class Store: ObservableObject {
 
     func deletePaper(_ id: String) {
         papers.removeAll { $0.id == id }
+        attempts = attempts.filter { $0.value.paperId != id }
+        save()
+    }
+
+    // MARK: - 科目
+
+    /// 全部出现过的科目（来自试卷），用于筛选与归类菜单。
+    var allSubjects: [String] {
+        var seen: [String] = []
+        for p in papers {
+            let s = p.subject.trimmingCharacters(in: .whitespaces)
+            if !s.isEmpty && !seen.contains(s) { seen.append(s) }
+        }
+        return seen.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// 给试卷归类科目，并联动补全该卷下尚未归类的错题。
+    func setPaperSubject(_ paperId: String, _ subject: String) {
+        guard let i = papers.firstIndex(where: { $0.id == paperId }) else { return }
+        papers[i].subject = subject
+        for j in wrong.indices where wrong[j].paperId == paperId && wrong[j].subject.isEmpty {
+            wrong[j].subject = subject
+        }
+        save()
+    }
+
+    /// ② AI 同类题归档：找到或新建名为「AI 同类题」的试卷，把新题追加进去。
+    func addSimilarQuestions(_ qs: [Question], subject: String = "") -> Paper? {
+        guard !qs.isEmpty else { return nil }
+        let title = "AI 同类题"
+        if let i = papers.firstIndex(where: { $0.title == title }) {
+            papers[i].questions.append(contentsOf: qs)
+            if papers[i].subject.isEmpty { papers[i].subject = subject }
+            save()
+            return papers[i]
+        }
+        let p = Paper(title: title, subject: subject, duration: max(5, qs.count * 2),
+                      summary: "AI 依据错题 / 难题生成", questions: qs)
+        papers.insert(p, at: 0)
+        save()
+        return p
+    }
+
+    // MARK: - 作答进度（保存后继续作答）
+
+    static func attemptId(_ paperId: String, _ mode: String) -> String { paperId + "|" + mode }
+
+    func attempt(_ paperId: String, _ mode: String) -> Attempt? {
+        attempts[Store.attemptId(paperId, mode)]
+    }
+
+    func saveAttempt(_ a: Attempt) {
+        attempts[a.id] = a
+        save()
+    }
+
+    func deleteAttempt(_ id: String) {
+        attempts.removeValue(forKey: id)
         save()
     }
 
@@ -218,7 +296,8 @@ final class Store: ObservableObject {
         "answer": ["answer", "答案", "正确答案", "参考答案"],
         "score": ["score", "分值", "分数", "得分"],
         "explanation": ["explanation", "解析", "答案解析", "说明"],
-        "tags": ["tags", "标签", "知识点"]
+        "tags": ["tags", "标签", "知识点"],
+        "subject": ["subject", "科目", "学科"]
     ]
 
     static func cellValue(_ cells: [String], _ map: [String: Int], _ key: String) -> String {
@@ -243,6 +322,7 @@ final class Store: ObservableObject {
         }
         guard map["question"] != nil else { return "表头里找不到「题目 / question」列" }
         var qs: [Question] = []
+        var subject = ""
         for line in lines.dropFirst() {
             let cells = Store.splitCSVLine(line)
             let qText = Store.cellValue(cells, map, "question")
@@ -265,9 +345,10 @@ final class Store: ObservableObject {
             let score = Double(scoreText) ?? (type == .shortAnswer ? 10 : (type == .multi ? 6 : 5))
             let tags = Store.cellValue(cells, map, "tags").components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             qs.append(Question(type: type, question: qText, options: opts, answer: Store.cellValue(cells, map, "answer"), score: score, explanation: Store.cellValue(cells, map, "explanation"), tags: tags))
+            if subject.isEmpty { subject = Store.cellValue(cells, map, "subject") }
         }
         if qs.isEmpty { return "没有解析出题目，检查是否有空行或分隔符不对" }
-        addPaper(Paper(title: title, duration: 30, summary: "CSV 导入", questions: qs))
+        addPaper(Paper(title: title, subject: subject, duration: 30, summary: "CSV 导入", questions: qs))
         return "已导入 1 套试卷 / " + String(qs.count) + " 题"
     }
 
@@ -280,7 +361,7 @@ final class Store: ObservableObject {
     }
 
     @discardableResult
-    func collectWrong(_ q: Question, _ userAnswer: String, _ r: GradeResult, paperId: String, paperTitle: String) -> Bool {
+    func collectWrong(_ q: Question, _ userAnswer: String, _ r: GradeResult, paperId: String, paperTitle: String, subject: String = "") -> Bool {
         let key = wrongKey(paperId, q)
         if let i = wrong.firstIndex(where: { $0.key == key }) {
             wrong[i].wrongCount += 1
@@ -289,10 +370,11 @@ final class Store: ObservableObject {
             wrong[i].full = r.full
             wrong[i].lastAt = Clock.iso()
             wrong[i].mastered = false
+            if wrong[i].subject.isEmpty { wrong[i].subject = subject }
             return false
         }
         let item = WrongItem(key: key, paperId: paperId, paperTitle: paperTitle, question: q,
-                             userAnswer: userAnswer, got: r.got, full: r.full)
+                             userAnswer: userAnswer, got: r.got, full: r.full, subject: subject)
         wrong.insert(item, at: 0)
         if wrong.count > settings.wrong.maxItems { wrong.removeLast(wrong.count - settings.wrong.maxItems) }
         return true
@@ -326,13 +408,15 @@ final class Store: ObservableObject {
                                     answerDisplay: r.answerDisplay, got: r.got, full: r.full,
                                     correct: r.correct, note: r.note))
             if settings.wrong.autoCollect && r.correct == false {
-                collectWrong(q, ua, r, paperId: paper.id, paperTitle: paper.title)
+                collectWrong(q, ua, r, paperId: paper.id, paperTitle: paper.title, subject: paper.subject)
             }
         }
         let rec = ExamRecord(id: UUID().uuidString, paperId: paper.id, paperTitle: paper.title,
-                             mode: mode, startAt: Clock.iso(), endAt: Clock.iso(), usedSec: usedSec,
+                             mode: mode, startAt: Clock.string(from: startAt), endAt: Clock.string(), usedSec: usedSec,
                              fullScore: full, gotScore: got, autoFull: autoFull, autoGot: autoGot,
-                             pending: pending, correctCount: correctCount, wrongCount: wrongCount, items: items)
+                             pending: pending, correctCount: correctCount, wrongCount: wrongCount, items: items,
+                             subject: paper.subject)
+        attempts.removeValue(forKey: Store.attemptId(paper.id, mode))
         records.insert(rec, at: 0)
         if records.count > 60 { records.removeLast(records.count - 60) }
         save()
@@ -350,24 +434,53 @@ final class Store: ObservableObject {
         return q.id + "·" + String(head.prefix(40))
     }
 
+    /// 全部 AI 会话（题目讲解 + 自由会话），按最近更新排序，供 AI 入口列表。
+    var sessions: [ChatSession] {
+        chats.values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
     func chatTurns(_ key: String) -> [AIChatMessage] {
-        chats[key] ?? []
+        chats[key]?.turns ?? []
     }
 
     /// 已聊过几轮（按 assistant 条数算）。
     func chatRoundCount(_ key: String) -> Int {
-        (chats[key] ?? []).filter { $0.role == "assistant" }.count
+        (chats[key]?.turns ?? []).filter { $0.role == "assistant" }.count
     }
 
-    func saveChat(_ key: String, _ turns: [AIChatMessage]) {
+    /// 保存会话。题目会话传 kind:"question" + title/question 快照；自由会话传 kind:"free"。
+    func saveChat(_ key: String, _ turns: [AIChatMessage], kind: String? = nil, title: String? = nil, question: Question? = nil) {
         let keep = turns.filter { $0.role == "user" || $0.role == "assistant" }
-        chats[key] = Array(keep.suffix(Store.chatMaxMsgs))
+        let trimmed = Array(keep.suffix(Store.chatMaxMsgs))
+        let now = Clock.iso()
+        if var s = chats[key] {
+            s.turns = trimmed
+            s.updatedAt = now
+            if let kind { s.kind = kind }
+            if let title, !title.isEmpty { s.title = title }
+            if let question { s.question = question }
+            chats[key] = s
+        } else {
+            let derivedTitle = key.contains("·") ? String(key.split(separator: "·", maxSplits: 1).last ?? "") : key
+            chats[key] = ChatSession(id: key,
+                                     kind: kind ?? (key.hasPrefix("free|") ? "free" : "question"),
+                                     title: (title?.isEmpty == false ? title! : derivedTitle),
+                                     question: question,
+                                     turns: trimmed,
+                                     createdAt: now,
+                                     updatedAt: now)
+        }
         if chats.count > Store.chatKeep {
             let drop = chats.count - Store.chatKeep
-            for k in chats.keys.sorted().prefix(drop) { chats.removeValue(forKey: k) }
+            for k in chats.values.sorted(by: { $0.updatedAt < $1.updatedAt }).prefix(drop).map(\.id) {
+                chats.removeValue(forKey: k)
+            }
         }
         save()
     }
+
+    /// 新建自由会话，返回其 key。
+    func newFreeChatId() -> String { "free|" + UUID().uuidString }
 
     func clearChat(_ key: String) {
         chats.removeValue(forKey: key)
@@ -403,7 +516,7 @@ final class Store: ObservableObject {
     // MARK: - 备份
 
     func backupText() -> String {
-        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats)
+        let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats, attempts: attempts)
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let d = try? e.encode(p), let s = String(data: d, encoding: .utf8) else { return "{}" }
@@ -419,6 +532,7 @@ final class Store: ObservableObject {
         wrong = p.wrong
         records = p.records
         chats = p.chats
+        attempts = p.attempts
         settings = p.settings
         save()
         return "已恢复 " + String(papers.count) + " 套试卷、" + String(wrong.count) + " 条错题、" + String(records.count) + " 条记录"

@@ -233,28 +233,21 @@ WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`），随时
 
 ## 打包成 iOS 应用
 
-完整步骤见 [`iOS打包指南.md`](iOS打包指南.md)。摘要：
+仓库只出 SwiftUI 原生版（`ios-native/`）一个产物，摘要：
 
 1. 把仓库推到 GitHub；
-2. Actions 里跑「构建 iOS 安装包」，云端 macOS 编译，产出未签名 ipa；
+2. Actions 里跑「构建 iOS 原生安装包」，云端 macOS 编译，产出未签名 ipa；
 3. Windows 上用 Sideloadly 签名装机，或用 AltStore / SideStore 续签。
 
 三点必须知道：
 
 - **免费 Apple ID 签名**：7 天有效、最多 3 个自签 App、**不支持 iCloud 能力**（要 iCloud 需 99 美元/年的付费开发者账号）；
 - **运行器标签会退役**：`macos-13` 已于 2025-12-04 退役、`macos-14` 已于 2026-11-02 退役，工作流当前用 `macos-15`。用退役标签的典型表现是任务永远停在「Waiting for a runner」，或报 `The configuration ... is not supported`；
-- **每次改网页只需重新出包**：网页在构建时被复制进 App 的 `www/index.html`，覆盖安装不丢数据。
+- **覆盖安装不丢数据**：数据在 App 自己 Documents 下的 `data.json`，重装新包不动它。
 
 ## iOS 原生版（SwiftUI）
 
-仓库里同时存在两套 iOS 产物，用途不同：
-
-| | 网页壳（`ios/`） | 原生版（`ios-native/`） |
-| --- | --- | --- |
-| 实现 | WKWebView 载入单文件网页 | SwiftUI 全原生重写，不加载网页 |
-| 数据 | 网页 localStorage + 原生 iCloud 桥 | 本机 Documents 下的 `tiku/data.json`，可被「文件」App 直接看到 |
-| 同步 | iCloud（走网页里的 Cloud 抽象） | 本机为主 + WebDAV（URLSession 直连，无需中转） |
-| 出包 | `.github/workflows/build-ipa.yml` | `.github/workflows/build-native-ipa.yml` |
+仓库里的 App 就是这套 SwiftUI 原生版，不加载网页：数据存在本机 Documents 下的 `tiku/data.json`，可被「文件」App 直接看到；同步以本机为主 + WebDAV（URLSession 直连，无需中转）；出包工作流是 `.github/workflows/build-native-ipa.yml`。
 
 原生版覆盖网页版的全部功能：题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、错题集（自动收集 / 掌握标记 / 按题型筛选）、成绩记录与逐题明细、设置项（主题、字号、乱序、判分规则、错题上限）、WebDAV 上传下载、AI 讲解。
 
@@ -293,75 +286,55 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ```
 .
-├── 自动批改网页.html            主程序（单文件，全部功能）
+├── 自动批改网页.html            浏览器版主程序（单文件，全部功能）
 ├── 使用说明.md                  面向使用者的功能说明
 ├── 题目格式规范.md              题库 JSON / CSV 完整规范
-├── iOS打包指南.md              出包与装机全流程
 ├── 示例题库.json                示例数据（含五种题型）
 ├── 示例题库.csv                 示例数据（表格版）
-├── 一键推送到GitHub.bat         双击即可把本目录推到仓库
-├── 一键推送到GitHub.ps1         上面那个批处理调用的脚本
 ├── icon/                        应用图标成品（1024 / 180 / 192 / 512）
-├── tools/make-icon.py           图标生成脚本（Pillow 绘制，可重跑）
-├── ios/
-│   ├── ZhiyueTiku.xcodeproj/    Xcode 工程
-│   ├── ZhiyueTiku/
-│   │   ├── AppDelegate.swift
-│   │   ├── WebViewController.swift   WKWebView 容器 + 原生桥注入
-│   │   ├── CloudStore.swift          iCloud 容器读写
-│   │   ├── LocalServer.swift         本机 127.0.0.1:47100 只读服务
-│   │   ├── Assets.xcassets/          AppIcon（1024 单尺寸）
-│   │   ├── Info.plist
-│   │   └── ZhiyueTiku.entitlements
-│   └── build-ipa.sh             Mac 本地出包脚本
-├── ios-native/                  SwiftUI 原生版（另一套产物）
+├── tools/markup-sample.json     HTML 标记渲染回归题库
+├── ios-native/                  SwiftUI 原生版（唯一出包产物）
 │   ├── project.yml              xcodegen 描述，生成工程用
 │   ├── Support/Info.plist
 │   └── ZhiyueNative/
-│       ├── App.swift            @main + 四页 TabView
-│       ├── Models.swift         题目 / 试卷 / 错题 / 记录模型
+│       ├── App.swift            @main + 启动页 + 四页 TabView
+│       ├── Models.swift         题目 / 试卷 / 错题 / 记录模型（含科目）
 │       ├── Settings.swift       设置项与默认值
 │       ├── Grader.swift         判分引擎（与网页版逐条对齐）
-│       ├── Store.swift          本地存储 + 导入 + 交卷 + WebDAV 同步
+│       ├── Store.swift          本地存储 + 导入 + 交卷 + 进度存档 + WebDAV 同步
 │       ├── WebDAV.swift         WebDAV 客户端（含中转地址拼接）
-│       ├── HomeView.swift       题库列表 / 试卷详情
+│       ├── HomeView.swift       题库列表 / 试卷详情 / 科目筛选 / AI 入口
 │       ├── ImportView.swift     导入（文件 / 粘贴 / 示例）
-│       ├── QuizView.swift       练习与考试答题
+│       ├── QuizView.swift       练习与考试答题 / 保存进度 / iPad 手写区
 │       ├── ResultView.swift     成绩单
-│       ├── WrongBookView.swift  错题集
-│       ├── RecordsView.swift    做题记录
+│       ├── WrongBookView.swift  错题集（科目筛选 / 多选重做 / 批量同类题）
+│       ├── RecordsView.swift    做题记录（科目筛选）
 │       ├── AIClient.swift       AI 客户端（三种接口格式 / SSE 流式 / 非流式批改）
 │       ├── AIGrade.swift        填空与大题的 AI 复核（判定解析 + 给分兜底）
-│       ├── AITutorView.swift    AI 讲解面板（按题持久化对话）
+│       ├── AIGen.swift          AI 同类题生成（纯 JSON 协议）
+│       ├── AIHubView.swift      AI 会话中心（按题续聊 / 自由会话）
+│       ├── AITutorView.swift    AI 讲解面板（按题持久化对话 / 自由会话）
 │       ├── Markup.swift         题库 HTML 标记转纯文本（换行 / 上下标 / 实体 / 图片）
+│       ├── HandwritingView.swift PencilKit 双画布手写区（草稿 / 答题，平移缩放）
+│       ├── SplashView.swift     启动页（翻书动画）
 │       ├── Theme.swift          12 套配色 + 跟随系统 + 主题修饰符
-│       ├── Assets.xcassets/     AppIcon（1024 单尺寸）
-│       └── SettingsView.swift   设置（主题色卡 / AI 批改 / 清空对话）
+│       ├── Assets.xcassets/     AppIcon（1024 单尺寸，翻开书本）
+│       └── SettingsView.swift   设置（主题二级菜单 / AI 批改 / 清空对话）
 └── .github/workflows/
-    ├── build-ipa.yml            网页壳出包
     └── build-native-ipa.yml     原生版出包
 ```
 
-## 应用图标
+## 应用图标与启动页
 
-图标是纯代码画出来的，没有 Figma 源文件——改一行参数重跑脚本就能出新版：
+图标用 ComfyUI 绘制的简约风「正面观看的翻开书本」：白色书页、蓝色对角渐变底，与界面主色同一套，无文字无杂饰。启动页（`SplashView.swift`）是同一本书的 SwiftUI 代码翻页动画，约 2 秒后淡出进入主界面。
 
 | 内容 | 位置 |
 | --- | --- |
 | 成品（1024 / 180 / 192 / 512） | `icon/` |
-| 生成脚本 | `tools/make-icon.py` |
-| iOS 两套工程 | `ios/ZhiyueTiku/Assets.xcassets/`、`ios-native/ZhiyueNative/Assets.xcassets/` |
+| iOS 工程 | `ios-native/ZhiyueNative/Assets.xcassets/` |
 | 网页 favicon | `自动批改网页.html` 第 10 行的 data URI（SVG + 180px PNG，无外部请求） |
 
-设计取「智」字而不是书本或答题卡：应用内的品牌标记就是这个字，图标和首屏能对上；右下角橙色对勾代表自动批改。底色是蓝紫对角渐变，与界面主色同一套。
-
-要改的地方：
-
-- 底色：`tools/make-icon.py` 的 `background()` 里 `c1 / c2 / c3` 三个 RGB 常量；
-- 字形字号：「智」在 `build()` 里由 `font(1060)` 决定，字体依次找微软雅黑 Bold → 苹方 → Noto CJK；
-- 对勾徽标：`check_badge()` 的圆心比例 `(0.792S, 0.782S)` 与半径 `168`。
-
-重跑后把 `icon/AppIcon-1024.png` 覆盖到两个 asset catalog（文件名必须一致），再出一次包，桌面才会换图标。App Store 要求图标不能带 alpha 通道，脚本输出的就是 RGB。
+换新图：把 1024 原图覆盖 `icon/AppIcon-1024.png` 与 asset catalog 里同名文件（文件名必须一致），再 LANCZOS 缩出 512 / 192 / 180 三档，出一次包桌面才会换图标。App Store 要求图标不能带 alpha 通道，成品存的是 RGB。
 
 ## 技术实现
 - **零依赖**：没有构建步骤、没有 npm、没有外部 CDN，双击即用，断网可用；
@@ -404,33 +377,21 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 
 | 版本 | 主要变化 |
 | --- | --- |
-| v1 | 题库导入、练习 / 考试双模式、自动批改、错题集、响应式界面 |
-| v2 | 题库多卷管理、答题卡、成绩记录、AI 讲解、主题切换 |
-| v2.1 | 抽出 `Cloud` 同步抽象层，支持文件夹授权与数据包导入导出 |
-| v2.2 | 同步链路分层自检，失败时给出可操作的中文诊断报告 |
-| v2.3 | 同步支持相对路径与同源部署，多设备共用同一份数据 |
-| v2.4 | 全面转向 iCloud 云盘；新增 iOS 工程、原生桥、云端出包工作流 |
-| v2.5 | 本机只读服务替代 file:// 载入；刘海屏安全区适配；出包指南与一键推送脚本 |
-| v2.6 | 恢复 WebDAV 作为第二个同步后端（与 iCloud 并存、共用目录）；修同步卡片与设置项联动 |
-| v2.7 | 主题 6→12（海盐蓝 / 樱花粉 / 北境灰蓝 / 森野墨绿 / 午夜纯黑 / 高对比）；AI 讲解按题持久化（每 60 题滚动淘汰、可单题清空）；填空与大题支持 AI 复核判分（含复核范围开关） |
-| 原生 1.0 | SwiftUI 全原生重写：同一套判分引擎、题库 / 错题 / 记录 / 设置四页、WebDAV 同步、独立出包工作流 |
-| 原生 2.7 | 与网页版对齐：12 套主题走 `Theme.swift` + 环境注入；对话按题存 `Store.chats`（60 题 / 40 条上限）；`AIGrade` 复核接入练习判分卡与交卷批改，练习态 AI 判错补进错题集 |
-| 原生 2.7.1 | 修复含 HTML 标记的题库在原生版原样显示 `<br>` 的问题：新增 `Markup.swift` 统一转纯文本（块级换行、Unicode 上下标、实体解码、`|` 表格等宽），题干图片改用 `AsyncImage` 加载，AI 提示词同样先净化 |
-| 原生 1.0.2（build 3） | 修 iOS 16.0 编译失败：`MarkupText` 表格分支用的 `.fontDesign(.monospaced)` 需要 16.1+，改为等价的 `.font(.system(.body, design: .monospaced))`；原生版与网页壳 App 版本号统一为 1.0.2 |
-| 原生 1.0.1（build 2） | Bundle ID 与网页壳对齐（`com.zhiyue.tiku`，可覆盖升级安装）；同步设置去掉原生版无意义的 CORS 中转项；补齐 AI 讲解：三种接口格式、SSE 流式渲染、连续追问、模型列表抓取、Keychain 存 Key；`Settings` 改为宽容解码，旧数据与网页版备份不再因缺键整体回落 |
+| 1.0.0 | 首版：题库导入、练习 / 考试双模式、自动批改、错题集、成绩记录、主题切换、AI 讲解、同步抽象层（文件夹授权 / 数据包 / iCloud / WebDAV）、iOS 出包工作流；随后 SwiftUI 全原生重写合入同一版本线 |
+| 1.0.1（build 2） | Bundle ID 统一 `com.zhiyue.tiku` 可覆盖升级安装；`Settings` 宽容解码，旧备份不再因缺键整体回落；补齐 AI 讲解：三种接口格式、SSE 流式渲染、连续追问、模型列表抓取、Keychain 存 Key；12 套主题；`Markup.swift` 净化题库 HTML 标记（块级换行、Unicode 上下标、实体解码、`|` 表格等宽、`AsyncImage` 图片） |
+| 1.0.2（build 3） | 修 iOS 16.0 编译失败（`.fontDesign` 需 16.1+，改等价写法）；科目分类（试卷 / 错题 / 记录三处筛选）；AI 同类题（单题与错题集批量）；错题重做；左上角 AI 会话中心（按题续聊 + 自由会话）；iPad 双画布手写区（草稿 / 答题独立、平移缩放）；练习与考试保存进度可续答；修练习模式 AI 复核不生效与结束时间差 8 小时；主题改二级菜单（一级为当前主题色圆点）；ComfyUI 翻开书本图标与翻书启动页 |
 
 ## 文件清单
 
 | 文件 | 用途 |
 | --- | --- |
-| `自动批改网页.html` | 主程序，唯一需要分发的文件 |
+| `自动批改网页.html` | 浏览器版主程序（单文件，全部功能） |
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
-| `iOS打包指南.md` | 出包、签名、装机、更新的完整流程 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 19 个 Swift 文件） |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 24 个 Swift 文件），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
-| `tools/` | 图标生成脚本 |
+| `tools/` | 回归题库等辅助数据 |
 
 ## 许可
 
