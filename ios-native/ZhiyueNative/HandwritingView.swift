@@ -38,8 +38,8 @@ final class HandwritingModel: ObservableObject {
     }
 
     func restore(draft dData: Data?, answer aData: Data?) {
-        if let d = dData, let dr = try? PKDrawing(dataRepresentation: d) { draft = dr }
-        if let a = aData, let dr = try? PKDrawing(dataRepresentation: a) { answer = dr }
+        if let d = dData, let dr = try? PKDrawing(data: d) { draft = dr }
+        if let a = aData, let dr = try? PKDrawing(data: a) { answer = dr }
     }
 }
 
@@ -73,9 +73,7 @@ struct HandwritingCanvas: UIViewRepresentable {
         canvas.drawingPolicy = .anyInput
         canvas.tool = PKInkingTool(.pen, color: UIColor.darkGray, width: 3)
         canvas.drawing = model.drawing(for: page)
-        canvas.addTarget(context.coordinator,
-                         action: #selector(Coordinator.drawingChanged(_:)),
-                         for: .valueChanged)
+        canvas.delegate = context.coordinator
         scroll.addSubview(canvas)
         context.coordinator.canvas = canvas
         context.coordinator.page = page
@@ -93,7 +91,7 @@ struct HandwritingCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate, PKCanvasViewDelegate {
         weak var canvas: PKCanvasView?
         var page: HandwritingModel.Page
         let model: HandwritingModel
@@ -109,8 +107,8 @@ struct HandwritingCanvas: UIViewRepresentable {
             canvas?.drawing = initial
         }
 
-        @objc func drawingChanged(_ sender: PKCanvasView) {
-            model.set(sender.drawing, for: page)
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            model.set(canvasView.drawing, for: page)
         }
 
         /// 画布成为第一响应者时系统笔工具条浮出；只成功挂一次。

@@ -192,6 +192,17 @@ struct Paper: Codable, Identifiable, Hashable {
         subject = subj
     }
 
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(subject, forKey: .subject)
+        try c.encode(duration, forKey: .duration)
+        try c.encode(summary, forKey: .summary)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(questions, forKey: .questions)
+    }
+
     var totalScore: Double {
         questions.reduce(0) { $0 + ($1.score > 0 ? $1.score : 5) }
     }
