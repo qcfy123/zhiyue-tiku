@@ -10,52 +10,84 @@ struct HomeView: View {
     /// ① 正在设置科目的试卷。
     @State private var subjectEdit: Paper?
     @State private var subjectText = ""
+    /// ② 左滑行操作需要 List；行点击改用 Button + navigationDestination 跳转。
+    @State private var navPaper: Paper?
+
+    private var rowInsets: EdgeInsets { EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16) }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    statCard
-                    if store.papers.isEmpty {
-                        emptyCard
-                    } else {
-                        if !store.allSubjects.isEmpty {
-                            subjectChips
+            List {
+                statCard
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(rowInsets)
+                if store.papers.isEmpty {
+                    emptyCard
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(rowInsets)
+                } else {
+                    if !store.allSubjects.isEmpty {
+                        subjectChips
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(rowInsets)
+                    }
+                    if filteredPapers.isEmpty {
+                        Text("该科目下暂无试卷，长按试卷卡片可设置科目")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(rowInsets)
+                    }
+                    ForEach(filteredPapers) { paper in
+                        Button {
+                            navPaper = paper
+                        } label: {
+                            paperCard(paper)
                         }
-                        if filteredPapers.isEmpty {
-                            Text("该科目下暂无试卷，长按试卷卡片可设置科目")
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
-                                .padding(.vertical, 8)
-                        }
-                        ForEach(filteredPapers) { paper in
-                            NavigationLink {
-                                PaperDetailView(paper: paper)
+                        .buttonStyle(.plain)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(rowInsets)
+                        .contextMenu {
+                            Button {
+                                subjectEdit = paper
+                                subjectText = paper.subject
                             } label: {
-                                paperCard(paper)
+                                Label("设置科目", systemImage: "tag")
                             }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button {
-                                    subjectEdit = paper
-                                    subjectText = paper.subject
-                                } label: {
-                                    Label("设置科目", systemImage: "tag")
-                                }
+                            Button(role: .destructive) {
+                                pendingDelete = paper
+                            } label: {
+                                Label("删除这套试卷", systemImage: "trash")
+                            }
+                        }
+                        // ② 有已保存作答进度的试卷才出现「清除作答」左滑按钮。
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if store.attempt(paper.id, "practice") != nil || store.attempt(paper.id, "exam") != nil {
                                 Button(role: .destructive) {
-                                    pendingDelete = paper
+                                    store.deleteAttempts(for: paper.id)
+                                    store.toast("已清除「" + paper.title + "」保存的作答进度")
                                 } label: {
-                                    Label("删除这套试卷", systemImage: "trash")
+                                    Label("清除作答", systemImage: "arrow.counterclockwise.circle")
                                 }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .pageBG()
             .navigationTitle("智阅题库")
+            .navigationDestination(isPresented: Binding(get: { navPaper != nil }, set: { if !$0 { navPaper = nil } })) {
+                if let p = navPaper {
+                    PaperDetailView(paper: p)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     NavigationLink {

@@ -41,30 +41,49 @@ struct RecordsView: View {
                     }
                     .padding(30)
                 } else {
-                    ScrollView {
-                        VStack(spacing: 10) {
-                            if !subjects.isEmpty {
-                                subjectChips
+                    // ③ 转 List 以获得左滑删除。
+                    List {
+                        if !subjects.isEmpty {
+                            subjectChips
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        }
+                        summary
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        if filtered.isEmpty {
+                            Text("该科目下暂无记录")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        }
+                        ForEach(filtered) { rec in
+                            Button {
+                                detail = rec
+                            } label: {
+                                row(rec)
                             }
-                            summary
-                            if filtered.isEmpty {
-                                Text("该科目下暂无记录")
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                                    .padding(.vertical, 8)
-                            }
-                            ForEach(filtered) { rec in
-                                Button {
-                                    detail = rec
+                            .buttonStyle(.plain)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            // ③ 左滑删除这条作答记录。
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    store.deleteRecord(rec.id)
+                                    store.toast("已删除该条作答记录")
                                 } label: {
-                                    row(rec)
+                                    Label("删除", systemImage: "trash")
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .pageBG()

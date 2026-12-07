@@ -240,6 +240,18 @@ final class Store: ObservableObject {
         save()
     }
 
+    /// ② 题库界面左滑：清掉这套卷全部已保存进度（练习 + 考试一起）。
+    func deleteAttempts(for paperId: String) {
+        attempts = attempts.filter { $0.value.paperId != paperId }
+        save()
+    }
+
+    /// ③ 记录界面左滑：删除单条作答记录。
+    func deleteRecord(_ id: String) {
+        records.removeAll { $0.id == id }
+        save()
+    }
+
     // MARK: - 导入 JSON
 
     func importJSON(_ text: String, fallbackTitle: String) -> String {

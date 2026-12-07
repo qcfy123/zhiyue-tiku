@@ -24,6 +24,9 @@ struct QuizView: View {
     @State private var aiBusy = Set<String>()
     @State private var aiOverrides: [String: GradeResult] = [:]
     @State private var genBusy = false
+    /// ① 进入时发现有保存进度 → 弹窗问继续作答还是重新开始。
+    @State private var showResumeAlert = false
+    @State private var resumeAttempt: Attempt?
     /// ⑧ iPad 手写区：草稿 / 答题两块独立画布。
     @StateObject private var hand = HandwritingModel()
 
@@ -52,6 +55,23 @@ struct QuizView: View {
             Button("继续作答", role: .cancel) {}
         } message: {
             Text("还有 " + String(unansweredCount) + " 题未作答。")
+        }
+        .alert("发现未完成的作答", isPresented: $showResumeAlert) {
+            Button("继续作答") {
+                if let a = resumeAttempt { restoreAttempt(a) }
+                resumeAttempt = nil
+            }
+            Button("重新开始", role: .destructive) {
+                store.deleteAttempt(Store.attemptId(paper.id, mode))
+                resumeAttempt = nil
+                prepareFresh()
+            }
+            Button("返回", role: .cancel) {
+                resumeAttempt = nil
+                dismiss()
+            }
+        } message: {
+            Text("这套卷子上次保存过作答进度：可以继续作答，或清除进度重新开始。")
         }
         .onDisappear {
             if result == nil && !session.isEmpty { saveProgress(quiet: true) }
@@ -322,10 +342,22 @@ struct QuizView: View {
                 Button {
                     hand.clearCurrent()
                 } label: {
-                    Label("清空本页", systemImage: "eraser")
+                    Label("清空本页", systemImage: "trash")
                         .font(.caption)
                 }
                 .foregroundColor(.secondary)
+            }
+            // ④ 工具行：钢笔 / 橡皮切换 + 粗细滑杆。
+            HStack(spacing: 10) {
+                hwToolButton(.pen, icon: "pencil", label: "钢笔")
+                hwToolButton(.eraser, icon: "eraser", label: "橡皮")
+                Slider(value: hwWidthBinding, in: 2...40, step: 1)
+                    .frame(maxWidth: 200)
+                Text(String(format: "%.0f", hwWidthBinding.wrappedValue))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .frame(width: 26, alignment: .leading)
+                Spacer()
             }
             HandwritingCanvas(model: hand, page: hand.page)
                 .frame(minHeight: 320)
@@ -336,6 +368,27 @@ struct QuizView: View {
                         .stroke(store.pal.line, lineWidth: 1)
                 )
         }
+    }
+
+    /// ④ 笔 / 橡皮切换按钮：选中高亮主题色。
+    private func hwToolButton(_ t: HandwritingModel.Tool, icon: String, label: String) -> some View {
+        Button {
+            hand.tool = t
+        } label: {
+            Label(label, systemImage: icon)
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(hand.tool == t ? store.pal.primary : store.pal.fill))
+                .foregroundColor(hand.tool == t ? .white : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// ④ 粗细滑杆作用于当前工具：橡皮宽度或笔尖宽度。
+    private var hwWidthBinding: Binding<Double> {
+        Binding(get: { hand.tool == .eraser ? hand.eraserWidth : hand.penWidth },
+                set: { if hand.tool == .eraser { hand.eraserWidth = $0 } else { hand.penWidth = $0 } })
     }
 
     private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
@@ -560,26 +613,43 @@ struct QuizView: View {
 
     private func prepare() {
         guard session.isEmpty else { return }
-        // ⑨ 有保存过的进度就按原题目顺序恢复（乱序卷也保持同一顺序）。
-        if let a = store.attempt(paper.id, mode) {
-            let byId = Dictionary(paper.questions.map { ($0.id, $0) },
-                                  uniquingKeysWith: { first, _ in first })
-            let restored = a.order.compactMap { byId[$0] }
-            if restored.count == paper.questions.count && !restored.isEmpty {
-                session = restored
-                answers = a.answers
-                flagged = a.flagged
-                revealed = a.revealed
-                index = min(max(0, a.index), max(0, restored.count - 1))
-                elapsed = a.elapsed
-                total = a.total
-                startAt = a.startAt
-                aiOverrides = a.aiOverrides
-                hand.restore(draft: a.draft, answer: a.answerSheet)
-                store.toast("已恢复上次保存的进度，可继续作答")
-                return
-            }
+        // ① 有保存过的进度先弹窗询问，不再默默恢复。
+        if let a = store.attempt(paper.id, mode), attemptIsValid(a) {
+            resumeAttempt = a
+            showResumeAlert = true
+            return
         }
+        prepareFresh()
+    }
+
+    /// 进度与当前卷题目是否对得上（题目增删过则视为失效）。
+    private func attemptIsValid(_ a: Attempt) -> Bool {
+        !paper.questions.isEmpty && restoredOrder(a).count == paper.questions.count
+    }
+
+    /// ⑨ 按保存时的题目顺序还原（乱序卷保持同一顺序）。
+    private func restoredOrder(_ a: Attempt) -> [Question] {
+        let byId = Dictionary(paper.questions.map { ($0.id, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        return a.order.compactMap { byId[$0] }
+    }
+
+    private func restoreAttempt(_ a: Attempt) {
+        let restored = restoredOrder(a)
+        session = restored
+        answers = a.answers
+        flagged = a.flagged
+        revealed = a.revealed
+        index = min(max(0, a.index), max(0, restored.count - 1))
+        elapsed = a.elapsed
+        total = a.total
+        startAt = a.startAt
+        aiOverrides = a.aiOverrides
+        hand.restore(draft: a.draft, answer: a.answerSheet)
+        store.toast("已恢复上次保存的进度，可继续作答")
+    }
+
+    private func prepareFresh() {
         startAt = Date()
         session = QuizView.buildSession(paper, practice: isPractice, settings: store.settings)
         let mins = isPractice ? max(1, paper.duration)
