@@ -144,7 +144,12 @@ struct HandwritingCanvas: UIViewRepresentable {
             case .pen:
                 canvas.tool = PKInkingTool(.pen, color: UIColor.darkGray, width: model.penWidth)
             case .eraser:
-                canvas.tool = PKInkingTool(.eraser, width: model.eraserWidth)
+                // PKEraserTool 的带宽初始化要 iOS 16.4+；低版本退回默认宽度橡皮。
+                if #available(iOS 16.4, *) {
+                    canvas.tool = PKEraserTool(.bitmap, width: model.eraserWidth)
+                } else {
+                    canvas.tool = PKEraserTool(.bitmap)
+                }
             }
         }
 
