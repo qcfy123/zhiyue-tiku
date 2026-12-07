@@ -11,7 +11,19 @@ final class HandwritingModel: ObservableObject {
         var id: String { rawValue }
     }
 
+    /// ④ 钢笔 / 橡皮两种工具，粗细各自独立可调。
+    enum Tool: String, CaseIterable, Identifiable {
+        case pen = "钢笔"
+        case eraser = "橡皮"
+        var id: String { rawValue }
+    }
+
     @Published var page: Page = .draft
+    @Published var tool: Tool = .pen
+    @Published var penWidth: Double = 3
+    @Published var eraserWidth: Double = 14
+    /// ⑤ 清空 / 重置 / 恢复笔迹时自增，通知画布立即回写（修「清空不马上生效」）。
+    @Published private(set) var revision = 0
     var draft = PKDrawing()
     var answer = PKDrawing()
 
@@ -21,11 +33,15 @@ final class HandwritingModel: ObservableObject {
         if p == .draft { draft = d } else { answer = d }
     }
 
-    func clearCurrent() { set(PKDrawing(), for: page) }
+    func clearCurrent() {
+        set(PKDrawing(), for: page)
+        revision += 1
+    }
 
     func reset() {
         draft = PKDrawing()
         answer = PKDrawing()
+        revision += 1
     }
 
     var draftData: Data? {
@@ -40,6 +56,7 @@ final class HandwritingModel: ObservableObject {
     func restore(draft dData: Data?, answer aData: Data?) {
         if let d = dData, let dr = try? PKDrawing(data: d) { draft = dr }
         if let a = aData, let dr = try? PKDrawing(data: a) { answer = dr }
+        revision += 1
     }
 }
 
@@ -71,12 +88,12 @@ struct HandwritingCanvas: UIViewRepresentable {
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.drawingPolicy = .anyInput
-        canvas.tool = PKInkingTool(.pen, color: UIColor.darkGray, width: 3)
         canvas.drawing = model.drawing(for: page)
         canvas.delegate = context.coordinator
         scroll.addSubview(canvas)
         context.coordinator.canvas = canvas
         context.coordinator.page = page
+        context.coordinator.applyTool()
         context.coordinator.activateTools()
         return scroll
     }
@@ -87,6 +104,10 @@ struct HandwritingCanvas: UIViewRepresentable {
             // 翻页：先记下目标页，再换上目标页的笔迹——草稿与答题互不清除。
             coord.setPage(page, initial: model.drawing(for: page))
         }
+        // ⑤ 模型侧主动改过笔迹（清空 / 重置 / 恢复）→ 立刻回写画布，无需切页生效。
+        coord.syncDrawing()
+        // ④ 笔 / 橡皮与粗细变化即时应用。
+        coord.applyTool()
         coord.activateTools()
     }
 
@@ -96,15 +117,35 @@ struct HandwritingCanvas: UIViewRepresentable {
         var page: HandwritingModel.Page
         let model: HandwritingModel
         private var toolsShown = false
+        private var lastRevision = 0
 
         init(model: HandwritingModel) {
             self.model = model
             self.page = model.page
+            self.lastRevision = model.revision
         }
 
         func setPage(_ p: HandwritingModel.Page, initial: PKDrawing) {
             page = p
             canvas?.drawing = initial
+        }
+
+        /// ⑤ 只在模型主动变更笔迹后回写画布；正常书写走 delegate，不受影响。
+        func syncDrawing() {
+            guard let canvas, lastRevision != model.revision else { return }
+            lastRevision = model.revision
+            canvas.drawing = model.drawing(for: page)
+        }
+
+        /// ④ 按模型当前工具与粗细设置画布笔。
+        func applyTool() {
+            guard let canvas else { return }
+            switch model.tool {
+            case .pen:
+                canvas.tool = PKInkingTool(.pen, color: UIColor.darkGray, width: model.penWidth)
+            case .eraser:
+                canvas.tool = PKInkingTool(.eraser, width: model.eraserWidth)
+            }
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
