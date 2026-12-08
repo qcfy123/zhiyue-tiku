@@ -100,7 +100,13 @@ void UnistdFchdir(struct ParseState *Parser, struct Value *ReturnValue,
 void UnistdFdatasync(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-#ifdef F_FULLSYNC
+#if defined(__APPLE__)
+    /* iOS/macOS has no fdatasync; fsync is the portable equivalent.
+       Guarded by __APPLE__ so the fdatasync() call below is never compiled
+       on Apple platforms (it is undeclared there and C99 treats the implicit
+       declaration as a hard error). */
+    ReturnValue->Val->Integer = fsync(Param[0]->Val->Integer);
+#elif defined(F_FULLSYNC)
     /* Mac OS X equivalent */
     ReturnValue->Val->Integer = fcntl(Param[0]->Val->Integer, F_FULLFSYNC);
 #else
