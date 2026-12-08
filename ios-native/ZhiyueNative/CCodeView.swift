@@ -147,22 +147,28 @@ struct CodeAnswerView: View {
         .background((ok ? pal.ok : pal.bad).opacity(0.12), in: Capsule())
     }
 
+    /// 错误横幅标题文案（抽成独立函数 + 显式 String，避免 SwiftUI 类型检查器超时）
+    private func bannerTitle(_ o: CRunOutcome) -> String {
+        if o.timedOut {
+            return "运行超时：程序可能陷入死循环（已强制停止）"
+        }
+        if let l = o.errorLine {
+            var colText = ""
+            if let c = o.errorCol { colText = " · 第 \(c) 列" }
+            let reason = o.errorMessage ?? "运行出错"
+            return "第 \(l) 行\(colText)：\(reason)"
+        }
+        return "运行出错：" + (o.errorMessage ?? o.output)
+    }
+
     private func errorBanner(_ o: CRunOutcome) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(pal.bad)
-                if o.timedOut {
-                    Text("运行超时：程序可能陷入死循环（已强制停止）")
-                        .font(.caption.weight(.semibold))
-                } else if let l = o.errorLine {
-                    Text("第 " + String(l) + " 行" + (o.errorCol.map { " · 第 " + String($0) + " 列" } ?? "") + "：" + (o.errorMessage ?? "运行出错"))
-                        .font(.caption.weight(.semibold))
-                } else {
-                    Text("运行出错：" + (o.errorMessage ?? o.output))
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(3)
-                }
+                Text(bannerTitle(o))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(3)
                 Spacer()
                 Button {
                     withAnimation { showOutput.toggle() }
@@ -172,28 +178,39 @@ struct CodeAnswerView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            // 出错的源码行 + 尖号定位
-            if let l = o.errorLine, l >= 1, l <= lines.count {
-                let src = lines[l - 1]
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(src.isEmpty ? " " : src)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundColor(pal.bad)
-                    if let c = o.errorCol, c >= 1 {
-                        Text(String(repeating: " ", count: max(0, c - 1)) + "^")
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundColor(pal.bad)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(pal.bad.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-            }
+            errorSourceLine(o)
         }
         .foregroundColor(pal.bad)
         .padding(10)
         .background(pal.bad.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pal.bad.opacity(0.35), lineWidth: 1))
+    }
+
+    /// 出错的源码行 + 尖号定位（单独拆出，降低 errorBanner 复杂度）
+    @ViewBuilder
+    private func errorSourceLine(_ o: CRunOutcome) -> some View {
+        if let l = o.errorLine, l >= 1, l <= lines.count {
+            let src: String = lines[l - 1]
+            let caret: String = {
+                if let c = o.errorCol, c >= 1 {
+                    return String(repeating: " ", count: c - 1) + "^"
+                }
+                return ""
+            }()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(src.isEmpty ? " " : src)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundColor(pal.bad)
+                if !caret.isEmpty {
+                    Text(caret)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundColor(pal.bad)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(pal.bad.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 
     private func outputPanel(_ o: CRunOutcome) -> some View {
