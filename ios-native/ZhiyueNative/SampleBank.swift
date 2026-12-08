@@ -3,7 +3,7 @@ import Foundation
 /// 首次启动内置的演示题库，与网页版「示例题库」保持一致。
 enum SampleBank {
     static func papers() -> [Paper] {
-        [dsPaper(), netPaper()]
+        [dsPaper(), netPaper(), cPaper()]
     }
 
     private static func dsPaper() -> Paper {
@@ -51,5 +51,30 @@ enum SampleBank {
         ]
         return Paper(id: "paper-net-basic", title: "计算机网络 · 基础摸底", duration: 20,
                      summary: "分层模型、私有地址、UDP/TCP 特性与握手。", questions: qs)
+    }
+
+    /// ③ C 语言示例卷：含编程题（type=programming），作答区为代码编辑器，右下角可测试运行。
+    private static func cPaper() -> Paper {
+        let qs: [Question] = [
+            Question(id: "c1", type: .single, question: "下面 C 代码片段的输出是？\n\nint a = 3, b = 4;\nprintf(\"%d\", a + b);",
+                     options: ["7", "12", "34", "编译报错"], answer: "A", score: 5,
+                     explanation: "a + b = 7，%d 按十进制整数输出。", tags: ["C基础"]),
+            Question(id: "c2", type: .programming,
+                     question: "编写完整 C 程序：从标准输入读入两个整数 a 和 b（空格分隔），输出它们的和。\n（测试运行时会把本题附带输入喂给你的程序）",
+                     options: ["3 4"],
+                     answer: "7",
+                     score: 10,
+                     explanation: "参考：\n#include <stdio.h>\nint main(void) {\n    int a, b;\n    scanf(\"%d %d\", &a, &b);\n    printf(\"%d\\n\", a + b);\n    return 0;\n}",
+                     tags: ["C编程", "scanf"]),
+            Question(id: "c3", type: .programming,
+                     question: "编写 C 程序：输出斐波那契数列前 20 项，项与项之间用一个空格分隔。",
+                     options: [""],
+                     answer: "1 1 2 3 5 8 13 21",
+                     score: 10,
+                     explanation: "参考：循环累加 f0=1, f1=1，每次输出并滚动。",
+                     tags: ["C编程", "循环"])
+        ]
+        return Paper(id: "paper-c-demo", title: "C 语言 · 编程题演示", duration: 25,
+                     summary: "内置 C 解释器：编程题在代码窗口作答，右下角「测试运行」即时执行并定位错误行。", questions: qs)
     }
 }

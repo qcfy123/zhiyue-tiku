@@ -23,7 +23,7 @@ enum AIGrade {
     static func eligible(_ q: Question, _ r: GradeResult, settings: Settings) -> Bool {
         switch q.type {
         case .fill: if !settings.grading.aiFill { return false }
-        case .shortAnswer: if !settings.grading.aiShort { return false }
+        case .shortAnswer, .programming: if !settings.grading.aiShort { return false }
         default: return false
         }
         if r.note == "未作答" { return false }

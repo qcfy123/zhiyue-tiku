@@ -121,10 +121,12 @@ struct RecordsView: View {
                 .font(.system(size: 12, weight: on ? .semibold : .regular))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(on ? store.pal.primary : store.pal.fill))
+                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.ultraThinMaterial)))
+                .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.4 : 0.18), lineWidth: 1) }
+                .shadow(color: on ? store.pal.primary.opacity(0.4) : .clear, radius: 6, y: 2)
                 .foregroundColor(on ? .white : .secondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle(scale: 0.92))
     }
 
     private var summary: some View {
@@ -135,8 +137,7 @@ struct RecordsView: View {
         }
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 
     private func vstack(_ value: String, _ label: String) -> some View {
@@ -188,7 +189,6 @@ struct RecordsView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 }

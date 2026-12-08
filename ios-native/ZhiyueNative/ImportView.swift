@@ -34,9 +34,9 @@ struct ImportView: View {
                         .font(.system(.footnote, design: .monospaced))
                     HStack {
                         Button("按 JSON 导入") { runJSON() }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(GlassCTAStyle(prominent: true))
                         Button("按 CSV 导入") { runCSV() }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(GlassCTAStyle(prominent: false))
                         Spacer()
                         Button("清空") { text = "" }
                             .foregroundColor(.secondary)

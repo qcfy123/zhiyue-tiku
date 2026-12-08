@@ -172,10 +172,12 @@ struct WrongBookView: View {
                 .font(.system(size: 12, weight: on ? .semibold : .regular))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(on ? store.pal.primary : store.pal.fill))
+                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.ultraThinMaterial)))
+                .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.4 : 0.18), lineWidth: 1) }
+                .shadow(color: on ? store.pal.primary.opacity(0.4) : .clear, radius: 6, y: 2)
                 .foregroundColor(on ? .white : .secondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle(scale: 0.92))
     }
 
     /// ⑥② 多选底栏：全选 / 批量 AI 同类题 / 重做。
@@ -198,8 +200,7 @@ struct WrongBookView: View {
                     Label(genBusy ? "生成中…" : "AI 同类题", systemImage: "wand.and.stars")
                         .font(.footnote)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(GlassCTAStyle(prominent: false))
                 .disabled(selected.isEmpty || genBusy)
                 Button {
                     startRedo(selectedQuestions)
@@ -207,14 +208,15 @@ struct WrongBookView: View {
                     Label("重做", systemImage: "arrow.counterclockwise")
                         .font(.footnote)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(GlassCTAStyle(prominent: true))
                 .disabled(selected.isEmpty)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
         }
-        .paneBG()
+        .glassBar(18)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
     }
 
     /// ⑥ 错题重做：选中错题组成临时试卷，练习模式重做（交卷照常计入记录）。
@@ -294,8 +296,7 @@ struct WrongBookView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 }
 

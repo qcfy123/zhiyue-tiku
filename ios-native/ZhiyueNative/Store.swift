@@ -354,7 +354,7 @@ final class Store: ObservableObject {
                 }.filter { !$0.isEmpty }
             }
             let scoreText = Store.cellValue(cells, map, "score")
-            let score = Double(scoreText) ?? (type == .shortAnswer ? 10 : (type == .multi ? 6 : 5))
+            let score = Double(scoreText) ?? ((type == .shortAnswer || type == .programming) ? 10 : (type == .multi ? 6 : 5))
             let tags = Store.cellValue(cells, map, "tags").components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             qs.append(Question(type: type, question: qText, options: opts, answer: Store.cellValue(cells, map, "answer"), score: score, explanation: Store.cellValue(cells, map, "explanation"), tags: tags))
             if subject.isEmpty { subject = Store.cellValue(cells, map, "subject") }
