@@ -278,8 +278,7 @@ struct AITutorView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(store.pal.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .glassCard(10)
         }
     }
 
@@ -289,12 +288,23 @@ struct AITutorView: View {
             Text(b.text.isEmpty ? " " : b.text)
                 .font(.system(size: 15))
                 .textSelection(.enabled)
-                .foregroundColor(b.failed ? store.pal.bad : .primary)
+                .foregroundColor(b.failed ? store.pal.bad : (b.mine ? .white : .primary))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(b.mine ? store.pal.primary.opacity(0.16) : store.pal.surface)
+                        .fill(b.mine
+                              ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                              : AnyShapeStyle(.ultraThinMaterial))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(colors: [Color.white.opacity(b.mine ? 0.45 : (store.pal.dark ? 0.30 : 0.55)),
+                                                            Color.white.opacity(0.06)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                        }
+                        .shadow(color: Color.black.opacity(store.pal.dark ? 0.30 : 0.08), radius: 6, y: 2)
                 )
                 .contextMenu {
                     Button {
@@ -313,17 +323,27 @@ struct AITutorView: View {
             TextField("继续追问…", text: $model.input, axis: .vertical)
                 .lineLimit(1...4)
                 .padding(10)
-                .background(store.pal.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(store.pal.dark ? 0.22 : 0.5), lineWidth: 1)
+                }
             Button {
                 model.send(model.input)
             } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 31))
+                    .foregroundStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                    startPoint: .top, endPoint: .bottom))
+                    .shadow(color: store.pal.primary.opacity(0.4), radius: 6, y: 2)
             }
+            .buttonStyle(GlassPressStyle(scale: 0.88))
             .disabled(model.busy || model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.18)).frame(height: 0.5) }
     }
 }

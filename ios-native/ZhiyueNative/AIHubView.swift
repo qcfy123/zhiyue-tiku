@@ -75,8 +75,10 @@ struct AIHubView: View {
                     )
                     .foregroundColor(.white)
                     .clipShape(Capsule())
+                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 1) }
+                    .shadow(color: store.pal.primary.opacity(0.4), radius: 10, y: 4)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPressStyle())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

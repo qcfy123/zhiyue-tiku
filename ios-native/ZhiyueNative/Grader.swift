@@ -286,7 +286,7 @@ struct Grader {
                 r.note = "答对 " + String(hit) + "/" + String(blanks.count) + " 空"
             }
 
-        case .shortAnswer:
+        case .shortAnswer, .programming:
             let text = rawAnswer
             r.userDisplay = text
             r.answerDisplay = q.answer
@@ -300,7 +300,7 @@ struct Grader {
                 r.correct = nil
                 r.got = 0
                 r.ratio = 0
-                r.note = "简答题待人工批阅"
+                r.note = q.type == .programming ? "编程题待人工批阅" : "简答题待人工批阅"
                 return r
             }
             r.ratio = kws.isEmpty ? 0 : Double(matched.count) / Double(kws.count)

@@ -133,9 +133,11 @@ struct QuizView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .paneBG()
+        .glassBar(16)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
     }
 
     private var footer: some View {
@@ -146,7 +148,7 @@ struct QuizView: View {
                 Label("上一题", systemImage: "chevron.left")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(GlassCTAStyle(prominent: false))
             .disabled(index == 0)
 
             Button {
@@ -156,12 +158,14 @@ struct QuizView: View {
                     .labelStyle(.titleAndIcon)
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassCTAStyle(prominent: true))
             .disabled(index + 1 >= session.count)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .paneBG()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassBar(18)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
     }
 
     // MARK: 题卡
@@ -226,6 +230,9 @@ struct QuizView: View {
                     .background(store.pal.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .disabled(revealed.contains(q.id))
+            case .programming:
+                CodeAnswerView(code: binding(q), locked: revealed.contains(q.id),
+                               stdinText: q.options.first ?? "")
             }
 
             if isPractice && !revealed.contains(q.id) && needsConfirm(q) {
@@ -249,12 +256,11 @@ struct QuizView: View {
             }
         }
         .padding(16)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 
     private func needsConfirm(_ q: Question) -> Bool {
-        if q.type == .multi || q.type == .fill || q.type == .shortAnswer { return true }
+        if q.type == .multi || q.type == .fill || q.type == .shortAnswer || q.type == .programming { return true }
         return !store.settings.practice.instantFeedback
     }
 
@@ -266,7 +272,7 @@ struct QuizView: View {
             Label("确认本题并看解析", systemImage: "checkmark.circle")
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(GlassCTAStyle(prominent: false))
         .disabled(aiBusy.contains(q.id))
     }
 
@@ -379,10 +385,14 @@ struct QuizView: View {
                 .font(.caption)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(hand.tool == t ? store.pal.primary : store.pal.fill))
+                .background(Capsule().fill(hand.tool == t
+                                           ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                                           : AnyShapeStyle(.ultraThinMaterial)))
+                .overlay { Capsule().strokeBorder(Color.white.opacity(hand.tool == t ? 0.4 : 0.18), lineWidth: 1) }
                 .foregroundColor(hand.tool == t ? .white : .secondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle(scale: 0.92))
     }
 
     /// ④ 粗细滑杆作用于当前工具：橡皮宽度或笔尖宽度。
@@ -399,7 +409,11 @@ struct QuizView: View {
                 Text(String(letter))
                     .font(.system(size: 13, weight: .bold))
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(chosen ? store.pal.primary : store.pal.fill))
+                    .background(Circle().fill(chosen
+                                              ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                                             startPoint: .top, endPoint: .bottom))
+                                              : AnyShapeStyle(store.pal.fill)))
+                    .shadow(color: chosen ? store.pal.primary.opacity(0.5) : .clear, radius: 5, y: 2)
                     .foregroundColor(chosen ? .white : .primary)
                 MarkupText(raw: text, size: store.settings.fontSize)
                     .foregroundColor(.primary)

@@ -169,10 +169,12 @@ struct HomeView: View {
                 .font(.system(size: 12, weight: on ? .semibold : .regular))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(on ? store.pal.primary : store.pal.fill))
+                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.ultraThinMaterial)))
+                .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.4 : 0.18), lineWidth: 1) }
+                .shadow(color: on ? store.pal.primary.opacity(0.4) : .clear, radius: 6, y: 2)
                 .foregroundColor(on ? .white : .secondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle(scale: 0.92))
     }
 
     private var statCard: some View {
@@ -195,7 +197,18 @@ struct HomeView: View {
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: store.pal.gradEnd.opacity(0.25), radius: 10, y: 5)
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.05), Color.white.opacity(0.18)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(colors: [Color.white.opacity(0.14), .clear],
+                                     startPoint: .top, endPoint: .center))
+        }
+        .shadow(color: store.pal.gradEnd.opacity(0.35), radius: 14, y: 6)
     }
 
     private func statItem(_ value: String, _ label: String) -> some View {
@@ -238,8 +251,7 @@ struct HomeView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 
     private func typeBar(_ paper: Paper) -> some View {
@@ -283,12 +295,12 @@ struct HomeView: View {
                 for p in SampleBank.papers() { store.addPaper(p) }
                 store.toast("已载入 2 套示例试卷")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassCTAStyle(prominent: true))
+            .padding(.top, 4)
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 }
 
@@ -330,8 +342,7 @@ struct PaperDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .paneBG()
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .glassCard(14)
 
                 Button {
                     startPractice = true
@@ -342,8 +353,7 @@ struct PaperDetailView: View {
                           systemImage: "pencil.and.outline")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(GlassCTAStyle(prominent: true))
 
                 Button {
                     startExam = true
@@ -354,8 +364,7 @@ struct PaperDetailView: View {
                           systemImage: "timer")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                .buttonStyle(GlassCTAStyle(prominent: false))
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("题目预览").font(.headline)
@@ -379,8 +388,7 @@ struct PaperDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .paneBG()
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .glassCard(14)
 
                 Button(role: .destructive) {
                     confirmDelete = true

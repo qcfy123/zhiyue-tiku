@@ -28,8 +28,7 @@ struct ResultView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .paneBG()
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .glassCard(14)
 
                 VStack(spacing: 10) {
                     if let retry = onRetry {
@@ -38,16 +37,14 @@ struct ResultView: View {
                         } label: {
                             Label("再练一次", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
+                        .buttonStyle(GlassCTAStyle(prominent: false))
                     }
                     Button {
                         onDone()
                     } label: {
                         Text("返回").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(GlassCTAStyle(prominent: true))
                 }
             }
             .padding(16)
@@ -104,7 +101,18 @@ struct ResultView: View {
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: store.pal.gradEnd.opacity(0.25), radius: 10, y: 5)
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.05), Color.white.opacity(0.18)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(colors: [Color.white.opacity(0.14), .clear],
+                                     startPoint: .top, endPoint: .center))
+        }
+        .shadow(color: store.pal.gradEnd.opacity(0.35), radius: 14, y: 6)
     }
 
     private var statCard: some View {
@@ -117,8 +125,7 @@ struct ResultView: View {
         }
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .paneBG()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(14)
     }
 
     private func cell(_ label: String, _ value: String) -> some View {

@@ -8,6 +8,7 @@ enum QType: String, Codable, CaseIterable, Identifiable {
     case judge
     case fill
     case shortAnswer = "short_answer"
+    case programming
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum QType: String, Codable, CaseIterable, Identifiable {
         case .judge: return "判断题"
         case .fill: return "填空题"
         case .shortAnswer: return "简答题"
+        case .programming: return "编程题"
         }
     }
 
@@ -28,6 +30,7 @@ enum QType: String, Codable, CaseIterable, Identifiable {
         case .judge: return "判断"
         case .fill: return "填空"
         case .shortAnswer: return "简答"
+        case .programming: return "编程"
         }
     }
 
@@ -39,6 +42,7 @@ enum QType: String, Codable, CaseIterable, Identifiable {
         case "judge", "true_false", "truefalse", "判断", "判断题", "bool": return .judge
         case "fill", "fill_blank", "填空", "填空题", "blank": return .fill
         case "short_answer", "shortanswer", "简答", "简答题", "essay", "qa": return .shortAnswer
+        case "programming", "program", "code", "coding", "c", "c语言", "编程", "编程题", "程序设计": return .programming
         default: return .single
         }
     }
