@@ -104,7 +104,13 @@ void StdlibGetenv(struct ParseState *Parser, struct Value *ReturnValue,
 void StdlibSystem(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
+#if defined(__APPLE__)
+    /* system() is marked unavailable on iOS; return -1 so an interpreted
+       system() call fails cleanly instead of breaking the compile. */
+    ReturnValue->Val->Integer = -1;
+#else
     ReturnValue->Val->Integer = system(Param[0]->Val->Pointer);
+#endif
 }
 
 #if 0
