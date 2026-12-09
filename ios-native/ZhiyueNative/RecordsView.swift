@@ -97,6 +97,7 @@ struct RecordsView: View {
                             }
                         }
                 }
+                .environment(\.flowBG, false)
             }
         }
     }
@@ -105,28 +106,14 @@ struct RecordsView: View {
     private var subjectChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                subjectChip("全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
+                GlassChip(text: "全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
                 ForEach(subjects, id: \.self) { s in
-                    subjectChip(s, on: subjectFilter == s) { subjectFilter = s }
+                    GlassChip(text: s, on: subjectFilter == s) { subjectFilter = s }
                 }
             }
             .padding(.horizontal, 2)
             .padding(.vertical, 2)
         }
-    }
-
-    private func subjectChip(_ t: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(t)
-                .font(.system(size: 12, weight: on ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.ultraThinMaterial)))
-                .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.4 : 0.18), lineWidth: 1) }
-                .shadow(color: on ? store.pal.primary.opacity(0.4) : .clear, radius: 6, y: 2)
-                .foregroundColor(on ? .white : .secondary)
-        }
-        .buttonStyle(GlassPressStyle(scale: 0.92))
     }
 
     private var summary: some View {
@@ -150,30 +137,13 @@ struct RecordsView: View {
 
     private func row(_ rec: ExamRecord) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            ZStack {
-                Circle()
-                    .stroke(store.pal.primary.opacity(0.2), lineWidth: 5)
-                    .frame(width: 46, height: 46)
-                Text(String(format: "%.0f", rec.fullScore > 0 ? rec.gotScore / rec.fullScore * 100 : 0))
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(store.pal.primary)
-            }
+            GlassRing(pct: rec.fullScore > 0 ? rec.gotScore / rec.fullScore : 0)
             VStack(alignment: .leading, spacing: 4) {
                 Text(rec.paperTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                HStack(spacing: 8) {
-                    Text(rec.mode == "exam" ? "考试" : "练习")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(store.pal.primary.opacity(0.12)))
-                        .foregroundColor(store.pal.primary)
+                HStack(spacing: 6) {
+                    GlassTag(text: rec.mode == "exam" ? "考试" : "练习", tone: .primary)
                     if !rec.subject.isEmpty {
-                        Text(rec.subject)
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(store.pal.fill))
-                            .foregroundColor(.secondary)
+                        GlassTag(text: rec.subject)
                     }
                     Text(String(format: "%.1f/%.0f 分", rec.gotScore, rec.fullScore))
                         .font(.caption2).foregroundColor(.secondary)

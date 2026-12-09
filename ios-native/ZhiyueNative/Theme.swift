@@ -121,9 +121,25 @@ extension Store {
     var pal: Palette { Themes.of(settings.theme) }
 }
 
+/// 流动背景开着时，页面的底色要透出来给根视图的 FlowBackground 让位；
+/// 关掉（或弹层需要不透明底）时照旧铺 pal.bg。
+private struct FlowBGKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var flowBG: Bool {
+        get { self[FlowBGKey.self] }
+        set { self[FlowBGKey.self] = newValue }
+    }
+}
+
 private struct PageBGModifier: ViewModifier {
     @Environment(\.pal) private var pal
-    func body(content: Content) -> some View { content.background(pal.bg) }
+    @Environment(\.flowBG) private var flow
+    func body(content: Content) -> some View {
+        content.background(flow ? Color.clear : pal.bg)
+    }
 }
 
 private struct PaneBGModifier: ViewModifier {

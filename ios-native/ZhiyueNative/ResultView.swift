@@ -54,6 +54,7 @@ struct ResultView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $aiCtx) { ctx in
             AITutorView(ctx: ctx, settings: store.settings)
+                .environment(\.flowBG, false)
         }
     }
 
@@ -83,45 +84,29 @@ struct ResultView: View {
     }
 
     private var scoreCard: some View {
-        VStack(spacing: 8) {
-            Text(record.paperTitle)
-                .font(.subheadline)
-                .foregroundColor(.white.opacity(0.9))
-                .multilineTextAlignment(.center)
-            Text(String(format: "%.1f", record.gotScore) + " / " + String(format: "%.0f", record.fullScore))
-                .font(.system(size: 40, weight: .bold, design: .rounded))
-                .foregroundColor(.white)
-            Text(String(format: "得分率 %.0f%%", pct * 100))
-                .font(.footnote)
-                .foregroundColor(.white.opacity(0.85))
-            if record.pending > 0 {
-                Text(String(record.pending) + " 题待人工批阅")
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.white.opacity(0.22)))
+        GlassHero {
+            VStack(spacing: 8) {
+                Text(record.paperTitle)
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                Text(String(format: "%.1f", record.gotScore) + " / " + String(format: "%.0f", record.fullScore))
+                    .font(.system(size: 40, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
+                Text(String(format: "得分率 %.0f%%", pct * 100))
+                    .font(.footnote)
+                    .foregroundColor(.white.opacity(0.85))
+                if record.pending > 0 {
+                    Text(String(record.pending) + " 题待人工批阅")
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.22)))
+                        .foregroundColor(.white)
+                }
             }
+            .frame(maxWidth: .infinity)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background(
-            LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.05), Color.white.opacity(0.18)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LinearGradient(colors: [Color.white.opacity(0.14), .clear],
-                                     startPoint: .top, endPoint: .center))
-        }
-        .shadow(color: store.pal.gradEnd.opacity(0.35), radius: 14, y: 6)
     }
 
     private var statCard: some View {

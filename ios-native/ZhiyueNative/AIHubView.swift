@@ -19,10 +19,13 @@ struct AIHubView: View {
                         } label: {
                             row(s)
                         }
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                     }
                     .onDelete(perform: deleteSessions)
                 }
-                .listStyle(.insetGrouped)
+                .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
         }
@@ -106,7 +109,9 @@ struct AIHubView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 2)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
     }
 
     private func rowTitle(_ s: ChatSession) -> String {

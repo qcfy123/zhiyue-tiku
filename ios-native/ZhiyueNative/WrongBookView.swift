@@ -56,9 +56,9 @@ struct WrongBookView: View {
                 if !subjects.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            subjectChip("全部科目", on: subjectFilter.isEmpty) { subjectFilter = "" }
+                            GlassChip(text: "全部科目", on: subjectFilter.isEmpty) { subjectFilter = "" }
                             ForEach(subjects, id: \.self) { s in
-                                subjectChip(s, on: subjectFilter == s) { subjectFilter = s }
+                                GlassChip(text: s, on: subjectFilter == s) { subjectFilter = s }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -156,6 +156,7 @@ struct WrongBookView: View {
             }
             .sheet(item: $detail) { item in
                 WrongDetailView(item: item)
+                    .environment(\.flowBG, false)
             }
             .navigationDestination(isPresented: Binding(get: { redoPaper != nil },
                                                         set: { if !$0 { redoPaper = nil } })) {
@@ -164,20 +165,6 @@ struct WrongBookView: View {
                 }
             }
         }
-    }
-
-    private func subjectChip(_ t: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(t)
-                .font(.system(size: 12, weight: on ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.ultraThinMaterial)))
-                .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.4 : 0.18), lineWidth: 1) }
-                .shadow(color: on ? store.pal.primary.opacity(0.4) : .clear, radius: 6, y: 2)
-                .foregroundColor(on ? .white : .secondary)
-        }
-        .buttonStyle(GlassPressStyle(scale: 0.92))
     }
 
     /// ⑥② 多选底栏：全选 / 批量 AI 同类题 / 重做。
@@ -261,38 +248,39 @@ struct WrongBookView: View {
     }
 
     private func row(_ item: WrongItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Chip(text: item.question.type.short)
-                Chip(text: "错 " + String(item.wrongCount) + " 次")
-                if !item.subject.isEmpty {
-                    Chip(text: item.subject)
+        HStack(alignment: .center, spacing: 12) {
+            GlassRing(pct: item.full > 0 ? item.got / item.full : 0)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    GlassTag(text: item.question.type.short, tone: .primary)
+                    GlassTag(text: "错 " + String(item.wrongCount) + " 次", tone: .bad)
+                    if !item.subject.isEmpty {
+                        GlassTag(text: item.subject)
+                    }
+                    if item.mastered {
+                        GlassTag(text: "已掌握", tone: .ok)
+                    }
+                    Spacer(minLength: 0)
                 }
-                if item.mastered {
-                    Text("已掌握")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.green.opacity(0.16)))
-                        .foregroundColor(.green)
+                MarkupText(raw: item.question.question)
+                    .font(.subheadline)
+                    .foregroundColor(.primary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 8) {
+                    Text(item.paperTitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(String(Clock.display(item.lastAt).prefix(16)))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
-                Spacer(minLength: 0)
             }
-            MarkupText(raw: item.question.question)
-                .font(.subheadline)
-                .foregroundColor(.primary)
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-            HStack(spacing: 8) {
-                Text(item.paperTitle)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Text(String(Clock.display(item.lastAt).prefix(16)))
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundColor(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -334,8 +322,8 @@ struct WrongDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 6) {
-                        Chip(text: item.question.type.short)
-                        Chip(text: "错 " + String(item.wrongCount) + " 次")
+                        GlassTag(text: item.question.type.short, tone: .primary)
+                        GlassTag(text: "错 " + String(item.wrongCount) + " 次", tone: .bad)
                         Spacer()
                     }
                     MarkupText(raw: item.question.question, size: store.settings.fontSize, weight: .medium, imageHint: false)
@@ -430,6 +418,7 @@ struct WrongDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $aiCtx) { ctx in
                 AITutorView(ctx: ctx, settings: store.settings)
+                    .environment(\.flowBG, false)
             }
             .navigationDestination(isPresented: $startRedo) {
                 QuizView(paper: Paper(title: "错题重做",

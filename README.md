@@ -274,13 +274,13 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.1.4-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.0-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
 
-已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 16.0，支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
+已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 17.0（1.2.0 起为了 Metal 着色器折射从 16.0 提到 17.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
 
 ## 目录结构
 
@@ -386,7 +386,9 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.1.3 | 四处缺陷修复：① 原生版 CSV 导入不再把选项当成一个（按分号拆选项、自动识别 `,` `;` Tab `\|` 分隔符、支持引号包裹与单元格内换行、按 `paper` 列分卷、认 `paper_title` / `duration` / 题号列）；② C 解释器超时后不再永久锁死，可直接再次运行（遗留线程数超上限时明确提示重启）；③ 交卷期间禁止重复交卷，AI 复核耗时久也不会重复记成绩 / 重复计错题；④ `data.json` 解析失败时改名留档为 `data.broken-<时间>.json` 并提示，不再静默清空覆盖 |
 | 1.1.4 | 正确性 / 隐私 / 性能一批修复：JSON 里的 `科目` 键现在能读进（科目筛选恢复）；`options` 支持 `"A.xx;B.xx"` 字符串与 `{"A":…}` 对象，非数组不再丢选项；成绩单与 AI 讲解改用交卷时的选项快照，选项乱序卷不再指错选项；错题「同卷同题只留一条」开关生效；题干里的 `a<b 且 b>c` 不再被当标签删掉；WebDAV 密码移入系统钥匙串，`data.json` / 导出备份 / 云同步都不再含明文；备份导出改为点按才生成，设置页不再每次刷新全量编码；选项超过 26 个不再越界崩溃；云端 `papers/index.json` 缺字段不再整份解析失败；交卷期间新增「跳过 AI」按钮，WebDAV 新增 `records/` 目录同步成绩记录；C 解释器运行中输出超 8 MB 自动停止；写盘移到后台串行队列，失败会提示而不是静默 |
 
-版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；各版本 IPA 与更新说明发布在仓库 Releases。
+| 1.2.0 | 标签栏手势重做：按住约 0.2 秒镜头从按点长出 → 不松手左右拖，镜头连续跟手 → 镜头中心越过哪个标签主界面立刻切换（一次拖动可连切多个）→ 松手镜头弹回选中标签；单击标签用该标签位置做锚点，主内容区左右滑仍按滑动方向取中点锚点（之前的长按滑动实现完全不可用）；转场进行中把新目标排队，转场结束立刻接着切。全量液态玻璃美化：流动背景（三个漂移光斑，设置可关）、更通透的玻璃参数、Metal 着色器做真实折射（标签栏镜头弯折内容 + 卡片 / 玻璃条边缘高光与色散）、Toast 触发页面倾身与涟漪、首页统计卡 / 科目胶囊 / 得分环 / 渐变进度条 / 选项对错标色 / 玻璃气泡，设置页与导入页改成玻璃分组；设置页新增「流动背景」「减弱动画」开关（后者现在真的作用于转场与背景）。最低系统从 iOS 16.0 提到 17.0（SwiftUI Metal 着色器需要 17） |
+
+版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
 ## 文件清单
 
@@ -396,7 +398,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 26 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 27 个 Swift 文件 + 1 个 Metal 着色器 + 内联 picoc C 解释器），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
 | `tools/` | 回归题库等辅助数据 |
 

@@ -12,47 +12,74 @@ struct ImportView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("试卷名称") {
-                    TextField("留空则用文件里的标题", text: $title)
-                }
-
-                Section("从「文件」App 选择") {
-                    Button {
-                        showFilePicker = true
-                    } label: {
-                        Label("选择 JSON 或 CSV 文件", systemImage: "folder")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    GlassGroup(title: "试卷名称") {
+                        GlassBlock(divider: false) {
+                            TextField("留空则用文件里的标题", text: $title)
+                                .glassField(10)
+                        }
                     }
-                    Text("支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
 
-                Section("粘贴文本导入") {
-                    TextEditor(text: $text)
-                        .frame(minHeight: 140)
-                        .font(.system(.footnote, design: .monospaced))
-                    HStack {
-                        Button("按 JSON 导入") { runJSON() }
-                            .buttonStyle(GlassCTAStyle(prominent: true))
-                        Button("按 CSV 导入") { runCSV() }
-                            .buttonStyle(GlassCTAStyle(prominent: false))
-                        Spacer()
-                        Button("清空") { text = "" }
-                            .foregroundColor(.secondary)
+                    GlassGroup(title: "从「文件」App 选择") {
+                        GlassBlock {
+                            Button {
+                                showFilePicker = true
+                            } label: {
+                                Label("选择 JSON 或 CSV 文件", systemImage: "folder")
+                                    .font(.subheadline)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundColor(store.pal.primary)
+                        }
+                        GlassBlock(divider: false) {
+                            Text("支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    GlassGroup(title: "粘贴文本导入") {
+                        GlassBlock {
+                            TextEditor(text: $text)
+                                .frame(minHeight: 140)
+                                .font(.system(.footnote, design: .monospaced))
+                                .scrollContentBackground(.hidden)
+                                .glassField(10)
+                        }
+                        GlassBlock(divider: false) {
+                            HStack(spacing: 10) {
+                                Button("按 JSON 导入") { runJSON() }
+                                    .buttonStyle(GlassCTAStyle(prominent: true))
+                                Button("按 CSV 导入") { runCSV() }
+                                    .buttonStyle(GlassCTAStyle(prominent: false))
+                                Spacer()
+                                Button("清空") { text = "" }
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+
+                    GlassGroup(title: "示例") {
+                        GlassBlock(divider: false) {
+                            Button {
+                                for p in SampleBank.papers() { store.addPaper(p) }
+                                store.toast("已载入 2 套示例试卷")
+                                dismiss()
+                            } label: {
+                                Label("载入内置示例题库", systemImage: "sparkles")
+                                    .font(.subheadline)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundColor(store.pal.primary)
+                        }
                     }
                 }
-
-                Section("示例") {
-                    Button {
-                        for p in SampleBank.papers() { store.addPaper(p) }
-                        store.toast("已载入 2 套示例试卷")
-                        dismiss()
-                    } label: {
-                        Label("载入内置示例题库", systemImage: "sparkles")
-                    }
-                }
+                .padding(16)
             }
+            .pageBG()
             .navigationTitle("导入题库")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
