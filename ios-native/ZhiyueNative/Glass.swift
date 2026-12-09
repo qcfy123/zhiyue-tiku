@@ -519,22 +519,13 @@ struct GlassBlock<Content: View>: View {
 
 // MARK: - 顶端液态玻璃条
 
-/// 顶端玻璃条：盖住状态栏 + 导航栏那一行。系统导航栏背景隐藏后由它接管。
-/// 自带材质模糊（内容滚到下面会被模糊，不会透出字），再叠主题淡染、顶部高光和底边高光线。
+/// 顶端玻璃条：盖住状态栏 + 导航栏那一行。系统导航栏背景透明后由它接管。
+/// 自带材质模糊（内容滚到下面会被模糊，不会透出字），再叠主题淡染和底边高光线。
 struct TopGlassBar: View {
     @Environment(\.pal) private var pal
-
-    /// 状态栏高度（刘海 / 灵动岛机型约 47–59，普通机型 20，iPad 更小）。
-    /// 用窗口的安全区而不是本视图的 GeometryProxy：页面内容有的是滚动视图（顶到屏幕顶端），
-    /// 有的是普通布局（从导航栏下面才开始），两种情况下这个值都能给出正确的高度。
-    private var statusBarHeight: CGFloat {
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-            if let w = scene.keyWindow ?? scene.windows.first {
-                return w.safeAreaInsets.top
-            }
-        }
-        return 0
-    }
+    /// 状态栏高度，由根视图量好传下来（页面内容有的是滚动视图、有的是普通布局，
+    /// 自己量会因所在位置不同而算错高度）。
+    @Environment(\.topSafeInset) private var topInset
 
     var body: some View {
         let t = pal.glass
@@ -542,16 +533,13 @@ struct TopGlassBar: View {
             Rectangle()
                 .fill(.ultraThinMaterial)
             Rectangle()
-                .fill(pal.primary.opacity(max(t.tint, 0.12)))
-            Rectangle()
-                .fill(LinearGradient(colors: [Color.white.opacity(t.top), Color.white.opacity(0)],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(pal.primary.opacity(max(t.tint, 0.18)))
             Rectangle()
                 .fill(Color.white.opacity(t.rim))
                 .frame(height: 1)
         }
         // 状态栏 + 导航栏一行；向上吃进安全区，保证从屏幕顶端开始
-        .frame(height: statusBarHeight + 44)
+        .frame(height: topInset + 44)
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
     }

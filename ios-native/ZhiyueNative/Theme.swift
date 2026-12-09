@@ -132,6 +132,11 @@ private struct FlowPausedKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+/// 屏幕顶部安全区高度（状态栏），由根视图量出来往下传。
+private struct TopInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
 extension EnvironmentValues {
     var flowBG: Bool {
         get { self[FlowBGKey.self] }
@@ -142,6 +147,12 @@ extension EnvironmentValues {
     var flowPaused: Bool {
         get { self[FlowPausedKey.self] }
         set { self[FlowPausedKey.self] = newValue }
+    }
+
+    /// 屏幕顶部安全区高度（状态栏），顶端玻璃条靠它算高度。
+    var topSafeInset: CGFloat {
+        get { self[TopInsetKey.self] }
+        set { self[TopInsetKey.self] = newValue }
     }
 }
 
