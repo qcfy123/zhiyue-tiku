@@ -22,6 +22,8 @@ struct QuizView: View {
     @State private var result: ExamRecord?
     /// 交卷进行中（AI 复核可能耗时很久），期间禁止重复交卷。
     @State private var submitting = false
+    /// 交卷时手动跳过剩余的 AI 复核（只在 submitting 期间可点）。
+    @State private var skipAI = false
     @State private var aiCtx: AIContext?
     @State private var aiBusy = Set<String>()
     @State private var aiOverrides: [String: GradeResult] = [:]
@@ -130,6 +132,13 @@ struct QuizView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            if submitting {
+                Button("跳过 AI") { skipAI = true }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(skipAI)
+            }
             Button(submitting ? "交卷中…" : (isPractice ? "完成" : "交卷")) { requestSubmit() }
                 .font(.footnote.bold())
                 .buttonStyle(.borderedProminent)
@@ -202,8 +211,9 @@ struct QuizView: View {
             case .single, .multi:
                 VStack(spacing: 8) {
                     ForEach(Array(q.options.enumerated()), id: \.offset) { pair in
-                        optionRow(q, letter: Grader.letters[pair.offset], text: pair.element,
-                                  chosen: chosenLetters(q).contains(Grader.letters[pair.offset]))
+                        let letter = Grader.letters[min(pair.offset, Grader.letters.count - 1)]
+                        optionRow(q, letter: letter, text: pair.element,
+                                  chosen: chosenLetters(q).contains(letter))
                     }
                 }
 
@@ -701,6 +711,7 @@ struct QuizView: View {
     private func doSubmit() {
         guard result == nil, !submitting else { return }
         submitting = true
+        skipAI = false
         var p = paper
         p.questions = session
         let qs = session
@@ -721,6 +732,7 @@ struct QuizView: View {
             }
             var firstError: String?
             for q in qs {
+                if skipAI { break }
                 let ua = ans[q.id] ?? ""
                 let local = Grader(store.settings.grading).grade(q, ua)
                 guard AIGrade.eligible(q, local, settings: store.settings) else { continue }

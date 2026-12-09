@@ -14,8 +14,12 @@ final class Store: ObservableObject {
     @Published var syncReport = ""
     /// 启动时数据文件解析失败等需要用户知晓的提示（设置页常驻展示，避免 toast 一闪而过）。
     @Published var loadNotice = ""
+    /// 最近一次写盘失败的原因；写入成功后自动清空，不再静默吞错。
+    @Published var saveError: String?
     /// 原文件无法留档时置位，防止后续保存把仅存的数据覆盖掉。
     private var saveLocked = false
+    /// 写盘走后台串行队列：主线程只做值快照，输入/交卷不再卡顿。
+    private let saveQueue = DispatchQueue(label: "com.zhiyue.tiku.save", qos: .utility)
 
     // MARK: - 目录
 
@@ -91,13 +95,32 @@ final class Store: ObservableObject {
         var updatedAt = Clock.iso()
         var papers = 0
         var wrong = 0
+        var records = 0
     }
 
+    /// 云端试卷目录项：缺字段不能让整份 index 解析失败（网页版 / 旧客户端可能少写字段）。
     private struct IdxOut: Codable {
         var id: String
         var title: String
         var questions: Int
         var updatedAt: String
+
+        init(id: String, title: String, questions: Int, updatedAt: String) {
+            self.id = id
+            self.title = title
+            self.questions = questions
+            self.updatedAt = updatedAt
+        }
+
+        enum CodingKeys: String, CodingKey { case id, title, questions, updatedAt }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.dv("id", "")
+            title = c.dv("title", "")
+            questions = c.dvInt("questions", 0)
+            updatedAt = c.dv("updatedAt", "")
+        }
     }
 
     private struct WrongBookOut: Codable {
@@ -156,6 +179,12 @@ final class Store: ObservableObject {
                 }
             }
         }
+        // 旧版把 WebDAV 密码明文写在 data.json 里：搬进钥匙串并清掉内存值。
+        if !settings.sync.davPass.isEmpty {
+            WebDAVKeyStore.save(settings.sync.davPass)
+            settings.sync.davPass = ""
+            save()
+        }
         let flag = Store.dir.appendingPathComponent(".seeded")
         if !FileManager.default.fileExists(atPath: flag.path) {
             if papers.isEmpty && brokenNote == nil { papers = SampleBank.papers() }
@@ -171,8 +200,26 @@ final class Store: ObservableObject {
     func save() {
         guard !saveLocked else { return }
         let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats, attempts: attempts)
-        guard let data = try? JSONEncoder().encode(p) else { return }
-        try? data.write(to: dataURL, options: .atomic)
+        let url = dataURL
+        // 编码与写盘都在后台串行队列完成：顺序天然保序，最后写入的才是最新状态。
+        saveQueue.async { [weak self] in
+            let encoder = JSONEncoder()
+            guard let data = try? encoder.encode(p) else { return }
+            do {
+                try data.write(to: url, options: .atomic)
+                Task { @MainActor in
+                    if let me = self, me.saveError != nil { me.saveError = nil }
+                }
+            } catch {
+                let msg = error.localizedDescription
+                Task { @MainActor in
+                    guard let me = self else { return }
+                    let wasClean = me.saveError == nil
+                    me.saveError = "保存失败：" + msg
+                    if wasClean { me.toast("⚠️ 数据保存失败：" + msg) }
+                }
+            }
+        }
     }
 
     func toast(_ msg: String) {
@@ -512,7 +559,7 @@ final class Store: ObservableObject {
     @discardableResult
     func collectWrong(_ q: Question, _ userAnswer: String, _ r: GradeResult, paperId: String, paperTitle: String, subject: String = "") -> Bool {
         let key = wrongKey(paperId, q)
-        if let i = wrong.firstIndex(where: { $0.key == key }) {
+        if settings.wrong.dedupe, let i = wrong.firstIndex(where: { $0.key == key }) {
             wrong[i].wrongCount += 1
             wrong[i].userAnswer = userAnswer
             wrong[i].got = r.got
@@ -555,7 +602,8 @@ final class Store: ObservableObject {
             if r.correct == false { wrongCount += 1 }
             items.append(RecordItem(id: q.id, question: q.question, type: q.type, userAnswer: ua,
                                     answerDisplay: r.answerDisplay, got: r.got, full: r.full,
-                                    correct: r.correct, note: r.note))
+                                    correct: r.correct, note: r.note,
+                                    options: q.options, answer: q.answer, explanation: q.explanation))
             if settings.wrong.autoCollect && r.correct == false {
                 collectWrong(q, ua, r, paperId: paper.id, paperTitle: paper.title, subject: paper.subject)
             }
@@ -683,6 +731,10 @@ final class Store: ObservableObject {
         chats = p.chats
         attempts = p.attempts
         settings = p.settings
+        if !settings.sync.davPass.isEmpty {
+            WebDAVKeyStore.save(settings.sync.davPass)
+            settings.sync.davPass = ""
+        }
         save()
         return "已恢复 " + String(papers.count) + " 套试卷、" + String(wrong.count) + " 条错题、" + String(records.count) + " 条记录"
     }
@@ -696,13 +748,14 @@ final class Store: ObservableObject {
 
     // MARK: - 同步（与网页版共用同一套云端布局）
 
-    var dav: WebDAVClient { WebDAVClient(settings.sync) }
+    var dav: WebDAVClient { WebDAVClient(settings.sync, password: WebDAVKeyStore.load()) }
 
     func cloudTree() -> [(String, String)] {
         var out: [(String, String)] = []
         var meta = MetaOut()
         meta.papers = papers.count
         meta.wrong = wrong.count
+        meta.records = records.count
         out.append(("meta.json", json(meta)))
         for p in papers {
             out.append(("papers/" + p.id + ".json", json(p)))
@@ -717,6 +770,7 @@ final class Store: ObservableObject {
         for (t, items) in byType.sorted(by: { $0.key < $1.key }) {
             out.append(("wrong/by-type/" + t + ".json", json(ByTypeOut(type: t, items: items))))
         }
+        out.append(("records/records.json", json(records)))
         return out
     }
 
@@ -740,7 +794,7 @@ final class Store: ObservableObject {
             lines.append("✓ 目录已就绪：" + cfg.davRoot + "/")
             let probe = try await dav.probe()
             lines.append("✓ " + probe)
-            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json")
+            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json")
         } catch {
             lines.append("✗ " + error.localizedDescription)
             lines.append("排查：服务器地址带不带 /dav 尾；坚果云要用「应用密码」；http 明文需 App 允许（已允许）")
@@ -761,7 +815,8 @@ final class Store: ObservableObject {
             }
             settings.sync.lastUpload = Clock.iso()
             save()
-            return "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / " + String(wrong.count) + " 条错题"
+            return "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
+                + String(wrong.count) + " 条错题 / " + String(records.count) + " 条记录"
         } catch {
             return "上传失败：" + error.localizedDescription
         }
@@ -800,8 +855,20 @@ final class Store: ObservableObject {
                     }
                 }
             }
+            var addedR = 0
+            if let rt = try await client.get("records/records.json"),
+               let rd = rt.data(using: .utf8),
+               let list = try? JSONDecoder().decode([ExamRecord].self, from: rd) {
+                for r in list where !records.contains(where: { $0.id == r.id }) {
+                    records.append(r)
+                    addedR += 1
+                }
+                records.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
+                if records.count > 60 { records.removeLast(records.count - 60) }
+            }
             save()
-            return "合并完成：新增 " + String(addedP) + " 套试卷 / " + String(addedW) + " 条错题"
+            return "合并完成：新增 " + String(addedP) + " 套试卷 / " + String(addedW) + " 条错题 / "
+                + String(addedR) + " 条记录"
         } catch {
             return "下载失败：" + error.localizedDescription
         }

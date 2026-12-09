@@ -126,6 +126,12 @@ struct Question: Codable, Identifiable, Hashable {
         question = c.dv("question", "")
         var opts = c.dv("options", [String]())
         if opts.isEmpty { opts = c.dv("choices", [String]()) }
+        if opts.isEmpty, let s = try? c.decode(String.self, forKey: .options) {
+            opts = Question.splitOptionText(s)
+        }
+        if opts.isEmpty, let map = try? c.decode([String: String].self, forKey: .options) {
+            opts = map.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map { $0.value }
+        }
         options = opts
         answer = c.dvAnswer("answer")
         score = c.dvNum("score", 5)
@@ -144,6 +150,22 @@ struct Question: Codable, Identifiable, Hashable {
         try c.encode(score, forKey: .score)
         try c.encode(explanation, forKey: .explanation)
         try c.encode(tags, forKey: .tags)
+    }
+
+    /// 选项容错：规范允许 `"A.甲;B.乙"` 字符串与 `{"A":"甲"}` 对象。
+    static func splitOptionText(_ raw: String) -> [String] {
+        let seps = Set<Character>(";；\n|｜")
+        let parts: [String] = raw.contains(where: { seps.contains($0) })
+            ? raw.split(whereSeparator: { seps.contains($0) }).map { String($0) }
+            : [raw]
+        return parts.map { part -> String in
+            let t = part.trimmingCharacters(in: .whitespaces)
+            let chars = Array(t)
+            if chars.count >= 2, chars[0].isLetter, chars[0].isASCII, ".、．)）:：".contains(chars[1]) {
+                return String(chars.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            return t
+        }.filter { !$0.isEmpty }
     }
 }
 
@@ -192,7 +214,7 @@ struct Paper: Codable, Identifiable, Hashable {
         createdAt = c.dv("createdAt", Clock.iso())
         questions = c.dv("questions", [Question]())
         var subj = c.dv("subject", "")
-        if subj.isEmpty { subj = c.dv("subjectCN", "") }
+        if subj.isEmpty { subj = c.dv("科目", "") }
         subject = subj
     }
 
@@ -299,6 +321,51 @@ struct RecordItem: Codable, Identifiable {
     var full: Double
     var correct: Bool?
     var note: String
+    /// 交卷时的选项 / 答案 / 解析快照：选项乱序卷也能正确对照，AI 讲解不会指错选项。
+    var options: [String] = []
+    var answer: String = ""
+    var explanation: String = ""
+}
+
+extension RecordItem {
+    enum CodingKeys: String, CodingKey {
+        case id, question, type, userAnswer, answerDisplay, got, full, correct, note
+        case options, answer, explanation
+    }
+
+    /// 旧记录的 items 没有快照字段，全部按缺省值容错，不影响老备份读取。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.dv("id", UUID().uuidString)
+        question = c.dv("question", "")
+        type = QType.parse(c.dv("type", ""))
+        userAnswer = c.dvAnswer("userAnswer")
+        answerDisplay = c.dv("answerDisplay", "")
+        got = c.dvNum("got", 0)
+        full = c.dvNum("full", 0)
+        let noBool: Bool? = nil
+        correct = c.dv("correct", noBool)
+        note = c.dv("note", "")
+        options = c.dv("options", [String]())
+        answer = c.dv("answer", "")
+        explanation = c.dv("explanation", "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(question, forKey: .question)
+        try c.encode(type.rawValue, forKey: .type)
+        try c.encode(userAnswer, forKey: .userAnswer)
+        try c.encode(answerDisplay, forKey: .answerDisplay)
+        try c.encode(got, forKey: .got)
+        try c.encode(full, forKey: .full)
+        try c.encodeIfPresent(correct, forKey: .correct)
+        try c.encode(note, forKey: .note)
+        try c.encode(options, forKey: .options)
+        try c.encode(answer, forKey: .answer)
+        try c.encode(explanation, forKey: .explanation)
+    }
 }
 
 struct ExamRecord: Codable, Identifiable {
