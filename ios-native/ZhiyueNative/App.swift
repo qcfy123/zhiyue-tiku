@@ -87,8 +87,8 @@ struct RootView: View {
                 tabView(2) { RecordsView() }
                 tabView(3) { SettingsView() }
             }
-            .padding(.bottom, 76)
-            .environment(\.flowBG, store.settings.flowBackground)
+            // 用安全区而不是 padding：内容照旧让开标签栏，但页面自己的流动背景能铺到屏幕底
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 76) }
             .scaleEffect(lean ? 0.988 : contentScale, anchor: anchor)
             .offset(y: lean ? -6 : 0)
             .opacity(contentOpacity)
@@ -119,6 +119,8 @@ struct RootView: View {
     @ViewBuilder
     private func tabView<V: View>(_ i: Int, @ViewBuilder _ v: () -> V) -> some View {
         v()
+            .environment(\.flowBG, store.settings.flowBackground)
+            .environment(\.flowPaused, tabs.tab != i || store.settings.reduceMotion)
             .opacity(tabs.tab == i ? 1 : 0)
             .allowsHitTesting(tabs.tab == i)
             .zIndex(tabs.tab == i ? 1 : 0)
@@ -235,8 +237,7 @@ struct RootView: View {
                     .padding(.vertical, 11)
                     .background {
                         ZStack {
-                            Capsule().fill(.ultraThinMaterial)
-                            Capsule().fill(store.pal.primary.opacity(store.pal.glass.tint))
+                            Capsule().fill(store.pal.primary.opacity(max(store.pal.glass.tint, 0.14)))
                             Capsule().fill(LinearGradient(colors: [Color.white.opacity(store.pal.glass.top),
                                                                   Color.white.opacity(0)],
                                                           startPoint: .top, endPoint: .center))
@@ -343,8 +344,7 @@ struct GlassTabBar: View {
         let lensCenterX = lensX + itemW / 2
         return ZStack(alignment: .topLeading) {
             shape
-                .fill(.ultraThinMaterial)
-                .overlay { shape.fill(pal.primary.opacity(0.18)) }
+                .fill(pal.primary.opacity(0.18))
                 .overlay { GlassSheen(radius: 20, paused: reduceMotion) }
                 .overlay {
                     shape.strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
