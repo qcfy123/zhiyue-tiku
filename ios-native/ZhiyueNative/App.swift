@@ -46,6 +46,11 @@ final class TabState: ObservableObject {
     @Published var lensOpacity: Double = 1
     /// 拖动中镜头最近一次落在的标签，用来判断是否越界。
     var lastIndex: Int = -1
+    /// 拖动速度（点 / 秒，已做平滑）：滑得越快，转场越短。
+    var dragSpeed: CGFloat = 0
+    /// 上一次移动采样的位置与时刻，用来算速度。
+    var lastX: CGFloat = 0
+    var lastTime: TimeInterval = 0
 }
 
 struct RootView: View {
@@ -57,6 +62,8 @@ struct RootView: View {
     @State private var anchor: UnitPoint = .center
     @State private var switching = false
     @State private var pending: PendingSwitch?
+    /// 每发起一次转场就加一：延时回调里用它判断自己是不是已经被更新的切换顶掉。
+    @State private var switchToken = 0
     // ── Toast：页面朝它倾身 + 涟漪 ──
     @State private var lean = false
     @State private var rippleScale: CGFloat = 0.4
@@ -91,10 +98,10 @@ struct RootView: View {
             GlassTabBar(tabs: tabs,
                         reduceMotion: store.settings.reduceMotion,
                         onTap: { i in
-                            switchTab(to: i, origin: tabAnchor(i), duringDrag: false)
+                            switchTab(to: i, origin: tabAnchor(i), duringDrag: false, animated: false)
                         },
                         onCross: { i in
-                            switchTab(to: i, origin: nil, duringDrag: true)
+                            switchTab(to: i, origin: nil, duringDrag: true, animated: true)
                         },
                         onDragEnd: { flushPending() })
 
@@ -119,13 +126,24 @@ struct RootView: View {
 
     /// 两阶段转场：缩到锚点 → 换内容 → 从锚点弹回。iOS 无 withAnimation completion，用延时串联。
     /// 拖动中一次可以连切多个：转场进行时把新目标存进 pending，结束后立刻接着切。
-    private func switchTab(to newTab: Int, origin: UnitPoint?, duringDrag: Bool) {
+    /// animated=false（单击标签）时直接换内容，不做缩放，避免内容从底部「弹出来」。
+    private func switchTab(to newTab: Int, origin: UnitPoint?, duringDrag: Bool, animated: Bool = true) {
         guard (0...3).contains(newTab) else { return }
         let cur = tabs.tab
         if newTab == cur && pending == nil { return }
         let dir = newTab > cur ? 1 : -1
         // 拖动 / 内容区滑动：朝滑动方向的中点缩（往右切 → 右中点，往左切 → 左中点）
         let org = origin ?? (dir > 0 ? UnitPoint(x: 1, y: 0.5) : UnitPoint(x: 0, y: 0.5))
+        if !animated {
+            // 单击：作废正在进行的转场，立刻换内容
+            switchToken += 1
+            pending = nil
+            switching = false
+            contentScale = 1
+            contentOpacity = 1
+            tabs.tab = newTab
+            return
+        }
         if switching {
             pending = PendingSwitch(to: newTab, origin: org)
             return
@@ -135,19 +153,26 @@ struct RootView: View {
             return
         }
         switching = true
+        switchToken += 1
+        let token = switchToken
         anchor = org
-        withAnimation(.easeIn(duration: 0.22)) {
+        // 拖动时按滑动速度压缩转场时长：滑得越快，切得越快
+        let f = duringDrag ? speedFactor(tabs.dragSpeed) : 1
+        withAnimation(.easeIn(duration: 0.22 * f)) {
             contentScale = 0.05
             contentOpacity = 0
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.225) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.225 * f) {
+            guard switchToken == token else { return }
             tabs.tab = newTab
             DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+                guard switchToken == token else { return }
+                withAnimation(.spring(response: 0.44 * f, dampingFraction: 0.78)) {
                     contentScale = 1
                     contentOpacity = 1
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.43) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.43 * f) {
+                    guard switchToken == token else { return }
                     switching = false
                     flushPending()
                 }
@@ -155,10 +180,17 @@ struct RootView: View {
         }
     }
 
+    /// 拖动速度（点 / 秒）→ 转场时长系数：0 速为 1，越快越接近 0.35（下限）。
+    private func speedFactor(_ v: CGFloat) -> Double {
+        guard v > 0 else { return 1 }
+        let f = 1 / (1 + Double(v) / 900)
+        return min(1, max(0.35, f))
+    }
+
     private func flushPending() {
         guard let p = pending else { return }
         pending = nil
-        if p.to != tabs.tab { switchTab(to: p.to, origin: p.origin, duringDrag: true) }
+        if p.to != tabs.tab { switchTab(to: p.to, origin: p.origin, duringDrag: true, animated: true) }
     }
 
     /// 单击标签：锚点用该标签在屏幕上的位置（水平=标签中心，垂直=靠底部）。
@@ -327,6 +359,8 @@ struct GlassTabBar: View {
             row(highlight: true)
                 .frame(width: size.width, height: size.height)
                 .scaleEffect(1.12, anchor: UnitPoint(x: lensCenterX / max(size.width, 1), y: 0.5))
+                // 整行往左挪一个镜头位置，窗口里才是对应那个标签（不挪的话永远露出第 1 个）
+                .offset(x: -lensX)
                 .frame(width: itemW, height: size.height, alignment: .leading)
                 .clipShape(shape)
                 .offset(x: lensX)
@@ -340,6 +374,9 @@ struct GlassTabBar: View {
     /// 按住约 0.2 秒没动 → 镜头从按点长出来，之后手指怎么动镜头都跟手。
     private func longPressBegan(at p: CGPoint, itemW: CGFloat) {
         tabs.dragging = true
+        tabs.dragSpeed = 0
+        tabs.lastX = p.x
+        tabs.lastTime = 0
         tabs.lensCenter = centerFor(x: p.x, itemW: itemW)
         let idx = indexAt(x: p.x, itemW: itemW)
         tabs.lastIndex = idx
@@ -363,6 +400,8 @@ struct GlassTabBar: View {
     /// 松手：镜头弹回当前选中的标签。
     private func longPressEnded() {
         tabs.dragging = false
+        tabs.dragSpeed = 0
+        tabs.lastTime = 0
         withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
             tabs.lensCenter = CGFloat(tabs.tab)
         }
@@ -380,6 +419,18 @@ struct GlassTabBar: View {
 
     /// 镜头跟手；镜头中心越过哪个标签，主界面立刻切到那个（一次拖动可以连切多个）。
     private func moveLens(to x: CGFloat, itemW: CGFloat) {
+        // 顺手记速度：转场时长按它压缩，滑得越快切得越快
+        let now = ProcessInfo.processInfo.systemUptime
+        if tabs.lastTime > 0 {
+            let dt = now - tabs.lastTime
+            if dt > 0.001 {
+                let v = abs(x - tabs.lastX) / CGFloat(dt)
+                tabs.dragSpeed = tabs.dragSpeed * 0.6 + v * 0.4
+            }
+        }
+        tabs.lastX = x
+        tabs.lastTime = now
+
         let c = centerFor(x: x, itemW: itemW)
         tabs.lensCenter = c
         let idx = min(items.count - 1, max(0, Int(floor(c + 0.5))))
@@ -448,6 +499,8 @@ struct TabGestureLayer: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         var parent: TabGestureLayer
+        /// 长按是否真的成立过：没成立就结束（失败）时不该触发「松手弹回」。
+        private var began = false
 
         init(_ parent: TabGestureLayer) {
             self.parent = parent
@@ -457,12 +510,17 @@ struct TabGestureLayer: UIViewRepresentable {
             let p = g.location(in: g.view)
             switch g.state {
             case .began:
+                began = true
                 parent.onLongPressBegan(p)
             case .changed:
+                guard began else { return }
                 parent.onLongPressChanged(p)
-            case .ended, .cancelled, .failed:
+            case .ended, .cancelled:
+                guard began else { return }
+                began = false
                 parent.onLongPressEnded(p)
             default:
+                // .failed / .possible：这次不算长按，什么都不做
                 break
             }
         }
