@@ -24,8 +24,9 @@ enum Markup {
         s = replace(s, #"</(p|div|li|tr|h[1-6]|blockquote|section)\s*>"#, with: "\n")
         s = replace(s, #"<(td|th)\b[^>]*>"#, with: "\t")
 
-        // 其余标签直接去掉（题库里的 <b>、<span style> 之类）
-        s = replace(s, #"<[^>]+>"#, with: "")
+        // 其余只清掉已知 HTML 标签（题库里的 <b>、<span style> 之类）。
+        // 不能用贪婪的 "<[^>]+>"：那样 "a<b 且 b>c" 这类数学式会被整段吃掉。
+        s = replace(s, #"</?(?:a|b|strong|i|em|u|s|del|small|span|p|div|li|ul|ol|h[1-6]|blockquote|section|code|pre|hr|table|thead|tbody|tr|td|th|font|center|img|math|mi|mn|mo|msup|msub|mfrac|msqrt|mrow|annotation|semantics|mtext)(?:\s+[a-zA-Z_:][-a-zA-Z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*/?>"#, with: "")
         s = decodeEntities(s)
 
         // 收尾：去行尾空白、3 个以上空行压成 1 行空行

@@ -22,6 +22,8 @@
 
 #define ZYC_STACK_SIZE (128000 * 4)
 #define ZYC_MAX_OUT    (512 * 1024)
+/* 运行期间输出写入上限：死循环 printf 不拦就会一直写临时文件 */
+#define ZYC_MAX_OUT_FILE (8 * 1024 * 1024)
 
 typedef struct ZycJobStruct {
     char *src;            /* strdup 的源码副本（超时时随 Job 一起泄漏，worker 仍在读） */
@@ -125,6 +127,7 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
     char *outText, *errText, *merged;
     size_t olen, elen;
     int waited = 0;
+    int flooded = 0;
 
     memset(&r, 0, sizeof(r));
     if (source == NULL || *source == '\0') {
@@ -185,8 +188,29 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
     }
 
     while (!job->done && waited < timeoutMs) {
+        struct stat st;
         usleep(20 * 1000);
         waited += 20;
+        /* 每 100ms 看一眼输出文件，涨到 8 MB 就判定输出洪水，立刻收手。 */
+        if (waited % 100 == 0 && stat(gOutPath, &st) == 0 && st.st_size > ZYC_MAX_OUT_FILE) {
+            flooded = 1;
+            break;
+        }
+    }
+
+    if (flooded) {
+        /* 与超时同样的放弃策略：detach + 遗留回收 + 屏蔽后续输出。 */
+        pthread_detach(th);
+        if (gAbandonedCount < ZYC_MAX_ABANDONED) gAbandoned[gAbandonedCount++] = job;
+        gLastJob = NULL;
+        freopen("/dev/null", "w", stdout);
+        freopen("/dev/null", "w", stderr);
+        r.timedOut = 1;
+        r.exitCode = -1;
+        r.output = strdup("⏱ 运行已停止：程序输出超过 8 MB，疑似死循环或过量打印。\n"
+                          "程序可能仍在后台运行；减少输出后可以直接再次点「测试运行」。");
+        pthread_mutex_unlock(&gRunLock);
+        return r;
     }
 
     if (!job->done) {

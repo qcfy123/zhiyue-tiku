@@ -79,10 +79,46 @@ struct SyncCfg: Codable {
     var auto = false
     var davBase = ""
     var davUser = ""
+    /// 仅为兼容旧数据解码；密码实际存系统钥匙串，落盘（data.json / 导出备份）永远写空。
     var davPass = ""
     var davRoot = "zhiyue-tiku"
     var davProxy = ""
     var lastUpload = ""
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, provider, root, auto, davBase, davUser, davPass, davRoot, davProxy, lastUpload
+    }
+
+    /// 宽容解码：旧备份缺键不能让整份同步配置回落。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.dv("enabled", false)
+        provider = c.dv("provider", "local")
+        root = c.dv("root", "智阅题库")
+        auto = c.dv("auto", false)
+        davBase = c.dv("davBase", "")
+        davUser = c.dv("davUser", "")
+        davPass = c.dv("davPass", "")
+        davRoot = c.dv("davRoot", "zhiyue-tiku")
+        davProxy = c.dv("davProxy", "")
+        lastUpload = c.dv("lastUpload", "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(provider, forKey: .provider)
+        try c.encode(root, forKey: .root)
+        try c.encode(auto, forKey: .auto)
+        try c.encode(davBase, forKey: .davBase)
+        try c.encode(davUser, forKey: .davUser)
+        try c.encode("", forKey: .davPass)   // 密码只存钥匙串，不落盘不外传
+        try c.encode(davRoot, forKey: .davRoot)
+        try c.encode(davProxy, forKey: .davProxy)
+        try c.encode(lastUpload, forKey: .lastUpload)
+    }
 }
 
 // MARK: - AI 辅导

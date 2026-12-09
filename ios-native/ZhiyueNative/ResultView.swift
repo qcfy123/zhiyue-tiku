@@ -57,8 +57,17 @@ struct ResultView: View {
         }
     }
 
-    /// 记录里只存了题干，能反查到原题就带上选项与解析，反查不到就拼一道最小题目。
+    /// 记录里带了交卷时的选项 / 答案快照就优先用快照；没有（旧记录）才回题库反查。
     private func lookup(_ it: RecordItem) -> Question {
+        if !it.options.isEmpty || !it.answer.isEmpty || !it.explanation.isEmpty {
+            return Question(id: it.id,
+                            type: it.type,
+                            question: it.question,
+                            options: it.options,
+                            answer: it.answer.isEmpty ? it.answerDisplay : it.answer,
+                            score: it.full,
+                            explanation: it.explanation)
+        }
         if let p = store.papers.first(where: { $0.id == record.paperId }),
            let q = p.questions.first(where: { $0.id == it.id }) { return q }
         for p in store.papers {

@@ -1,4 +1,41 @@
 import Foundation
+import Security
+
+/// WebDAV 密码存系统钥匙串：不进 data.json、不进导出备份、不随云同步外传。
+enum WebDAVKeyStore {
+    private static let service = "com.zhiyue.tiku.webdav"
+    private static let account = "password"
+
+    static func load() -> String {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let s = String(data: data, encoding: .utf8) else { return "" }
+        return s
+    }
+
+    @discardableResult
+    static func save(_ value: String) -> Bool {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(base as CFDictionary)
+        if value.isEmpty { return true }
+        var add = base
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+}
 
 enum DavError: LocalizedError {
     case badURL
@@ -23,10 +60,10 @@ struct WebDAVClient {
     var root: String
     var proxy: String
 
-    init(_ cfg: SyncCfg) {
+    init(_ cfg: SyncCfg, password: String) {
         base = cfg.davBase.trimmingCharacters(in: .whitespacesAndNewlines)
         user = cfg.davUser.trimmingCharacters(in: .whitespacesAndNewlines)
-        pass = cfg.davPass
+        pass = password
         root = cfg.davRoot.trimmingCharacters(in: .whitespacesAndNewlines)
         proxy = cfg.davProxy.trimmingCharacters(in: .whitespacesAndNewlines)
         if root.isEmpty { root = "zhiyue-tiku" }
@@ -118,9 +155,9 @@ struct WebDAVClient {
         throw DavError.http(code, WebDAVClient.text(body))
     }
 
-    /// 逐层建目录：root、root/papers、root/wrong、root/wrong/by-type
+    /// 逐层建目录：root、root/papers、root/wrong、root/wrong/by-type、root/records
     func ensureDirs() async throws {
-        for p in ["", "papers", "wrong", "wrong/by-type"] {
+        for p in ["", "papers", "wrong", "wrong/by-type", "records"] {
             try await mkcol(p)
         }
     }

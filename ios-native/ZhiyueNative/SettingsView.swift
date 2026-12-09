@@ -17,6 +17,12 @@ struct SettingsView: View {
     @State private var showModels = false
     @State private var aiWorking = false
     @State private var lastPick = "light"
+    /// WebDAV 密码：只存钥匙串，输入框是临时的，保存后立即清空。
+    @State private var davPassInput = ""
+    @State private var davKeySaved = false
+    /// 备份导出：点按钮才生成，避免 body 每次刷新都全量编码整库。
+    @State private var exportDoc: BackupFile?
+    @State private var showExport = false
 
     var body: some View {
         NavigationStack {
@@ -40,6 +46,7 @@ struct SettingsView: View {
                 if !loaded {
                     draft = store.settings
                     aiKeySaved = !AIKeyStore.load().isEmpty
+                    davKeySaved = !WebDAVKeyStore.load().isEmpty
                     loaded = true
                 }
             }
@@ -73,6 +80,10 @@ struct SettingsView: View {
                           allowsMultipleSelection: false) { res in
                 handleRestore(res)
             }
+            .fileExporter(isPresented: $showExport,
+                          document: exportDoc,
+                          contentType: UTType.json,
+                          defaultFilename: "智阅题库-备份") { _ in }
             .alert("恢复备份", isPresented: Binding(get: { restoreMsg != nil }, set: { if !$0 { restoreMsg = nil } })) {
                 Button("好") { restoreMsg = nil }
             } message: {
@@ -206,6 +217,7 @@ struct SettingsView: View {
     private var wrongSection: some View {
         Section("错题集") {
             Toggle("自动收集错题", isOn: $draft.wrong.autoCollect)
+            Toggle("同一套卷同题只留一条", isOn: $draft.wrong.dedupe)
             Stepper(value: $draft.wrong.maxItems, in: 100...5000, step: 100) {
                 Text("上限 " + String(draft.wrong.maxItems) + " 条")
             }
@@ -317,11 +329,25 @@ struct SettingsView: View {
                 TextField("账号", text: $draft.sync.davUser)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
-                SecureField("密码 / 应用密码", text: $draft.sync.davPass)
+                SecureField("密码 / 应用密码（已保存可留空）", text: $davPassInput)
+                HStack {
+                    Text(davKeySaved ? "密码状态：已保存（钥匙串）" : "密码状态：未保存")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    if davKeySaved {
+                        Button("清除密码") {
+                            WebDAVKeyStore.save("")
+                            davKeySaved = false
+                            davPassInput = ""
+                        }
+                        .font(.caption2)
+                    }
+                }
                 TextField("云端根目录", text: $draft.sync.davRoot)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
-                Text("原生版用系统网络层直连 WebDAV，不受浏览器跨域限制，也不需要中转。坚果云请先在「安全选项 → 添加应用密码」生成一个应用密码填入上面。")
+                Text("原生版用系统网络层直连 WebDAV，不受浏览器跨域限制，也不需要中转。坚果云请先在「安全选项 → 添加应用密码」生成一个应用密码填入上面。密码只存系统钥匙串，不进 data.json、不进导出备份。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -366,7 +392,7 @@ struct SettingsView: View {
         } header: {
             Text("WebDAV 云同步")
         } footer: {
-            Text("iCloud 容器需要付费开发者账号签名才可用；当前版本用本机 Documents 作为主存储，WebDAV 作为跨设备同步通道，与网页版共用 papers / wrong 同一套云盘目录。")
+            Text("iCloud 容器需要付费开发者账号签名才可用；当前版本用本机 Documents 作为主存储，WebDAV 作为跨设备同步通道，与网页版共用 papers / wrong 同一套云盘目录，另加一个 records/ 目录同步成绩记录。")
         }
     }
 
@@ -374,7 +400,10 @@ struct SettingsView: View {
 
     private var dataSection: some View {
         Section("数据与备份") {
-            ShareLink(item: store.backupText()) {
+            Button {
+                exportDoc = BackupFile(text: store.backupText())
+                showExport = true
+            } label: {
                 Label("导出完整备份（JSON）", systemImage: "square.and.arrow.up")
             }
             Button {
@@ -390,10 +419,15 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundColor(store.pal.warn)
             }
+            if let err = store.saveError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(store.pal.bad)
+            }
             HStack {
                 Text("版本")
                 Spacer()
-                Text("原生 1.1.3 · 数据格式 v3").foregroundColor(.secondary)
+                Text("原生 1.1.4 · 数据格式 v3").foregroundColor(.secondary)
             }
             .font(.footnote)
         }
@@ -437,13 +471,24 @@ struct SettingsView: View {
         }
     }
 
+    /// 密码只写钥匙串，不写进 settings；输入框保存后立即清空。
+    private func persistPassword() {
+        draft.sync.davPass = ""
+        let v = davPassInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { return }
+        davKeySaved = WebDAVKeyStore.save(v)
+        davPassInput = ""
+    }
+
     private func applyDraft() {
+        persistPassword()
         store.settings = draft
         store.save()
         store.toast("设置已保存")
     }
 
     private func runSync(_ kind: String) {
+        persistPassword()
         store.settings = draft
         store.save()
         working = true
@@ -532,5 +577,28 @@ struct ThemePickerView: View {
         .pageBG()
         .navigationTitle("主题")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 备份导出用的文件封装：点「导出」时才把整库编码成文本。
+struct BackupFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    var text: String
+
+    init(text: String = "{}") {
+        self.text = text
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        if let d = configuration.file.regularFileContents {
+            text = String(decoding: d, as: UTF8.self)
+        } else {
+            text = "{}"
+        }
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }
