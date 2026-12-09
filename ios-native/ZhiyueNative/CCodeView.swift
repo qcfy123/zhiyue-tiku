@@ -72,41 +72,62 @@ struct CodeAnswerView: View {
     private var editor: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
-                HStack(alignment: .top, spacing: 0) {
-                    // 行号槽
-                    VStack(alignment: .trailing, spacing: 0) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { pair in
-                            Text(String(pair.offset + 1))
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundColor(errLine == pair.offset + 1 ? pal.bad : .secondary.opacity(0.65))
-                                .frame(width: 34, alignment: .trailing)
-                                .padding(.vertical, 0.5)
-                                .background(errLine == pair.offset + 1 ? pal.bad.opacity(0.14) : Color.clear)
-                                .id("ln" + String(pair.offset + 1))
-                        }
-                    }
-                    .padding(.top, 10)
-
-                    Rectangle()
-                        .fill(pal.line.opacity(0.6))
-                        .frame(width: 1)
-
-                    // 代码输入
-                    TextEditor(text: $code)
-                        .font(.system(size: 14, design: .monospaced))
-                        .scrollContentBackground(.hidden)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .disabled(locked)
-                        .frame(minHeight: 220)
-                }
+                editorRow
             }
-            .background(pal.dark ? Color.black.opacity(0.30) : Color.black.opacity(0.04))
+            .background(editorBackground)
             .onChange(of: outcome?.errorLine) { _ in
-                if let l = outcome?.errorLine {
-                    withAnimation { proxy.scrollTo("ln" + String(l), anchor: .center) }
-                }
+                scrollToErrorLine(proxy)
             }
+        }
+    }
+
+    /// 行号槽 + 分隔线 + 代码输入。拆成几个独立子视图，避免类型检查器超时。
+    private var editorRow: some View {
+        HStack(alignment: .top, spacing: 0) {
+            lineGutter
+            Rectangle()
+                .fill(pal.line.opacity(0.6))
+                .frame(width: 1)
+            codeInput
+        }
+    }
+
+    private var lineGutter: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { pair in
+                lineNumber(pair.offset)
+            }
+        }
+        .padding(.top, 10)
+    }
+
+    private func lineNumber(_ i: Int) -> some View {
+        Text(String(i + 1))
+            .font(.system(size: 13, design: .monospaced))
+            .foregroundColor(errLine == i + 1 ? pal.bad : .secondary.opacity(0.65))
+            .frame(width: 34, alignment: .trailing)
+            .padding(.vertical, 0.5)
+            .background(errLine == i + 1 ? pal.bad.opacity(0.14) : Color.clear)
+            .id("ln" + String(i + 1))
+    }
+
+    private var codeInput: some View {
+        TextEditor(text: $code)
+            .font(.system(size: 14, design: .monospaced))
+            .scrollContentBackground(.hidden)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .disabled(locked)
+            .frame(minHeight: 220)
+    }
+
+    private var editorBackground: Color {
+        pal.dark ? Color.black.opacity(0.30) : Color.black.opacity(0.04)
+    }
+
+    private func scrollToErrorLine(_ proxy: ScrollViewProxy) {
+        if let l = outcome?.errorLine {
+            withAnimation { proxy.scrollTo("ln" + String(l), anchor: .center) }
         }
     }
 

@@ -51,8 +51,9 @@ struct GlassEdgeEffect: ViewModifier {
 
     func body(content: Content) -> some View {
         if GlassShader.ready {
-            content.colorEffect(ShaderLibrary.default.glassEdge,
-                                arguments: [.boundingRect, .float(radius), .float(strength)])
+            content.colorEffect(ShaderLibrary.default.glassEdge(.boundingRect,
+                                                                .float(radius),
+                                                                .float(strength)))
         } else {
             content
         }
@@ -65,9 +66,8 @@ struct LiquidLensEffect: ViewModifier {
 
     func body(content: Content) -> some View {
         if GlassShader.ready {
-            content.distortionEffect(ShaderLibrary.default.liquidLens,
-                                     maxSampleOffset: CGSize(width: 48, height: 48),
-                                     arguments: [.boundingRect, .float(strength)])
+            content.distortionEffect(ShaderLibrary.default.liquidLens(.boundingRect, .float(strength)),
+                                     maxSampleOffset: CGSize(width: 48, height: 48))
         } else {
             content
         }
@@ -81,8 +81,9 @@ struct GlassSheenEffect: ViewModifier {
 
     func body(content: Content) -> some View {
         if GlassShader.ready {
-            content.colorEffect(ShaderLibrary.default.glassSheen,
-                                arguments: [.boundingRect, .float(time), .float(strength)])
+            content.colorEffect(ShaderLibrary.default.glassSheen(.boundingRect,
+                                                                .float(time),
+                                                                .float(strength)))
         } else {
             content
         }
