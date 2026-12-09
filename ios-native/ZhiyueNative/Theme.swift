@@ -121,10 +121,15 @@ extension Store {
     var pal: Palette { Themes.of(settings.theme) }
 }
 
-/// 流动背景开着时，页面的底色要透出来给根视图的 FlowBackground 让位；
-/// 关掉（或弹层需要不透明底）时照旧铺 pal.bg。
+/// 流动背景的开关与「这一页是否在后台」由根视图注入：
+/// 开着时页面自己铺一层流动背景（不再依赖根视图的背景能不能透出来），
+/// 后台页用静止版本，避免四个页面同时跑动画。
 private struct FlowBGKey: EnvironmentKey {
     static let defaultValue = false
+}
+
+private struct FlowPausedKey: EnvironmentKey {
+    static let defaultValue = true
 }
 
 extension EnvironmentValues {
@@ -132,13 +137,24 @@ extension EnvironmentValues {
         get { self[FlowBGKey.self] }
         set { self[FlowBGKey.self] = newValue }
     }
+
+    /// true = 这一页不在前台（或开了减弱动画），流动背景走静止版本。
+    var flowPaused: Bool {
+        get { self[FlowPausedKey.self] }
+        set { self[FlowPausedKey.self] = newValue }
+    }
 }
 
 private struct PageBGModifier: ViewModifier {
     @Environment(\.pal) private var pal
     @Environment(\.flowBG) private var flow
+    @Environment(\.flowPaused) private var paused
     func body(content: Content) -> some View {
-        content.background(flow ? Color.clear : pal.bg)
+        if flow {
+            content.background { FlowBackground(enabled: true, reduceMotion: paused) }
+        } else {
+            content.background(pal.bg)
+        }
     }
 }
 

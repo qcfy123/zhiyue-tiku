@@ -94,19 +94,19 @@ struct GlassSheen: View {
 
 // MARK: - 玻璃卡片
 
-/// 通用玻璃背景：材质 + 主题淡染 + 顶部高光 + Metal 边缘 + 柔和投影。
+/// 通用玻璃背景：主题淡染 + 顶部高光 + Metal 边缘 + 柔和投影。
+/// 不再叠 `.ultraThinMaterial`：那层材质在浅色下会垫一层发白的底，玻璃看起来像贴在白板上。
+/// 背后的流动背景本来就是柔和渐变，不需要再模糊，纯淡染的透明玻璃才看得见底下的颜色。
 struct GlassBackground: ViewModifier {
     @Environment(\.pal) private var pal
     var radius: CGFloat = 18
-    /// tinted：平面背景上用主题色淡染代替纯材质（参照 docs：clear glass 需要背后有内容可弯折）
+    /// tinted：平面背景上用更重一档的主题色淡染
     var tinted: Bool = false
 
     func body(content: Content) -> some View {
         let t = pal.glass
         return content.background {
             ZStack {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.ultraThinMaterial)
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(pal.primary.opacity(tinted ? max(t.tint, 0.14) : t.tint))
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -175,7 +175,7 @@ struct GlassCTAStyle: ButtonStyle {
                                 radius: configuration.isPressed ? 5 : 12,
                                 x: 0, y: configuration.isPressed ? 2 : 6)
                 } else {
-                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(pal.primary.opacity(0.10))
                         .overlay {
                             Capsule().strokeBorder(pal.primary.opacity(0.35), lineWidth: 1)
                         }
@@ -196,7 +196,7 @@ struct GlassCircleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background {
-                Circle().fill(.ultraThinMaterial)
+                Circle().fill(pal.primary.opacity(0.10))
                     .overlay {
                         Circle().strokeBorder(Color.white.opacity(pal.dark ? 0.35 : 0.65), lineWidth: 1)
                             .modifier(GlassEdgeEffect(radius: 999, strength: 0.8))
@@ -220,9 +220,7 @@ struct GlassBar: ViewModifier {
         return content.background {
             ZStack {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(pal.primary.opacity(t.tint * 0.6))
+                    .fill(pal.primary.opacity(max(t.tint, 0.10)))
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(LinearGradient(colors: [Color.white.opacity(t.top), Color.white.opacity(0)],
                                          startPoint: .top, endPoint: .center))
@@ -262,7 +260,7 @@ struct GlassChip: View {
                         Capsule().fill(LinearGradient(colors: [pal.gradStart, pal.gradEnd],
                                                       startPoint: .topLeading, endPoint: .bottomTrailing))
                     } else {
-                        Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(pal.primary.opacity(0.10))
                     }
                 }
                 .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.42 : 0.18), lineWidth: 1) }

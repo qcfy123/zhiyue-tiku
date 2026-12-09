@@ -296,7 +296,7 @@ struct AITutorView: View {
                         .fill(b.mine
                               ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
                                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                              : AnyShapeStyle(.ultraThinMaterial))
+                              : AnyShapeStyle(store.pal.primary.opacity(0.10)))
                         .overlay {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .strokeBorder(
@@ -323,7 +323,7 @@ struct AITutorView: View {
             TextField("继续追问…", text: $model.input, axis: .vertical)
                 .lineLimit(1...4)
                 .padding(10)
-                .background(.ultraThinMaterial)
+                .background(store.pal.primary.opacity(0.10))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -343,7 +343,7 @@ struct AITutorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .background(store.pal.primary.opacity(0.08))
         .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.18)).frame(height: 0.5) }
     }
 }
