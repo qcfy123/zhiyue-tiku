@@ -150,11 +150,17 @@ private struct PageBGModifier: ViewModifier {
     @Environment(\.flowBG) private var flow
     @Environment(\.flowPaused) private var paused
     func body(content: Content) -> some View {
-        if flow {
-            content.background { FlowBackground(enabled: true, reduceMotion: paused) }
-        } else {
-            content.background(pal.bg)
-        }
+        content
+            .background {
+                if flow {
+                    FlowBackground(enabled: true, reduceMotion: paused)
+                } else {
+                    pal.bg
+                }
+            }
+            // 顶端液态玻璃：隐藏系统导航栏背景，换成自己画的玻璃条
+            .overlay(alignment: .top) { TopGlassBar() }
+            .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 
