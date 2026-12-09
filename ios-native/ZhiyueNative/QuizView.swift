@@ -20,6 +20,8 @@ struct QuizView: View {
     @State private var showNav = false
     @State private var showSubmitAlert = false
     @State private var result: ExamRecord?
+    /// 交卷进行中（AI 复核可能耗时很久），期间禁止重复交卷。
+    @State private var submitting = false
     @State private var aiCtx: AIContext?
     @State private var aiBusy = Set<String>()
     @State private var aiOverrides: [String: GradeResult] = [:]
@@ -74,7 +76,7 @@ struct QuizView: View {
             Text("这套卷子上次保存过作答进度：可以继续作答，或清除进度重新开始。")
         }
         .onDisappear {
-            if result == nil && !session.isEmpty { saveProgress(quiet: true) }
+            if result == nil && !submitting && !session.isEmpty { saveProgress(quiet: true) }
         }
     }
 
@@ -128,10 +130,11 @@ struct QuizView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            Button(isPractice ? "完成" : "交卷") { requestSubmit() }
+            Button(submitting ? "交卷中…" : (isPractice ? "完成" : "交卷")) { requestSubmit() }
                 .font(.footnote.bold())
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .disabled(submitting)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -618,7 +621,7 @@ struct QuizView: View {
     }
 
     private func onTick() {
-        guard result == nil else { return }
+        guard result == nil, !submitting else { return }
         elapsed += 1
         if !isPractice && remaining == 0 && store.settings.exam.autoSubmitOnTimeout {
             doSubmit()
@@ -687,6 +690,7 @@ struct QuizView: View {
     }
 
     private func requestSubmit() {
+        guard result == nil, !submitting else { return }
         if !isPractice && store.settings.exam.confirmSubmit {
             showSubmitAlert = true
         } else {
@@ -695,13 +699,15 @@ struct QuizView: View {
     }
 
     private func doSubmit() {
-        guard result == nil else { return }
+        guard result == nil, !submitting else { return }
+        submitting = true
         var p = paper
         p.questions = session
         let qs = session
         let ans = answers
         let sec = elapsed
         Task { @MainActor in
+            defer { submitting = false }
             // 交卷前先把「填空 / 大题」交给 AI 复核，结论以 override 形式一次性并入判分。
             var overrides: [String: GradeResult] = [:]
             var pending = 0
@@ -736,7 +742,7 @@ struct QuizView: View {
 
     /// ⑨ 保存当前作答进度（含手写画布），退出后可继续作答。
     private func saveProgress(quiet: Bool = false) {
-        guard result == nil, !session.isEmpty else { return }
+        guard result == nil, !submitting, !session.isEmpty else { return }
         let a = Attempt(id: Store.attemptId(paper.id, mode),
                         paperId: paper.id, paperTitle: paper.title, mode: mode,
                         index: index, answers: answers, flagged: flagged, revealed: revealed,

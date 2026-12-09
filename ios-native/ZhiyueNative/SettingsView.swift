@@ -385,10 +385,15 @@ struct SettingsView: View {
             Text("恢复到本机会覆盖当前的题库、错题与记录。手机连电脑时，也可以在「文件」App → 我的 iPhone → 智阅题库 里直接看到 data.json。")
                 .font(.caption)
                 .foregroundColor(.secondary)
+            if !store.loadNotice.isEmpty {
+                Text(store.loadNotice)
+                    .font(.caption)
+                    .foregroundColor(store.pal.warn)
+            }
             HStack {
                 Text("版本")
                 Spacer()
-                Text("原生 1.1.2 · 数据格式 v3").foregroundColor(.secondary)
+                Text("原生 1.1.3 · 数据格式 v3").foregroundColor(.secondary)
             }
             .font(.footnote)
         }

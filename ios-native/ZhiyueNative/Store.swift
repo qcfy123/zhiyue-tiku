@@ -12,6 +12,10 @@ final class Store: ObservableObject {
     @Published var toastMsg: String?
     @Published var busy = false
     @Published var syncReport = ""
+    /// 启动时数据文件解析失败等需要用户知晓的提示（设置页常驻展示，避免 toast 一闪而过）。
+    @Published var loadNotice = ""
+    /// 原文件无法留档时置位，防止后续保存把仅存的数据覆盖掉。
+    private var saveLocked = false
 
     // MARK: - 目录
 
@@ -126,24 +130,46 @@ final class Store: ObservableObject {
     }
 
     func load() {
-        if let data = try? Data(contentsOf: dataURL),
-           let p = try? JSONDecoder().decode(Payload.self, from: data) {
-            papers = p.papers
-            wrong = p.wrong
-            records = p.records
-            chats = p.chats
-            attempts = p.attempts
-            settings = p.settings
+        var brokenNote: String?
+        if FileManager.default.fileExists(atPath: dataURL.path) {
+            do {
+                let data = try Data(contentsOf: dataURL)
+                let p = try JSONDecoder().decode(Payload.self, from: data)
+                papers = p.papers
+                wrong = p.wrong
+                records = p.records
+                chats = p.chats
+                attempts = p.attempts
+                settings = p.settings
+            } catch {
+                // 解析失败绝不能当空库继续写盘：先把原文件改名留档，再决定后续。
+                let stamp = Clock.string()
+                    .replacingOccurrences(of: ":", with: "-")
+                    .replacingOccurrences(of: " ", with: "_")
+                let dst = Store.dir.appendingPathComponent("data.broken-" + stamp + ".json")
+                do {
+                    try FileManager.default.moveItem(at: dataURL, to: dst)
+                    brokenNote = "data.json 解析失败，原文件已另存为 " + dst.lastPathComponent
+                } catch {
+                    saveLocked = true
+                    brokenNote = "data.json 解析失败，且无法另存（" + error.localizedDescription + "），已暂停写入以免覆盖"
+                }
+            }
         }
         let flag = Store.dir.appendingPathComponent(".seeded")
         if !FileManager.default.fileExists(atPath: flag.path) {
-            if papers.isEmpty { papers = SampleBank.papers() }
+            if papers.isEmpty && brokenNote == nil { papers = SampleBank.papers() }
             try? "1".write(to: flag, atomically: true, encoding: .utf8)
             save()
+        }
+        if let note = brokenNote {
+            loadNotice = note + "。可在「设置 → 从备份文件恢复」找回；恢复前请不要再录入新题目。"
+            toast(loadNotice)
         }
     }
 
     func save() {
+        guard !saveLocked else { return }
         let p = Payload(papers: papers, wrong: wrong, records: records, settings: settings, chats: chats, attempts: attempts)
         guard let data = try? JSONEncoder().encode(p) else { return }
         try? data.write(to: dataURL, options: .atomic)
@@ -288,20 +314,97 @@ final class Store: ObservableObject {
 
     // MARK: - 导入 CSV
 
-    static func splitCSVLine(_ line: String) -> [String] {
-        var out: [String] = []
-        var cur = ""
-        var inQuote = false
-        for ch in line {
-            if ch == "\"" { inQuote.toggle(); continue }
-            if ch == "," && !inQuote { out.append(cur); cur = ""; continue }
-            cur.append(ch)
+    /// 按表头自动识别分隔符（逗号 / 分号 / Tab / 竖线），与网页版 detectDelim 同义。
+    static func csvDelimiter(_ header: String) -> Character {
+        var best: Character = ","
+        var bestCount = -1
+        let candidates: [Character] = [",", ";", "\t", "|"]
+        for d in candidates {
+            var count = 0
+            var inQuote = false
+            for ch in header {
+                if ch == "\"" { inQuote.toggle() }
+                else if ch == d && !inQuote { count += 1 }
+            }
+            if count > bestCount { bestCount = count; best = d }
         }
-        out.append(cur)
-        return out.map { $0.trimmingCharacters(in: .whitespaces) }
+        return best
+    }
+
+    /// 完整 CSV 解析：支持引号包裹、转义引号 `""` 与单元格内换行；空行自动跳过。
+    static func parseCSVRows(_ text: String) -> [[String]] {
+        var t = text
+        if t.hasPrefix("\u{FEFF}") { t.removeFirst() }
+        t = t.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        // 用第一条非空行识别分隔符：开头有空行也不会认错。
+        let headLine = t.split(separator: "\n", omittingEmptySubsequences: true).first.map { String($0) } ?? ""
+        let delim = csvDelimiter(headLine)
+
+        var rows: [[String]] = []
+        var row: [String] = []
+        var cell = ""
+        var inQuote = false
+        var i = t.startIndex
+
+        func endCell() {
+            row.append(cell)
+            cell = ""
+        }
+        func endRow() {
+            endCell()
+            if row.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                rows.append(row)
+            }
+            row = []
+        }
+
+        while i < t.endIndex {
+            let ch = t[i]
+            if inQuote {
+                if ch == "\"" {
+                    let next = t.index(after: i)
+                    if next < t.endIndex && t[next] == "\"" {
+                        cell.append("\"")
+                        i = next
+                    } else {
+                        inQuote = false
+                    }
+                } else {
+                    cell.append(ch)
+                }
+            } else if ch == "\"" {
+                inQuote = true
+            } else if ch == delim {
+                endCell()
+            } else if ch == "\n" {
+                endRow()
+            } else {
+                cell.append(ch)
+            }
+            i = t.index(after: i)
+        }
+        if !cell.isEmpty || !row.isEmpty { endRow() }
+        return rows.map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
+    }
+
+    /// 单元格内多值拆分：分号优先（CSV 规范），其次竖线，最后换行。
+    static func splitCellList(_ raw: String) -> [String] {
+        for seps in [Set<Character>(";；"), Set<Character>("|｜"), Set<Character>("\n")] {
+            if raw.contains(where: { seps.contains($0) }) {
+                return raw.split(whereSeparator: { seps.contains($0) })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            }
+        }
+        let one = raw.trimmingCharacters(in: .whitespaces)
+        return one.isEmpty ? [] : [one]
     }
 
     static let csvAlias: [String: [String]] = [
+        "paper": ["paper", "paperid", "试卷", "试卷编号", "分组", "类别"],
+        "paperTitle": ["paper_title", "papertitle", "title", "name", "试卷标题", "试卷名称", "试卷名", "标题"],
+        "duration": ["duration", "时长", "考试时长", "分钟"],
+        "id": ["id", "qid", "no", "编号", "题号", "序号"],
         "type": ["type", "题型", "类型", "题目类型"],
         "question": ["question", "题目", "题干", "问题"],
         "options": ["options", "选项", "选择项"],
@@ -324,44 +427,78 @@ final class Store: ObservableObject {
     }
 
     func importCSV(_ text: String, title: String) -> String {
-        var lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        lines = lines.filter { !$0.isEmpty }
-        guard lines.count >= 2 else { return "CSV 至少需要表头 + 一行数据" }
-        let heads = Store.splitCSVLine(lines[0])
+        let rows = Store.parseCSVRows(text)
+        guard rows.count >= 2 else { return "CSV 至少需要表头 + 一行数据" }
         var map: [String: Int] = [:]
-        for (i, h) in heads.enumerated() {
-            if let k = Store.csvKey(h) { map[k] = i }
+        for (i, h) in rows[0].enumerated() {
+            guard let k = Store.csvKey(h), map[k] == nil else { continue }
+            map[k] = i
         }
         guard map["question"] != nil else { return "表头里找不到「题目 / question」列" }
-        var qs: [Question] = []
-        var subject = ""
-        for line in lines.dropFirst() {
-            let cells = Store.splitCSVLine(line)
+
+        struct Group {
+            var title: String
+            var subject = ""
+            var duration = 0
+            var questions: [Question] = []
+            var ids = Set<String>()
+        }
+        var groups: [String: Group] = [:]
+        var order: [String] = []
+
+        for cells in rows.dropFirst() {
             let qText = Store.cellValue(cells, map, "question")
             if qText.isEmpty { continue }
-            let type = QType.parse(Store.cellValue(cells, map, "type"))
-            var opts: [String] = []
-            let rawOpts = Store.cellValue(cells, map, "options")
-            if !rawOpts.isEmpty {
-                let sep = rawOpts.contains("|") ? "|" : (rawOpts.contains("｜") ? "｜" : "\n")
-                opts = rawOpts.components(separatedBy: sep).map { raw in
-                    var s = raw.trimmingCharacters(in: .whitespaces)
-                    let chars = Array(s)
-                    if chars.count >= 2, chars[0].isLetter, chars[0].isASCII, ".、．)）:：".contains(chars[1]) {
-                        s = String(chars.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                    }
-                    return s
-                }.filter { !$0.isEmpty }
+            // 与网页版一致：paper 列相同的行归为一套卷，标题优先取 paper_title。
+            let paperKey = Store.cellValue(cells, map, "paper")
+            let paperTitle = Store.cellValue(cells, map, "paperTitle")
+            let gk = paperKey.isEmpty ? (paperTitle.isEmpty ? "_default" : "t:" + paperTitle) : "p:" + paperKey
+
+            var g: Group
+            if let existing = groups[gk] {
+                g = existing
+            } else {
+                let name = paperTitle.isEmpty ? (paperKey.isEmpty ? title : paperKey) : paperTitle
+                g = Group(title: name.isEmpty ? "未命名试卷" : name)
+                order.append(gk)
             }
+
+            let type = QType.parse(Store.cellValue(cells, map, "type"))
+            let opts = Store.splitCellList(Store.cellValue(cells, map, "options")).map { raw -> String in
+                let chars = Array(raw)
+                if chars.count >= 2, chars[0].isLetter, chars[0].isASCII, ".、．)）:：".contains(chars[1]) {
+                    return String(chars.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                }
+                return raw
+            }.filter { !$0.isEmpty }
             let scoreText = Store.cellValue(cells, map, "score")
             let score = Double(scoreText) ?? ((type == .shortAnswer || type == .programming) ? 10 : (type == .multi ? 6 : 5))
-            let tags = Store.cellValue(cells, map, "tags").components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            qs.append(Question(type: type, question: qText, options: opts, answer: Store.cellValue(cells, map, "answer"), score: score, explanation: Store.cellValue(cells, map, "explanation"), tags: tags))
-            if subject.isEmpty { subject = Store.cellValue(cells, map, "subject") }
+            let tags = Store.splitCellList(Store.cellValue(cells, map, "tags"))
+            var qid = Store.cellValue(cells, map, "id")
+            if qid.isEmpty || g.ids.contains(qid) { qid = UUID().uuidString }
+            g.ids.insert(qid)
+            g.questions.append(Question(id: qid, type: type, question: qText, options: opts,
+                                       answer: Store.cellValue(cells, map, "answer"), score: score,
+                                       explanation: Store.cellValue(cells, map, "explanation"), tags: tags))
+            if g.subject.isEmpty { g.subject = Store.cellValue(cells, map, "subject") }
+            if g.duration <= 0, let d = Double(Store.cellValue(cells, map, "duration")), d > 0 {
+                g.duration = Int(d)
+            }
+            groups[gk] = g
         }
-        if qs.isEmpty { return "没有解析出题目，检查是否有空行或分隔符不对" }
-        addPaper(Paper(title: title, subject: subject, duration: 30, summary: "CSV 导入", questions: qs))
-        return "已导入 1 套试卷 / " + String(qs.count) + " 题"
+
+        var added = 0
+        var count = 0
+        // addPaper 插入到最前面，这里倒序导入以保持 CSV 里的试卷顺序。
+        for k in order.reversed() {
+            guard let g = groups[k], !g.questions.isEmpty else { continue }
+            addPaper(Paper(title: g.title, subject: g.subject, duration: g.duration > 0 ? g.duration : 30,
+                           summary: "CSV 导入", questions: g.questions))
+            added += 1
+            count += g.questions.count
+        }
+        if added == 0 { return "没有解析出题目，检查是否有空行或分隔符不对" }
+        return "已导入 " + String(added) + " 套试卷 / " + String(count) + " 题"
     }
 
     // MARK: - 交卷

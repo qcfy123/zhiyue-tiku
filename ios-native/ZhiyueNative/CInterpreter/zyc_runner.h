@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 typedef struct ZycCResultStruct {
-    int exitCode;    /* 解释器退出码；-1=超时 -2=空源码 -3=上一次运行未结束 */
+    int exitCode;    /* 解释器退出码；-1=超时 -2=空源码 -3=上一次运行未结束 -4=遗留超时作业过多 */
     int timedOut;    /* 1 = 超时（疑似死循环），工作线程被放弃（detach） */
     char *output;    /* 程序输出 + 错误信息合并文本（malloc，需 zyc_free_result 释放） */
 } ZycCResult;
