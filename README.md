@@ -274,7 +274,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.4-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.5-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
@@ -395,6 +395,8 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.2.3 | 玻璃下面不再垫白底：① 流动背景原先只铺在根视图，页面自己的底色把它盖住了，所以玻璃卡片下面一直是白的——现在每个页面自己铺流动背景（后台页用静止版本，不重复跑动画），内容容器改用安全区让位，页面背景能一路铺到屏幕底；② 玻璃卡片 / 玻璃条 / 胶囊 / 镜头 / 气泡不再叠 `.ultraThinMaterial`（那层材质在浅色下会垫一层发白的底），改成纯主题淡染 + 顶部高光 + Metal 边缘的透明玻璃，底下的流动颜色能透上来 |
 
 | 1.2.4 | 顶端也改成液态玻璃：系统导航栏背景隐藏，换成自己画的玻璃条（状态栏 + 导航栏那一行），带材质模糊——内容滚到下面会被模糊、不会透出字——再叠主题淡染、顶部高光和底边高光线；所有页面统一由 `pageBG()` 注入，不用逐页改 |
+
+| 1.2.5 | 修顶端玻璃条发白：① 系统导航栏那层白底仍盖在玻璃条上——启动时把 `UINavigationBarAppearance` 整体设成透明背景，作为 `toolbarBackground(.hidden)` 之外的第二道保险；② 玻璃条高度原先在视图求值时读窗口安全区（可能读到 0），改为由根视图在视图出现时量出顶部安全区再传下去，高度 = 状态栏 + 导航栏一行；③ 去掉玻璃条顶部那层白色高光、淡染加重到 18%，让它读作带色的玻璃而不是白条 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 

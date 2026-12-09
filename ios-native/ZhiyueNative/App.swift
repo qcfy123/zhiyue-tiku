@@ -7,6 +7,16 @@ struct ZhiyueNativeApp: App {
     /// ⑫ 启动界面（书翻页动画），约 2 秒后自动淡出。
     @State private var showSplash = true
 
+    init() {
+        // 导航栏背景整体透明：顶端由自己画的液态玻璃条接管，
+        // 免得系统那层白底盖在玻璃条上面（toolbarBackground(.hidden) 之外的第二道保险）。
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        UINavigationBar.appearance().standardAppearance = appearance
+        UINavigationBar.appearance().scrollEdgeAppearance = appearance
+        UINavigationBar.appearance().compactAppearance = appearance
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {
@@ -68,6 +78,8 @@ struct RootView: View {
     @State private var lean = false
     @State private var rippleScale: CGFloat = 0.4
     @State private var rippleAlpha: Double = 0
+    /// 屏幕顶部安全区高度（状态栏），量出来给顶端玻璃条算高度。
+    @State private var topInset: CGFloat = 0
 
     private struct PendingSwitch {
         var to: Int
@@ -108,6 +120,16 @@ struct RootView: View {
             ripple
             toast
         }
+        .environment(\.topSafeInset, topInset)
+        .background {
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { topInset = max(RootView.windowTopInset(), g.safeAreaInsets.top) }
+                    .onChange(of: g.safeAreaInsets.top) { _, v in
+                        topInset = max(RootView.windowTopInset(), v)
+                    }
+            }
+        }
         .onChange(of: store.toastMsg) { _, msg in
             guard msg != nil, !store.settings.reduceMotion else { return }
             fireRipple()
@@ -124,6 +146,16 @@ struct RootView: View {
             .opacity(tabs.tab == i ? 1 : 0)
             .allowsHitTesting(tabs.tab == i)
             .zIndex(tabs.tab == i ? 1 : 0)
+    }
+
+    /// 当前窗口的顶部安全区高度（状态栏）。在视图出现时读，此时窗口已经就绪。
+    static func windowTopInset() -> CGFloat {
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            if let w = scene.keyWindow ?? scene.windows.first {
+                return w.safeAreaInsets.top
+            }
+        }
+        return 0
     }
 
     /// 两阶段转场：缩到锚点 → 换内容 → 从锚点弹回。iOS 无 withAnimation completion，用延时串联。
