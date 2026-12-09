@@ -274,8 +274,8 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 打开仓库 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`。
-2. 解压得到 `ZhiyueNative-unsigned.ipa`（约 520 KB，内部 `Payload/ZhiyueNative.app` 可执行文件 2.2 MB）。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.1.3-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
@@ -395,7 +395,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 24 个 Swift 文件），唯一出包产物 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 26 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
 | `tools/` | 回归题库等辅助数据 |
 
