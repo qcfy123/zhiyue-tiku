@@ -154,6 +154,8 @@ struct Settings: Codable {
     var theme = "light"
     var fontSize = 16.0
     var reduceMotion = false
+    /// 流动背景：给液态玻璃提供可弯折的内容，可在设置里关掉。
+    var flowBackground = true
     var practice = PracticeCfg()
     var exam = ExamCfg()
     var grading = GradingCfg()
@@ -164,7 +166,7 @@ struct Settings: Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case theme, fontSize, reduceMotion, practice, exam, grading, wrong, sync, ai
+        case theme, fontSize, reduceMotion, flowBackground, practice, exam, grading, wrong, sync, ai
     }
 
     /// 宽容解码：旧版 data.json、网页版导出的备份都可能缺键，不能让整份数据回落成空。
@@ -174,6 +176,7 @@ struct Settings: Codable {
         theme = (t == "auto" || Themes.ids.contains(t)) ? t : "light"
         fontSize = min(24, max(12, c.dvNum("fontSize", 16)))
         reduceMotion = c.dv("reduceMotion", false)
+        flowBackground = c.dv("flowBackground", true)
         practice = c.dv("practice", PracticeCfg())
         exam = c.dv("exam", ExamCfg())
         grading = c.dv("grading", GradingCfg())

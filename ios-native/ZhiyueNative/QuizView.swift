@@ -48,6 +48,7 @@ struct QuizView: View {
                 quizBody
                     .sheet(item: $aiCtx) { ctx in
                         AITutorView(ctx: ctx, settings: store.settings)
+                            .environment(\.flowBG, false)
                     }
             }
         }
@@ -88,9 +89,9 @@ struct QuizView: View {
         VStack(spacing: 0) {
             header
             if !session.isEmpty {
-                ProgressView(value: Double(min(index + 1, session.count)), total: Double(session.count))
+                GlassProgressBar(value: Double(min(index + 1, session.count)), total: Double(session.count))
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 10)
             }
             ScrollView {
                 VStack(spacing: 12) {
@@ -231,7 +232,7 @@ struct QuizView: View {
                                 .foregroundColor(.secondary)
                                 .frame(width: 52, alignment: .leading)
                             TextField("填空", text: blankBinding(q, i))
-                                .textFieldStyle(.roundedBorder)
+                                .glassField(10)
                                 .disabled(revealed.contains(q.id))
                         }
                     }
@@ -239,9 +240,8 @@ struct QuizView: View {
             case .shortAnswer:
                 TextEditor(text: binding(q))
                     .frame(minHeight: 120)
-                    .padding(6)
-                    .background(store.pal.surface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .scrollContentBackground(.hidden)
+                    .glassField(10)
                     .disabled(revealed.contains(q.id))
             case .programming:
                 CodeAnswerView(code: binding(q), locked: revealed.contains(q.id),
@@ -391,21 +391,7 @@ struct QuizView: View {
 
     /// ④ 笔 / 橡皮切换按钮：选中高亮主题色。
     private func hwToolButton(_ t: HandwritingModel.Tool, icon: String, label: String) -> some View {
-        Button {
-            hand.tool = t
-        } label: {
-            Label(label, systemImage: icon)
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(hand.tool == t
-                                           ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                                           : AnyShapeStyle(.ultraThinMaterial)))
-                .overlay { Capsule().strokeBorder(Color.white.opacity(hand.tool == t ? 0.4 : 0.18), lineWidth: 1) }
-                .foregroundColor(hand.tool == t ? .white : .secondary)
-        }
-        .buttonStyle(GlassPressStyle(scale: 0.92))
+        GlassChip(text: label, on: hand.tool == t) { hand.tool = t }
     }
 
     /// ④ 粗细滑杆作用于当前工具：橡皮宽度或笔尖宽度。
@@ -414,20 +400,42 @@ struct QuizView: View {
                 set: { if hand.tool == .eraser { hand.eraserWidth = $0 } else { hand.penWidth = $0 } })
     }
 
+    /// 看解析后这个选项的批改态：0 中性 / 1 是正确答案 / 2 选错了。
+    private func optionState(_ q: Question, letter: Character, chosen: Bool) -> Int {
+        guard revealed.contains(q.id) else { return 0 }
+        let ans = q.answer.uppercased()
+        let isRight: Bool
+        if q.type == .judge {
+            isRight = ans == (letter == "A" ? "TRUE" : "FALSE")
+        } else {
+            isRight = ans.contains(letter)
+        }
+        if isRight { return 1 }
+        return chosen ? 2 : 0
+    }
+
     private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
-        Button {
+        let st = optionState(q, letter: letter, chosen: chosen)
+        let marked = chosen || st != 0
+        let accent: Color = st == 1 ? store.pal.ok : (st == 2 ? store.pal.bad : store.pal.primary)
+        let badgeColors: [Color] = st == 1 ? [store.pal.ok, store.pal.ok]
+            : (st == 2 ? [store.pal.bad, store.pal.bad] : [store.pal.gradStart, store.pal.gradEnd])
+        let fillColor: Color = chosen ? store.pal.primary.opacity(0.12)
+            : (st == 1 ? store.pal.ok.opacity(0.10)
+               : (st == 2 ? store.pal.bad.opacity(0.10) : store.pal.surface2))
+        return Button {
             choose(q, letter)
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Text(String(letter))
                     .font(.system(size: 13, weight: .bold))
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(chosen
-                                              ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                    .background(Circle().fill(marked
+                                              ? AnyShapeStyle(LinearGradient(colors: badgeColors,
                                                                              startPoint: .top, endPoint: .bottom))
                                               : AnyShapeStyle(store.pal.fill)))
-                    .shadow(color: chosen ? store.pal.primary.opacity(0.5) : .clear, radius: 5, y: 2)
-                    .foregroundColor(chosen ? .white : .primary)
+                    .shadow(color: marked ? accent.opacity(0.45) : Color.clear, radius: 5, y: 2)
+                    .foregroundColor(marked ? .white : .primary)
                 MarkupText(raw: text, size: store.settings.fontSize)
                     .foregroundColor(.primary)
                     .multilineTextAlignment(.leading)
@@ -437,12 +445,12 @@ struct QuizView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(chosen ? store.pal.primary.opacity(0.12) : store.pal.surface2)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(fillColor)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(chosen ? store.pal.primary : Color(.separator), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(marked ? accent : Color(.separator), lineWidth: marked ? 1.5 : 1)
             )
         }
         .buttonStyle(.plain)
@@ -521,8 +529,11 @@ struct QuizView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(store.pal.surface2)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(store.pal.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(store.pal.line, lineWidth: 1)
+        }
     }
 
     // MARK: 题号抽屉
@@ -540,8 +551,13 @@ struct QuizView: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .frame(width: 48, height: 40)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 8)
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .fill(cellColor(pair.element, current: pair.offset == index))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(pair.offset == index ? Color.white.opacity(0.5) : Color.clear,
+                                                      lineWidth: 1)
                                 )
                                 .foregroundColor(cellText(pair.element, current: pair.offset == index))
                         }
@@ -557,6 +573,7 @@ struct QuizView: View {
                     Button("关闭") { showNav = false }
                 }
             }
+            .environment(\.flowBG, false)
         }
     }
 
@@ -802,12 +819,6 @@ struct QuizView: View {
 struct Chip: View {
     var text: String
     var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Color(.tertiarySystemFill))
-            .foregroundColor(.secondary)
-            .clipShape(Capsule())
+        GlassTag(text: text)
     }
 }

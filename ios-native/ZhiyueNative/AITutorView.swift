@@ -220,7 +220,7 @@ struct AITutorView: View {
                 }
                 inputBar
             }
-            .background(store.pal.bg)
+            .pageBG()
             .navigationTitle(titleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

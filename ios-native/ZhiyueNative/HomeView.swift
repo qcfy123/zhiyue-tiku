@@ -115,6 +115,7 @@ struct HomeView: View {
             }
             .sheet(isPresented: $showImport) {
                 ImportView()
+                    .environment(\.flowBG, false)
             }
             .alert("删除这套试卷？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
                 Button("删除", role: .destructive) {
@@ -153,9 +154,9 @@ struct HomeView: View {
     private var subjectChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                subjectChip("全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
+                GlassChip(text: "全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
                 ForEach(store.allSubjects, id: \.self) { s in
-                    subjectChip(s, on: subjectFilter == s) { subjectFilter = s }
+                    GlassChip(text: s, on: subjectFilter == s) { subjectFilter = s }
                 }
             }
             .padding(.horizontal, 2)
@@ -163,52 +164,21 @@ struct HomeView: View {
         }
     }
 
-    private func subjectChip(_ t: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(t)
-                .font(.system(size: 12, weight: on ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.ultraThinMaterial)))
-                .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0.4 : 0.18), lineWidth: 1) }
-                .shadow(color: on ? store.pal.primary.opacity(0.4) : .clear, radius: 6, y: 2)
-                .foregroundColor(on ? .white : .secondary)
-        }
-        .buttonStyle(GlassPressStyle(scale: 0.92))
-    }
-
     private var statCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("自动批改 · 离线可用")
-                .font(.headline)
-                .foregroundColor(.white)
-            HStack(spacing: 0) {
-                statItem(String(store.papers.count), "试卷")
-                statItem(String(store.totalQuestions), "题目")
-                statItem(String(store.records.count), "做题次数")
-                statItem(String(format: "%.0f%%", store.accuracy * 100), "平均正确率")
-                statItem(String(store.wrong.count), "错题")
+        GlassHero {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("自动批改 · 离线可用")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                HStack(spacing: 0) {
+                    statItem(String(store.papers.count), "试卷")
+                    statItem(String(store.totalQuestions), "题目")
+                    statItem(String(store.records.count), "做题次数")
+                    statItem(String(format: "%.0f%%", store.accuracy * 100), "平均正确率")
+                    statItem(String(store.wrong.count), "错题")
+                }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.05), Color.white.opacity(0.18)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LinearGradient(colors: [Color.white.opacity(0.14), .clear],
-                                     startPoint: .top, endPoint: .center))
-        }
-        .shadow(color: store.pal.gradEnd.opacity(0.35), radius: 14, y: 6)
     }
 
     private func statItem(_ value: String, _ label: String) -> some View {
@@ -236,11 +206,11 @@ struct HomeView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            HStack(spacing: 10) {
-                if !paper.subject.isEmpty { tagChip(paper.subject) }
-                tagChip(String(paper.questions.count) + " 题")
-                tagChip("满分 " + String(format: "%.0f", paper.totalScore))
-                tagChip("建议 " + String(paper.duration) + " 分钟")
+            HStack(spacing: 6) {
+                if !paper.subject.isEmpty { GlassTag(text: paper.subject, tone: .primary) }
+                GlassTag(text: String(paper.questions.count) + " 题")
+                GlassTag(text: "满分 " + String(format: "%.0f", paper.totalScore))
+                GlassTag(text: "建议 " + String(paper.duration) + " 分钟")
             }
             typeBar(paper)
             if store.attempt(paper.id, "practice") != nil || store.attempt(paper.id, "exam") != nil {
@@ -260,27 +230,11 @@ struct HomeView: View {
         return HStack(spacing: 6) {
             ForEach(QType.allCases) { t in
                 if let n = counts[t], n > 0 {
-                    Text(t.short + " " + String(n))
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(store.pal.fill)
-                        .foregroundColor(.secondary)
-                        .clipShape(Capsule())
+                    GlassTag(text: t.short + " " + String(n))
                 }
             }
             Spacer(minLength: 0)
         }
-    }
-
-    private func tagChip(_ s: String) -> some View {
-        Text(s)
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(store.pal.primary.opacity(0.12))
-            .foregroundColor(store.pal.primary)
-            .clipShape(Capsule())
     }
 
     private var emptyCard: some View {
@@ -324,21 +278,14 @@ struct PaperDetailView: View {
                     if !paperNow.summary.isEmpty {
                         Text(paperNow.summary).font(.subheadline).foregroundColor(.secondary)
                     }
-                    HStack(spacing: 10) {
+                    HStack(spacing: 6) {
                         if !paperNow.subject.isEmpty {
-                            Text(paperNow.subject)
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(store.pal.primary.opacity(0.14)))
-                                .foregroundColor(store.pal.primary)
+                            GlassTag(text: paperNow.subject, tone: .primary)
                         }
-                        Text(String(paperNow.questions.count) + " 题")
-                        Text("满分 " + String(format: "%.0f", paperNow.totalScore))
-                        Text("建议 " + String(paperNow.duration) + " 分钟")
+                        GlassTag(text: String(paperNow.questions.count) + " 题")
+                        GlassTag(text: "满分 " + String(format: "%.0f", paperNow.totalScore))
+                        GlassTag(text: "建议 " + String(paperNow.duration) + " 分钟")
                     }
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
