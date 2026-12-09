@@ -37,7 +37,7 @@ enum GlassShader {
     static let ready: Bool = {
         guard let url = Bundle.main.url(forResource: "default", withExtension: "metallib"),
               let data = try? Data(contentsOf: url) else { return false }
-        for name in ["liquidLens", "glassEdge", "glassSheen"] {
+        for name in ["glassEdge", "glassSheen"] {
             if data.range(of: Data(name.utf8)) == nil { return false }
         }
         return true
@@ -54,20 +54,6 @@ struct GlassEdgeEffect: ViewModifier {
             content.colorEffect(ShaderLibrary.default.glassEdge(.boundingRect,
                                                                 .float(radius),
                                                                 .float(strength)))
-        } else {
-            content
-        }
-    }
-}
-
-/// 镜头折射：把镜头里的内容往中心拉，边缘弯折。
-struct LiquidLensEffect: ViewModifier {
-    var strength: CGFloat = 0.5
-
-    func body(content: Content) -> some View {
-        if GlassShader.ready {
-            content.distortionEffect(ShaderLibrary.default.liquidLens(.boundingRect, .float(strength)),
-                                     maxSampleOffset: CGSize(width: 48, height: 48))
         } else {
             content
         }

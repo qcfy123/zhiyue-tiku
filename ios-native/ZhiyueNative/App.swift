@@ -33,7 +33,7 @@ struct ZhiyueNativeApp: App {
 // MARK: - 标签栏与主界面共用状态
 
 /// 选中项 + 镜头位置。用引用类型而不是把 Int 传进 GlassTabBar：
-/// 手势闭包可能拿着旧的结构体副本，读 @Published / @State 永远是最新值，读普通存储属性不是。
+/// 手势回调可能拿着旧的结构体副本，读 @Published / @State 永远是最新值，读普通存储属性不是。
 final class TabState: ObservableObject {
     /// 当前选中的标签。
     @Published var tab: Int = 0
@@ -258,18 +258,6 @@ struct GlassTabBar: View {
     ]
     private var count: CGFloat { CGFloat(items.count) }
 
-    /// 一次按压的现场：起点、是否已判定长按、是否已经移动过（移动过就不算单击）。
-    @State private var press: Press? = nil
-
-    private struct Press {
-        var id = UUID()
-        var x0: CGFloat = 0
-        var y0: CGFloat = 0
-        var itemW: CGFloat = 1
-        var active = false
-        var moved = false
-    }
-
     var body: some View {
         GeometryReader { g in
             let itemW = g.size.width / count
@@ -279,8 +267,14 @@ struct GlassTabBar: View {
                     .frame(width: g.size.width, height: g.size.height)
                 lens(itemW: itemW, lensX: lensX, size: g.size)
             }
-            .coordinateSpace(name: "glassbar")
-            .gesture(barGesture(itemW: itemW))
+            .overlay {
+                TabGestureLayer(
+                    onLongPressBegan: { p in longPressBegan(at: p, itemW: itemW) },
+                    onLongPressChanged: { p in moveLens(to: p.x, itemW: itemW) },
+                    onLongPressEnded: { _ in longPressEnded() },
+                    onTap: { p in tap(at: p, itemW: itemW) }
+                )
+            }
             .onChange(of: tabs.tab) { _, newValue in
                 guard !tabs.dragging else { return }
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
@@ -311,7 +305,7 @@ struct GlassTabBar: View {
         }
     }
 
-    /// 镜头：玻璃本体 + 里面那份放大的标签内容（走 Metal 折射）。
+    /// 镜头：玻璃本体 + 里面那份放大的标签内容。
     private func lens(itemW: CGFloat, lensX: CGFloat, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         let lensCenterX = lensX + itemW / 2
@@ -335,93 +329,53 @@ struct GlassTabBar: View {
                 .scaleEffect(1.12, anchor: UnitPoint(x: lensCenterX / max(size.width, 1), y: 0.5))
                 .frame(width: itemW, height: size.height, alignment: .leading)
                 .clipShape(shape)
-                .modifier(LiquidLensEffect(strength: 0.55))
                 .offset(x: lensX)
                 .scaleEffect(tabs.lensScale)
                 .opacity(tabs.lensOpacity)
         }
     }
 
-    // MARK: - 手势状态机
-
-    private func barGesture(itemW: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named("glassbar"))
-            .onChanged { v in onChanged(v, itemW: itemW) }
-            .onEnded { v in onEnded(v, itemW: itemW) }
-    }
-
-    private func onChanged(_ v: DragGesture.Value, itemW: CGFloat) {
-        // 上一次按压被系统取消、没走 onEnded：起点对不上就丢掉残留状态，当成新的按压
-        if let old = press,
-           abs(v.startLocation.x - old.x0) > 1 || abs(v.startLocation.y - old.y0) > 1 {
-            press = nil
-        }
-        guard var p = press else {
-            var fresh = Press()
-            fresh.x0 = v.startLocation.x
-            fresh.y0 = v.startLocation.y
-            fresh.itemW = itemW
-            press = fresh
-            scheduleLongPress(fresh.id)
-            return
-        }
-        let dx = abs(v.location.x - p.x0)
-        let dy = abs(v.location.y - p.y0)
-        // 长按判定完成前手指就动了 → 这次不算长按（多半是想滑动或误触）
-        if !p.active && !p.moved && (dx > 8 || dy > 8) {
-            p.moved = true
-            press = p
-        }
-        if p.active {
-            moveLens(to: v.location.x, itemW: p.itemW)
-        }
-    }
-
-    private func onEnded(_ v: DragGesture.Value, itemW: CGFloat) {
-        guard let p = press else { return }
-        press = nil
-        if p.active {
-            // 松手：镜头弹回当前选中的标签
-            tabs.dragging = false
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
-                tabs.lensCenter = CGFloat(tabs.tab)
-            }
-            onDragEnd()
-        } else if !p.moved {
-            let idx = indexAt(x: v.location.x, itemW: itemW)
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
-                tabs.lensCenter = CGFloat(idx)
-            }
-            onTap(idx)
-        }
-    }
+    // MARK: - 手势状态机（由 TabGestureLayer 的 UIKit 识别器驱动）
 
     /// 按住约 0.2 秒没动 → 镜头从按点长出来，之后手指怎么动镜头都跟手。
-    private func scheduleLongPress(_ id: UUID) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            guard var p = press, p.id == id, !p.moved, !p.active else { return }
-            p.active = true
-            press = p
-            tabs.dragging = true
-            tabs.lensCenter = centerFor(x: p.x0, itemW: p.itemW)
-            let idx = indexAt(x: p.x0, itemW: p.itemW)
-            tabs.lastIndex = idx
-            // 镜头从按点长出：先无动画落到「小而透明」，下一拍再弹回正常尺寸
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) {
-                tabs.lensScale = 0.72
-                tabs.lensOpacity = 0
-            }
-            DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.7)) {
-                    tabs.lensScale = 1
-                    tabs.lensOpacity = 1
-                }
-            }
-            haptic(.medium)
-            if idx != tabs.tab { onCross(idx) }
+    private func longPressBegan(at p: CGPoint, itemW: CGFloat) {
+        tabs.dragging = true
+        tabs.lensCenter = centerFor(x: p.x, itemW: itemW)
+        let idx = indexAt(x: p.x, itemW: itemW)
+        tabs.lastIndex = idx
+        // 镜头从按点长出：先无动画落到「小而透明」，下一拍再弹回正常尺寸
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            tabs.lensScale = 0.72
+            tabs.lensOpacity = 0
         }
+        DispatchQueue.main.async {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.7)) {
+                tabs.lensScale = 1
+                tabs.lensOpacity = 1
+            }
+        }
+        haptic(.medium)
+        if idx != tabs.tab { onCross(idx) }
+    }
+
+    /// 松手：镜头弹回当前选中的标签。
+    private func longPressEnded() {
+        tabs.dragging = false
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+            tabs.lensCenter = CGFloat(tabs.tab)
+        }
+        onDragEnd()
+    }
+
+    /// 单击：镜头滑到被点的标签，主界面以该标签位置为锚点切换。
+    private func tap(at p: CGPoint, itemW: CGFloat) {
+        let idx = indexAt(x: p.x, itemW: itemW)
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+            tabs.lensCenter = CGFloat(idx)
+        }
+        onTap(idx)
     }
 
     /// 镜头跟手；镜头中心越过哪个标签，主界面立刻切到那个（一次拖动可以连切多个）。
@@ -451,5 +405,71 @@ struct GlassTabBar: View {
 
     private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
         UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+}
+
+// MARK: - 标签栏手势层
+
+/// 标签栏的手势层。这里用 UIKit 识别器而不是 SwiftUI 手势：
+/// SwiftUI 的 DragGesture 在手指完全不动时不一定立刻回调，靠它记按压起点会让
+/// 「按住 0.2 秒」永远等不到判定；UILongPressGestureRecognizer 的
+/// minimumPressDuration / allowableMovement 行为是确定的，按住、拖动、单击三种情况都能分开。
+struct TabGestureLayer: UIViewRepresentable {
+    /// 长按判定成功（镜头长出）。
+    var onLongPressBegan: (CGPoint) -> Void
+    /// 长按后的移动（镜头跟手）。
+    var onLongPressChanged: (CGPoint) -> Void
+    /// 长按结束 / 被系统取消（镜头弹回）。
+    var onLongPressEnded: (CGPoint) -> Void
+    /// 短按抬起（单击切换）。
+    var onTap: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator,
+                                                     action: #selector(Coordinator.longPress(_:)))
+        longPress.minimumPressDuration = 0.2
+        longPress.allowableMovement = 10
+        view.addGestureRecognizer(longPress)
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.tap(_:)))
+        // 长按一旦成立，单击必须失败；长按失败（0.2 秒内松手）才轮到单击
+        tap.require(toFail: longPress)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject {
+        var parent: TabGestureLayer
+
+        init(_ parent: TabGestureLayer) {
+            self.parent = parent
+        }
+
+        @objc func longPress(_ g: UILongPressGestureRecognizer) {
+            let p = g.location(in: g.view)
+            switch g.state {
+            case .began:
+                parent.onLongPressBegan(p)
+            case .changed:
+                parent.onLongPressChanged(p)
+            case .ended, .cancelled, .failed:
+                parent.onLongPressEnded(p)
+            default:
+                break
+            }
+        }
+
+        @objc func tap(_ g: UITapGestureRecognizer) {
+            guard g.state == .ended else { return }
+            parent.onTap(g.location(in: g.view))
+        }
     }
 }
