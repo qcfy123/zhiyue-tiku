@@ -12,7 +12,7 @@ import Foundation
 struct CRunOutcome {
     /// 合并输出文本（程序 stdout + 解释器报错 + stderr）
     let output: String
-    /// 退出码：0 正常；非 0 = 解释器报错/exit(n)；-1 超时；-2/-3 内部错误
+    /// 退出码：0 正常；非 0 = 解释器报错/exit(n)；-1 超时；-2/-3 内部错误；-4 遗留超时作业过多
     let exitCode: Int
     /// 是否超时（疑似死循环，工作线程已被放弃）
     let timedOut: Bool

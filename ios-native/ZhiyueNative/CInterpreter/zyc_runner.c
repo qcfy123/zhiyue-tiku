@@ -5,7 +5,9 @@
  *    解释程序的 printf 与 picoc 自身的报错（ProgramFail → pc->CStdOut）全部落入该文件。
  *  - 解释器在独立 pthread 上跑，主调线程每 20ms 轮询 done 标志；超时则 detach
  *    放弃该线程并返回超时（Job 结构故意泄漏，避免 use-after-free）。
- *  - gLastJob 保证上一个（可能仍在死循环的）运行结束前拒绝新的运行。 */
+ *  - 超时不会永久锁死：放弃的作业转入 gAbandoned，跑完后自动回收，后续运行照常进行；
+ *    同时最多容忍 ZYC_MAX_ABANDONED 个遗留线程，超过就明确报错让用户重启。
+ *  - gLastJob 只在单次运行的等待窗口内有效，用于防重入。 */
 #include "zyc_runner.h"
 #include "picoc/picoc.h"
 #include "picoc/interpreter.h"
@@ -28,8 +30,29 @@ typedef struct ZycJobStruct {
 } ZycJob;
 
 static pthread_mutex_t gRunLock = PTHREAD_MUTEX_INITIALIZER;
-static ZycJob *gLastJob = NULL;         /* 上一次运行的 Job（泄漏保留，用于死循环互斥） */
+static ZycJob *gLastJob = NULL;         /* 当前作业（正常结束后清空） */
 static char gInPath[1024], gOutPath[1024], gErrPath[1024];
+
+/* 超时被放弃、但线程可能仍在跑的作业。只保留引用供事后回收，
+ * 绝不 free 正在执行的作业（worker 还会写 job->done）。 */
+#define ZYC_MAX_ABANDONED 3
+static ZycJob *gAbandoned[ZYC_MAX_ABANDONED];
+static int gAbandonedCount = 0;
+
+/* 回收已经自己跑完的放弃作业；否则超时一次就永久不能再运行。 */
+static void zycReapAbandoned(void) {
+    int i = 0;
+    while (i < gAbandonedCount) {
+        if (gAbandoned[i]->done) {
+            free(gAbandoned[i]->src);
+            free(gAbandoned[i]);
+            gAbandoned[i] = gAbandoned[gAbandonedCount - 1];
+            gAbandonedCount--;
+        } else {
+            i++;
+        }
+    }
+}
 
 static void zycPaths(void) {
     const char *tmp = getenv("TMPDIR");
@@ -112,10 +135,17 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
     if (timeoutMs <= 0) timeoutMs = 8000;
 
     pthread_mutex_lock(&gRunLock);
+    zycReapAbandoned();
     if (gLastJob != NULL && !gLastJob->done) {
         pthread_mutex_unlock(&gRunLock);
         r.exitCode = -3;
-        r.output = strdup("上一次运行仍未结束（可能存在死循环），请等待或重启 App 后再试。");
+        r.output = strdup("上一次运行仍未结束，请稍后再试。");
+        return r;
+    }
+    if (gAbandonedCount >= ZYC_MAX_ABANDONED) {
+        pthread_mutex_unlock(&gRunLock);
+        r.exitCode = -4;
+        r.output = strdup("已有多次运行超时仍占用解释器，请完全退出并重启 App 后再试。");
         return r;
     }
 
@@ -160,11 +190,18 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
     }
 
     if (!job->done) {
-        /* 超时：放弃（detach）线程；Job/src 故意泄漏——worker 稍后仍会写它们，安全 */
+        /* 超时：不做 pthread_cancel（可能打断 stdio 锁导致后续死锁），只 detach 并放弃。
+           job/src 故意泄漏——worker 稍后仍会写它们，由 zycReapAbandoned 在其跑完后回收。
+           把 stdout/stderr 指向 /dev/null，避免遗留线程的输出混进下一次运行。 */
         pthread_detach(th);
+        if (gAbandonedCount < ZYC_MAX_ABANDONED) gAbandoned[gAbandonedCount++] = job;
+        gLastJob = NULL;
+        freopen("/dev/null", "w", stdout);
+        freopen("/dev/null", "w", stderr);
         r.timedOut = 1;
         r.exitCode = -1;
-        r.output = strdup("⏱ 运行超时：程序可能存在死循环或计算量过大，已停止等待。\n修改代码后可再次运行。");
+        r.output = strdup("⏱ 运行超时：程序可能存在死循环或计算量过大，已停止等待。\n"
+                          "程序可能仍在后台运行；修改代码后可以直接再次点「测试运行」。");
         pthread_mutex_unlock(&gRunLock);
         return r;
     }
