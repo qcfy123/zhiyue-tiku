@@ -10,18 +10,16 @@ struct AIHubView: View {
     var body: some View {
         Group {
             if store.sessions.isEmpty {
-                emptyView
+                GlassEmptyState(icon: "sparkles",
+                                title: "还没有 AI 会话",
+                                hint: "在题目里点「AI 讲解」发起提问，或点右上角新建自由会话。\n对话自动保存，随时回来接着聊。",
+                                actionTitle: "新建会话") { startFree() }
+                    .padding(16)
             } else {
                 List {
                     ForEach(store.sessions) { s in
-                        NavigationLink {
-                            destination(for: s)
-                        } label: {
-                            row(s)
-                        }
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        NavigationLink { destination(for: s) } label: { row(s) }
+                            .glassListRow(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                     }
                     .onDelete(perform: deleteSessions)
                 }
@@ -34,12 +32,7 @@ struct AIHubView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    newFreeId = store.newFreeChatId()
-                    newFree = true
-                } label: {
-                    Label("新建会话", systemImage: "square.and.pencil")
-                }
+                GlassIconButton(system: "square.and.pencil") { startFree() }
             }
         }
         .navigationDestination(isPresented: $newFree) {
@@ -49,55 +42,13 @@ struct AIHubView: View {
 
     // MARK: - 子视图
 
-    private var emptyView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 44))
-                .foregroundStyle(
-                    LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                )
-            Text("还没有 AI 会话")
-                .font(.headline)
-            Text("在题目里点「AI 讲解」发起提问，或点右上角 ✏️ 新建自由会话。\n对话自动保存，随时回来接着聊。")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 36)
-            Button {
-                newFreeId = store.newFreeChatId()
-                newFree = true
-            } label: {
-                Label("新建会话", systemImage: "square.and.pencil")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 11)
-                    .background(
-                        LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                                       startPoint: .leading, endPoint: .trailing)
-                    )
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
-                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 1) }
-                    .shadow(color: store.pal.primary.opacity(0.4), radius: 10, y: 4)
-            }
-            .buttonStyle(GlassPressStyle())
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     private func row(_ s: ChatSession) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(s.kind == "free"
-                          ? store.pal.gradStart.opacity(0.18)
-                          : store.pal.primary.opacity(0.14))
-                    .frame(width: 40, height: 40)
-                Image(systemName: s.kind == "free" ? "bubble.left.and.bubble.right" : "book.closed")
-                    .font(.system(size: 17))
-                    .foregroundColor(store.pal.primary)
-            }
+            Image(systemName: s.kind == "free" ? "bubble.left.and.bubble.right" : "book.closed")
+                .font(.system(size: 17))
+                .foregroundColor(store.pal.primary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(store.pal.primary.opacity(0.14)))
             VStack(alignment: .leading, spacing: 3) {
                 Text(rowTitle(s))
                     .font(.subheadline.weight(.medium))
@@ -132,6 +83,11 @@ struct AIHubView: View {
     }
 
     // MARK: - 动作
+
+    private func startFree() {
+        newFreeId = store.newFreeChatId()
+        newFree = true
+    }
 
     /// 找回会话对应的题目：优先用存下来的快照，老数据按 key 里的题号去题库/错题集找。
     private func resolve(_ s: ChatSession) -> Question? {

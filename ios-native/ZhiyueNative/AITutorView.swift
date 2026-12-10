@@ -225,15 +225,11 @@ struct AITutorView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") { dismiss() }
+                    GlassIconButton(system: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        confirmClear = true
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .disabled(model.bubbles.isEmpty)
+                    GlassIconButton(system: "trash") { confirmClear = true }
+                        .disabled(model.bubbles.isEmpty)
                 }
             }
             .alert("清空本对话？", isPresented: $confirmClear) {
@@ -283,7 +279,8 @@ struct AITutorView: View {
     }
 
     private func bubble(_ b: AITutor.Bubble) -> some View {
-        HStack(spacing: 0) {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return HStack(spacing: 0) {
             if b.mine { Spacer(minLength: 44) }
             Text(b.text.isEmpty ? " " : b.text)
                 .font(.system(size: 15))
@@ -291,21 +288,17 @@ struct AITutorView: View {
                 .foregroundColor(b.failed ? store.pal.bad : (b.mine ? .white : .primary))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(b.mine
-                              ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                              : AnyShapeStyle(store.pal.primary.opacity(0.10)))
+                .background {
+                    shape.fill(b.mine
+                               ? AnyShapeStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                               : AnyShapeStyle(store.pal.primary.opacity(0.10)))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    LinearGradient(colors: [Color.white.opacity(b.mine ? 0.45 : (store.pal.dark ? 0.30 : 0.55)),
-                                                            Color.white.opacity(0.06)],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                            shape.strokeBorder(Color.white.opacity(b.mine ? 0.45 : (store.pal.dark ? 0.30 : 0.55)),
+                                               lineWidth: 1)
                         }
                         .shadow(color: Color.black.opacity(store.pal.dark ? 0.30 : 0.08), radius: 6, y: 2)
-                )
+                }
                 .contextMenu {
                     Button {
                         UIPasteboard.general.string = b.text
@@ -322,21 +315,19 @@ struct AITutorView: View {
         HStack(spacing: 8) {
             TextField("继续追问…", text: $model.input, axis: .vertical)
                 .lineLimit(1...4)
-                .padding(10)
-                .background(store.pal.primary.opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(store.pal.dark ? 0.22 : 0.5), lineWidth: 1)
-                }
+                .glassField(12)
             Button {
                 model.send(model.input)
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 31))
-                    .foregroundStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                                                    startPoint: .top, endPoint: .bottom))
-                    .shadow(color: store.pal.primary.opacity(0.4), radius: 6, y: 2)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background {
+                        Circle().fill(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                     startPoint: .top, endPoint: .bottom))
+                            .overlay { Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 1) }
+                    }
             }
             .buttonStyle(GlassPressStyle(scale: 0.88))
             .disabled(model.busy || model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

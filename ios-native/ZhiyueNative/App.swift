@@ -259,18 +259,7 @@ struct RootView: View {
                     .foregroundColor(.primary)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
-                    .background {
-                        ZStack {
-                            Capsule().fill(store.pal.primary.opacity(max(store.pal.glass.tint, 0.14)))
-                            Capsule().fill(LinearGradient(colors: [Color.white.opacity(store.pal.glass.top),
-                                                                  Color.white.opacity(0)],
-                                                          startPoint: .top, endPoint: .center))
-                        }
-                        .overlay {
-                            Capsule().strokeBorder(Color.white.opacity(store.pal.glass.rim), lineWidth: 1)
-                        }
-                        .shadow(color: Color.black.opacity(store.pal.glass.shadow), radius: 14, x: 0, y: 6)
-                    }
+                    .glassBar(999)
                     .padding(.bottom, store.tabBarHidden ? 24 : 108)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
