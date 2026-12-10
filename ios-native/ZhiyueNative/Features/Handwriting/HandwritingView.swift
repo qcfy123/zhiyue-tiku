@@ -56,12 +56,12 @@ final class HandwritingModel {
     }
 
     var draftData: Data? {
-        guard let d = try? draft.dataRepresentation(), !d.isEmpty else { return nil }
-        return d
+        let d = draft.dataRepresentation()
+        return d.isEmpty ? nil : d
     }
     var answerData: Data? {
-        guard let d = try? answer.dataRepresentation(), !d.isEmpty else { return nil }
-        return d
+        let d = answer.dataRepresentation()
+        return d.isEmpty ? nil : d
     }
 
     func restore(draft dData: Data?, answer aData: Data?) {
@@ -129,6 +129,8 @@ struct HandwritingCanvas: UIViewRepresentable {
         let model: HandwritingModel
         private var toolsShown = false
         private var lastRevision = 0
+        /// 每个画布配自己的工具条：按窗口共享的 shared(for:) 自 iOS 14 起已废弃。
+        private let picker = PKToolPicker()
 
         init(model: HandwritingModel) {
             self.model = model
@@ -170,10 +172,9 @@ struct HandwritingCanvas: UIViewRepresentable {
 
         /// 画布成为第一响应者时系统笔工具条浮出；只成功挂一次。
         func activateTools() {
-            guard !toolsShown, let canvas, let window = canvas.window else { return }
-            let picker = PKToolPicker.shared(for: window)
-            picker?.addObserver(canvas)
-            picker?.setVisible(true, forFirstResponder: canvas)
+            guard !toolsShown, let canvas, canvas.window != nil else { return }
+            picker.addObserver(canvas)
+            picker.setVisible(true, forFirstResponder: canvas)
             if canvas.becomeFirstResponder() { toolsShown = true }
         }
 
