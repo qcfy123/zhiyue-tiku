@@ -133,7 +133,7 @@
         ├── CRunner.swift          # picoc Swift 封装（async, 单例串行队列）
         ├── HandwritingView.swift  # PencilKit 双画布（草稿 / 答题）+ 平移缩放
         ├── Markup.swift           # 题库 HTML 标记 → 纯文本（上下标、实体解码、表格）
-        ├── Theme.swift            # 12 套 Palette + 环境值 + 页面背景 + TabBar 偏好值
+        ├── Theme.swift            # 12 套 Palette + 环境值 + 页面背景
         ├── Glass.swift            # 液态玻璃视觉基建（卡片 / 条 / CTA / 胶囊 / 顶栏）
         ├── FlowBackground.swift   # 流动背景（三个漂移光斑）+ ScreenBackdrop 整屏垫底
         ├── SplashView.swift       # 启动页翻书动画
@@ -416,7 +416,7 @@ struct Payload: Codable {
 - `switchToken` 防过期回调：延时回调前比较 token，过期直接 return
 - `reduceMotion` 开启时不做滑动，直接换内容
 - **Toast 涟漪**：store.toastMsg 变化时页面倾身 + 白色扩散圈
-- TabBarHiddenKey 偏好值：练习/考试页设 true 隐藏标签栏
+- `store.tabBarHidden` 显式标志（1.2.8 起）：QuizView 在 `onAppear` 置 true、`onDisappear` 置 false，根视图读它决定是否渲染标签栏
 
 ### 7.3 TabState（引用类型 + @Published）
 
@@ -1185,7 +1185,7 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 
 - **导航栏背景**：必须在 `@main init()` 里设，App 内改 `.toolbarBackground(.hidden, for: .navigationBar)` 要放在 `.pageBG()` 里才能生效
 - **NavigationStack + 常驻 ZStack 内容**：四个标签页用 opacity/hitTesting 切换而不是 NavigationLink，这样各页的 NavigationStack 状态不会被清空
-- **偏好值（PreferenceKey）往上传**：环境值只往下传；练习/考试页用 `.preference(key: TabBarHiddenKey.self, value: true)` 通知根视图隐藏标签栏
+- **偏好值（PreferenceKey）从 push 出来的页面往上传不可靠**：1.2.6 曾用 `.preference(key: TabBarHiddenKey.self, value: true)` 让练习/考试页通知根视图收起标签栏，但根视图收不到（练习页是「题库 → 试卷详情 → 练习模式」两层 `navigationDestination` push 的），标签栏一直没收起。1.2.8 改成显式状态 `Store.tabBarHidden`，由 QuizView 在 `onAppear`/`onDisappear` 里直接置位。**需要跨层级往上传 UI 状态时别用偏好值，用 ObservableObject 标志**
 
 ### 19.2 picoc 线程安全
 
