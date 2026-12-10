@@ -22,22 +22,8 @@ struct ImportView: View {
                     }
 
                     GlassGroup(title: "从「文件」App 选择") {
-                        GlassBlock {
-                            Button {
-                                showFilePicker = true
-                            } label: {
-                                Label("选择 JSON 或 CSV 文件", systemImage: "folder")
-                                    .font(.subheadline)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(store.pal.primary)
-                        }
-                        GlassBlock(divider: false) {
-                            Text("支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
+                        GlassActionRow(icon: "folder", title: "选择 JSON 或 CSV 文件") { showFilePicker = true }
+                        GlassNote(text: "支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
                     }
 
                     GlassGroup(title: "粘贴文本导入") {
@@ -55,25 +41,16 @@ struct ImportView: View {
                                 Button("按 CSV 导入") { runCSV() }
                                     .buttonStyle(GlassCTAStyle(prominent: false))
                                 Spacer()
-                                Button("清空") { text = "" }
-                                    .foregroundColor(.secondary)
+                                GlassSmallButton(title: "清空") { text = "" }
                             }
                         }
                     }
 
                     GlassGroup(title: "示例") {
-                        GlassBlock(divider: false) {
-                            Button {
-                                for p in SampleBank.papers() { store.addPaper(p) }
-                                store.toast("已载入 2 套示例试卷")
-                                dismiss()
-                            } label: {
-                                Label("载入内置示例题库", systemImage: "sparkles")
-                                    .font(.subheadline)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(store.pal.primary)
+                        GlassActionRow(icon: "sparkles", title: "载入内置示例题库", divider: false) {
+                            for p in SampleBank.papers() { store.addPaper(p) }
+                            store.toast("已载入 2 套示例试卷")
+                            dismiss()
                         }
                     }
                 }
@@ -84,7 +61,7 @@ struct ImportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") { dismiss() }
+                    GlassIconButton(system: "xmark") { dismiss() }
                 }
             }
             .fileImporter(isPresented: $showFilePicker,
