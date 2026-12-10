@@ -97,8 +97,8 @@ private struct HomePage: View {
             .scrollContentBackground(.hidden)
             .pageBG()
             .navigationTitle("智阅题库")
-            .navigationDestination(isPresented: Binding(get: { navPaper != nil }, set: { if !$0 { navPaper = nil } })) {
-                if let p = navPaper { PaperDetailView(paper: p) }
+            .navigationDestination(item: $navPaper) { p in
+                PaperDetailView(paper: p)
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -109,11 +109,10 @@ private struct HomePage: View {
                         }
                         .foregroundStyle(LinearGradient(colors: [pal.gradStart, pal.gradEnd],
                                                         startPoint: .leading, endPoint: .trailing))
-                        .glassPill()
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    GlassIconButton(system: "square.and.arrow.down") { showImport = true }
+                    GlassIconButton(system: "square.and.arrow.down", inToolbar: true) { showImport = true }
                 }
             }
             .sheet(isPresented: $showImport) {
@@ -216,8 +215,6 @@ private struct PaperDetailPage: View {
     @State private var vm: PaperDetailViewModel
     @Environment(\.pal) private var pal
     @Environment(\.dismiss) private var dismiss
-    @State private var startPractice = false
-    @State private var startExam = false
     @State private var confirmDelete = false
 
     @MainActor
@@ -239,14 +236,20 @@ private struct PaperDetailPage: View {
                 .padding(16)
                 .glassCard(14)
 
-                Button { startPractice = true } label: {
+                // 用 NavigationLink 而不是「按钮改状态 + navigationDestination」：
+                // 推入由链接自己驱动，不依赖任何绑定，链路最短。
+                NavigationLink {
+                    QuizView(paper: vm.paper, mode: "practice")
+                } label: {
                     Label(vm.hasAttempt("practice") ? "继续练习（有已保存进度）" : "开始练习（即时判分 + 解析）",
                           systemImage: "pencil.and.outline")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(GlassCTAStyle(prominent: true))
 
-                Button { startExam = true } label: {
+                NavigationLink {
+                    QuizView(paper: vm.paper, mode: "exam")
+                } label: {
                     Label(vm.hasAttempt("exam") ? "继续考试（有已保存进度）" : "开始考试（限时 + 交卷统一判分）",
                           systemImage: "timer")
                         .frame(maxWidth: .infinity)
@@ -288,12 +291,6 @@ private struct PaperDetailPage: View {
         .pageBG()
         .navigationTitle("试卷详情")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $startPractice) {
-            QuizView(paper: vm.paper, mode: "practice")
-        }
-        .navigationDestination(isPresented: $startExam) {
-            QuizView(paper: vm.paper, mode: "exam")
-        }
         .alert("确认删除？", isPresented: $confirmDelete) {
             Button("删除", role: .destructive) {
                 vm.deletePaper()

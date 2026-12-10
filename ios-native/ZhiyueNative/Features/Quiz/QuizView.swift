@@ -394,7 +394,7 @@ private struct QuizStage: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    GlassIconButton(system: "xmark") { vm.showNav = false }
+                    GlassIconButton(system: "xmark", inToolbar: true) { vm.showNav = false }
                 }
             }
             .environment(\.flowBG, false)

@@ -79,7 +79,7 @@ private struct RecordsContent: View {
                     ResultView(record: rec, onDone: { detail = nil })
                         .toolbar {
                             ToolbarItem(placement: .navigationBarLeading) {
-                                GlassIconButton(system: "xmark") { detail = nil }
+                                GlassIconButton(system: "xmark", inToolbar: true) { detail = nil }
                             }
                         }
                 }

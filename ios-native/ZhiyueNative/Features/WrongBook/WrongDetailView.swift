@@ -107,10 +107,11 @@ private struct WrongDetailContent: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    GlassIconButton(system: "xmark") { dismiss() }
+                    GlassIconButton(system: "xmark", inToolbar: true) { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    GlassIconButton(system: vm.item.mastered ? "checkmark.circle.fill" : "checkmark.circle") {
+                    GlassIconButton(system: vm.item.mastered ? "checkmark.circle.fill" : "checkmark.circle",
+                                    inToolbar: true) {
                         vm.toggleMastered()
                         dismiss()
                     }

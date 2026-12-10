@@ -36,8 +36,8 @@ struct ThemePickerView: View {
             ThemeSwatch(pal: p, selected: on)
                 .padding(10)
                 .frame(maxWidth: .infinity)
-                .glassEffect(on ? .regular.tint(p.primary.opacity(0.18)).interactive()
-                                : .regular.interactive(),
+                .glassEffect(on ? .regular.tint(p.primary.opacity(0.18))
+                                : .regular,
                              in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(GlassPressStyle())

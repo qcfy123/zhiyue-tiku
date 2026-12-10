@@ -93,7 +93,7 @@ private struct SettingsPage: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    GlassIconButton(system: "xmark") { vm.showModels = false }
+                    GlassIconButton(system: "xmark", inToolbar: true) { vm.showModels = false }
                 }
             }
         }

@@ -94,7 +94,6 @@ private struct WrongBookContent: View {
                     if vm.hasWrong {
                         Button(vm.selecting ? "取消" : "选择") { vm.toggleSelecting() }
                             .font(.footnote.weight(.semibold))
-                            .glassPill()
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -113,7 +112,6 @@ private struct WrongBookContent: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 15, weight: .semibold))
-                            .glassPill()
                     }
                 }
             }
@@ -121,11 +119,8 @@ private struct WrongBookContent: View {
                 WrongDetailView(item: item)
                     .environment(\.flowBG, false)
             }
-            .navigationDestination(isPresented: Binding(get: { vm.redoPaper != nil },
-                                                        set: { if !$0 { vm.redoPaper = nil } })) {
-                if let p = vm.redoPaper {
-                    QuizView(paper: p, mode: "practice")
-                }
+            .navigationDestination(item: $vm.redoPaper) { p in
+                QuizView(paper: p, mode: "practice")
             }
         }
     }

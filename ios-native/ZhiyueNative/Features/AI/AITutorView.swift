@@ -60,10 +60,10 @@ private struct AITutorContent: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    GlassIconButton(system: "xmark") { dismiss() }
+                    GlassIconButton(system: "xmark", inToolbar: true) { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    GlassIconButton(system: "trash") { confirmClear = true }
+                    GlassIconButton(system: "trash", inToolbar: true) { confirmClear = true }
                         .disabled(vm.bubbles.isEmpty)
                 }
             }
@@ -181,7 +181,7 @@ private struct AITutorContent: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 36, height: 36)
-                        .glassEffect(.regular.tint(pal.primary).interactive(), in: Circle())
+                        .glassEffect(.regular.tint(pal.primary), in: Circle())
                 }
                 .buttonStyle(GlassPressStyle(scale: 0.88))
                 .disabled(vm.busy || vm.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

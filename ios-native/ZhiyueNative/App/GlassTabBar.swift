@@ -14,9 +14,8 @@ final class TabState {
     var lensCenter: CGFloat = 0
     /// 正在长按拖动（镜头跟手，不走弹性动画）。
     var dragging = false
-    /// 镜头长出动画。
+    /// 镜头放大量：1 = 常态，长按拖动时放大。动画挂在视图上，改这里就弹。
     var lensScale: CGFloat = 1
-    var lensOpacity: Double = 1
     /// 拖动中镜头最近一次落在的标签，用来判断是否越界。
     @ObservationIgnored var lastIndex: Int = -1
     /// 拖动速度（点 / 秒，已做平滑）：滑得越快，转场越短。
@@ -97,6 +96,10 @@ struct GlassTabBar: View {
     }
 
     /// 镜头：主题色玻璃本体 + 里面那份放大的标签内容。
+    ///
+    /// 放大量由 `tabs.lensScale` 驱动，动画挂在视图上（`.animation(_:value:)`）。
+    /// 手势回调里「先无动画落到小尺寸、下一拍再弹回」的两段式写法会被 SwiftUI 合并成一帧，
+    /// 长按时就只看得到镜头左右跟手、看不到放大。
     private func lens(itemW: CGFloat, lensX: CGFloat, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         let lensCenterX = lensX + itemW / 2
@@ -108,7 +111,6 @@ struct GlassTabBar: View {
                 .shadow(color: pal.primary.opacity(0.35), radius: 12, x: 0, y: 4)
                 .offset(x: lensX)
                 .scaleEffect(tabs.lensScale)
-                .opacity(tabs.lensOpacity)
 
             row(highlight: true)
                 .frame(width: size.width, height: size.height)
@@ -119,13 +121,13 @@ struct GlassTabBar: View {
                 .clipShape(shape)
                 .offset(x: lensX)
                 .scaleEffect(tabs.lensScale)
-                .opacity(tabs.lensOpacity)
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.68), value: tabs.lensScale)
     }
 
     // MARK: - 手势状态机（由 TabGestureLayer 的 UIKit 识别器驱动）
 
-    /// 按住约 0.2 秒没动 → 镜头从按点长出来，之后手指怎么动镜头都跟手。
+    /// 按住约 0.2 秒没动 → 镜头在按点放大，之后手指怎么动镜头都跟手。
     private func longPressBegan(at p: CGPoint, itemW: CGFloat) {
         tabs.dragging = true
         tabs.dragSpeed = 0
@@ -134,28 +136,18 @@ struct GlassTabBar: View {
         tabs.lensCenter = centerFor(x: p.x, itemW: itemW)
         let idx = indexAt(x: p.x, itemW: itemW)
         tabs.lastIndex = idx
-        // 镜头从按点长出：先无动画落到「小而透明」，下一拍再弹回正常尺寸
-        var t = Transaction()
-        t.disablesAnimations = true
-        withTransaction(t) {
-            tabs.lensScale = 0.72
-            tabs.lensOpacity = 0
-        }
-        DispatchQueue.main.async {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.7)) {
-                tabs.lensScale = 1
-                tabs.lensOpacity = 1
-            }
-        }
+        // 镜头放大：动画由视图上的 .animation(_:value:) 负责，这里只改值
+        tabs.lensScale = 1.22
         haptic(.medium)
         if idx != tabs.tab { onCross(idx) }
     }
 
-    /// 松手：镜头弹回当前选中的标签。
+    /// 松手：镜头缩回原尺寸并弹回当前选中的标签。
     private func longPressEnded() {
         tabs.dragging = false
         tabs.dragSpeed = 0
         tabs.lastTime = 0
+        tabs.lensScale = 1
         withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
             tabs.lensCenter = CGFloat(tabs.tab)
         }
@@ -236,7 +228,8 @@ struct TabGestureLayer: UIViewRepresentable {
         let longPress = UILongPressGestureRecognizer(target: context.coordinator,
                                                      action: #selector(Coordinator.longPress(_:)))
         longPress.minimumPressDuration = 0.2
-        longPress.allowableMovement = 10
+        // 手指按住时难免晃一下：容差给宽一点，不然长按会失败、落到单击上，镜头就跳一下
+        longPress.allowableMovement = 20
         view.addGestureRecognizer(longPress)
         let tap = UITapGestureRecognizer(target: context.coordinator,
                                          action: #selector(Coordinator.tap(_:)))
