@@ -8,6 +8,11 @@ on:
       - '.github/workflows/build-legacy-ipa.yml'
   workflow_dispatch:
 
+# 同一分支上后一次推送会顶掉前一次还没跑起来的任务，避免排队堆积
+concurrency:
+  group: legacy-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: 打包未签名 IPA（旧版 · iOS 12）
