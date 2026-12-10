@@ -174,7 +174,8 @@ private struct SettingsPage: View {
     private var handGroup: some View {
         GlassGroup(title: "手写板") {
             GlassToggleRow(label: "仅用 Apple Pencil 书写（手指滑动平移画布）",
-                           isOn: $vm.draft.handPenOnly, divider: false)
+                           isOn: Binding(get: { vm.draft.handPenOnly }, set: { vm.setHandPenOnly($0) }),
+                           divider: false)
         }
     }
 

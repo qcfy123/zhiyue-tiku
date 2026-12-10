@@ -104,6 +104,13 @@ final class SettingsViewModel {
         store.save()
     }
 
+    /// 手写板「仅用 Apple Pencil」：改了立刻落库，不等「保存」——做题页要马上按它切换书写方式。
+    func setHandPenOnly(_ on: Bool) {
+        draft.handPenOnly = on
+        store.settings.handPenOnly = on
+        store.save()
+    }
+
     // MARK: - 错题集
 
     func clearMastered() {
