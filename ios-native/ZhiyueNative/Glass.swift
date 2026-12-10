@@ -146,14 +146,17 @@ struct GlassPressStyle: ButtonStyle {
 /// 主行动按钮（CTA）：主题渐变胶囊 + 顶部高光 + 按压缩放。
 struct GlassCTAStyle: ButtonStyle {
     @Environment(\.pal) private var pal
+    @Environment(\.isEnabled) private var enabled
     var prominent: Bool = true
+    /// 小号：工具条 / 判分卡 / 同步按钮用。
+    var compact: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
             .foregroundColor(prominent ? .white : pal.primary)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 11)
+            .padding(.horizontal, compact ? 12 : 20)
+            .padding(.vertical, compact ? 7 : 11)
             .background {
                 if prominent {
                     Capsule()
@@ -184,6 +187,7 @@ struct GlassCTAStyle: ButtonStyle {
                 }
             }
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .opacity(enabled ? 1 : 0.45)
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
@@ -191,6 +195,7 @@ struct GlassCTAStyle: ButtonStyle {
 /// 小圆形玻璃按钮（工具条/悬浮动作用）。
 struct GlassCircleButtonStyle: ButtonStyle {
     @Environment(\.pal) private var pal
+    @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -203,6 +208,7 @@ struct GlassCircleButtonStyle: ButtonStyle {
                     .shadow(color: Color.black.opacity(pal.dark ? 0.35 : 0.12), radius: 8, x: 0, y: 3)
             }
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .opacity(enabled ? 1 : 0.4)
             .animation(.spring(response: 0.3, dampingFraction: 0.55), value: configuration.isPressed)
     }
 }
