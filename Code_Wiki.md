@@ -1,6 +1,6 @@
 # 智阅题库 (Zhiyue Tiku) · Code Wiki
 
-> 版本：v1.2.6 · 原生 SwiftUI + 内嵌 picoc C 解释器 · 最低 iOS 17.0
+> 版本：v1.3.0 · 原生 SwiftUI + 内嵌 picoc C 解释器 · 最低 iOS 26.0
 
 ---
 
@@ -35,7 +35,7 @@
 | 形态 | 位置 | 技术栈 | 用途 |
 | --- | --- | --- | --- |
 | 浏览器版 | `自动批改网页.html` | 单文件 HTML/CSS/JS（零依赖） | 电脑/任意浏览器打开即跑 |
-| iOS 原生版 | `ios-native/` | SwiftUI + Swift 5.0 + Metal + PencilKit + picoc C 解释器 | iPhone/iPad App |
+| iOS 原生版 | `ios-native/` | SwiftUI（iOS 26 官方 Liquid Glass）+ Swift 5.0 + Observation + PencilKit + picoc C 解释器 | iPhone/iPad App |
 
 原生版是唯一出包产物（Bundle ID `com.zhiyue.tiku`），网页版功能与它对齐。本 Wiki 聚焦于 SwiftUI 原生版。
 
@@ -47,7 +47,7 @@
 - 错题集（自动收集 + 手动添加 + 按题型归档 + 错题重做）
 - AI 辅导：流式 SSE 讲解、填空/大题 AI 复核、AI 同类题生成（三种接口格式）
 - WebDAV 云同步（坚果云 / 群晖 / Nextcloud 等）
-- 12 套主题 + 液态玻璃视觉 + Metal 着色器
+- 12 套主题 + 官方 Liquid Glass 液态玻璃视觉
 
 ---
 
@@ -57,40 +57,55 @@
 
 | 类别 | 技术 |
 | --- | --- |
-| UI | SwiftUI（iOS 17.0+） |
+| UI | SwiftUI（iOS 26.0+），界面一律用官方 Liquid Glass：`glassEffect(_:in:)`、`Glass.regular / .clear / .tint(_:) / .interactive()`、`GlassEffectContainer(spacing:)` |
+| 状态 | Observation 框架（`@Observable` / `@Environment(AppStore.self)` / `@Bindable`） |
+| 架构 | MVVM：全局数据源 `AppStore` + 每页一个 `@MainActor @Observable` ViewModel，视图只排版与绑定 |
 | 数据源 | Swift Concurrency (`async/await`, `withCheckedContinuation`) |
 | 持久化 | Foundation JSONEncoder/JSONDecoder（本地 `data.json`）、系统钥匙串（Security.framework） |
 | 网络 | URLSession（原生 SSE 直连，不走 WKWebView） |
-| 图形 | SwiftUI Metal Shader (`colorEffect`)、PencilKit（手写） |
+| 图形 | PencilKit（手写画布）；玻璃质感全部由系统提供，项目里没有自绘着色器 |
 | C 解释器 | [picoc](https://github.com/zsdev/picoc)（内嵌 26 个 C 文件） |
-| 构建 | xcodegen 生成 Xcode 工程，GitHub Actions `macos-15` runner 出包 |
+| 构建 | xcodegen 生成 Xcode 工程，GitHub Actions `macos-26` runner（Xcode 26.6 / iOS 26 SDK）出包 |
 
 ### 架构分层图
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│                        View Layer                            │
-│  HomeView │ QuizView │ ResultView │ WrongBookView │ Settings │
-│  AIHubView │ AITutorView │ ImportView │ SplashView           │
+│                   View Layer（只排版与绑定）                  │
+│  HomeView │ QuizView │ ResultView │ WrongBookView │ Records  │
+│  SettingsView │ ImportView │ AIHubView │ AITutorView         │
+│  CCodeView │ HandwritingView │ SplashView │ GlassTabBar      │
 └───────────────────────┬──────────────────────────────────────┘
-                        │ @EnvironmentObject / @Environment
+                        │ @Environment(AppStore.self) / @Environment(\.pal)
 ┌───────────────────────▼──────────────────────────────────────┐
-│                   Core Business                              │
-│  Store（@MainActor, ObservableObject）                       │
-│  Grader（判分引擎）                                           │
-│  AIClient / AIGen / AIGrade                                  │
-│  CRunner（picoc 封装）                                       │
-│  WebDAVClient                                                │
+│              ViewModel Layer（每页一个 @Observable）          │
+│  HomeViewModel │ QuizViewModel │ ResultViewModel │ …         │
+│  SettingsViewModel │ ImportViewModel │ AITutorViewModel │ …  │
+└───────────────────────┬──────────────────────────────────────┘
+                        │ 读写
+┌───────────────────────▼──────────────────────────────────────┐
+│                    Data Layer                                │
+│  AppStore（@MainActor @Observable，全局唯一数据源）           │
+│  Persistence（DataPayload / DataFile）                       │
+│  ImportService（JSON / CSV）· CloudSync（WebDAV）             │
+│  SecretStore（钥匙串）                                       │
+└───────────────────────┬──────────────────────────────────────┘
+                        │
+┌───────────────────────▼──────────────────────────────────────┐
+│             Services / Core / DesignSystem                   │
+│  Grader · AIClient / AIGrade / AIGen · CRunner · WebDAV     │
+│  Models / Settings / Coding · Theme / GlassKit /             │
+│  GlassControls / Backdrop                                    │
 └───────────────────────┬──────────────────────────────────────┘
                         │
 ┌───────────────────────▼──────────────────────────────────────┐
 │               Foundation / C Bridge / System                │
-│  Models.swift (Codable) · Security (Keychain) · pthread      │
-│  picoc C interpreter · Metal Shader · PencilKit              │
+│  Codable · Security (Keychain) · pthread                     │
+│  picoc C interpreter · PencilKit · SwiftUI Liquid Glass      │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-数据流：所有 View 只读 `Store` 发布的 @Published 属性，写操作通过 Store 的方法（addPaper / submit / save / syncUpload…）触发，Store 在后台串行队列上写 `data.json`，同时自动同步 WebDAV（如果开启）。
+数据流：视图用 `@Environment(AppStore.self)` 拿全局数据源、用 `@Environment(\.pal)` 拿主题色，需要双向绑定时在 body 里写 `@Bindable`；视图不直接改数据，一律调 ViewModel 的动作，ViewModel 再调 `AppStore` 的方法（addPaper / submit / save / saveAttempt / syncUpload…）。`AppStore` 在后台串行队列上写 `data.json`，同步动作（WebDAV 测试 / 上传 / 下载）在 `CloudSync.swift` 里以 `async` 方法挂在 `AppStore` 上。
 
 ---
 
@@ -111,35 +126,45 @@
     ├── project.yml                # xcodegen 工程描述
     ├── Support/Info.plist
     └── ZhiyueNative/
-        ├── App.swift              # @main + RootView + GlassTabBar + TabGestureLayer
-        ├── Models.swift           # 题目/试卷/错题/记录/进度/AI 会话模型 + 宽容解码
-        ├── Settings.swift         # 配置项（Practice/Exam/Grading/Wrong/Sync/AI）
-        ├── Store.swift            # 核心数据仓库（@MainActor ObservableObject）
-        ├── Grader.swift           # 判分引擎（五种题型）
-        ├── WebDAV.swift           # WebDAVClient + WebDAVKeyStore
-        ├── AIClient.swift         # 三种 AI 接口统一 + SSE 流式 + 钥匙串 Key
-        ├── AIGrade.swift          # 填空/大题 AI 复核
-        ├── AIGen.swift            # AI 同类题生成
-        ├── AIHubView.swift        # AI 会话中心列表
-        ├── AITutorView.swift      # AI 讲解面板（按题续聊/自由会话）
-        ├── HomeView.swift         # 题库列表 + 试卷详情（PaperDetailView）
-        ├── QuizView.swift         # 练习 / 考试答题页（含答题卡、保存进度、手写、代码编辑器）
-        ├── ImportView.swift       # 导入（文件 / 粘贴 / 示例）
-        ├── ResultView.swift       # 成绩单
-        ├── WrongBookView.swift    # 错题集 + WrongDetailView 详情
-        ├── RecordsView.swift      # 历史记录
-        ├── SettingsView.swift     # 设置页（主题宫格 + AI 辅导 + 同步）
-        ├── CCodeView.swift        # 编程题代码编辑器（等宽 + 行号 + 错误定位 + 输出面板）
-        ├── CRunner.swift          # picoc Swift 封装（async, 单例串行队列）
-        ├── HandwritingView.swift  # PencilKit 双画布（草稿 / 答题）+ 平移缩放
-        ├── Markup.swift           # 题库 HTML 标记 → 纯文本（上下标、实体解码、表格）
-        ├── Theme.swift            # 12 套 Palette + 环境值 + 页面背景
-        ├── Glass.swift            # 液态玻璃视觉基建（卡片 / 条 / CTA / 胶囊 / 顶栏）
-        ├── GlassControls.swift   # 玻璃控件层（小按钮 / 图标钮 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 空状态 / 统计格）
-        ├── FlowBackground.swift   # 流动背景（三个漂移光斑）+ ScreenBackdrop 整屏垫底
-        ├── SplashView.swift       # 启动页翻书动画
-        ├── SampleBank.swift       # 首次启动内置的 3 套示例卷
-        ├── LiquidGlass.metal      # Metal 着色器（glassEdge / glassSheen，[[stitchable]]）
+        ├── App/                   # 应用入口与根容器
+        │   ├── ZhiyueApp.swift   # @main + 注入 AppStore / pal / tint + 启动页叠层
+        │   ├── RootView.swift    # 四标签常驻 + 推入式滑动转场 + Toast 涟漪
+        │   ├── GlassTabBar.swift # 玻璃标签栏 + 镜头 + TabGestureLayer（UIKit 识别器）
+        │   └── SplashView.swift  # 启动页翻书动画
+        ├── Core/                  # 纯数据，不依赖 UI
+        │   ├── Models.swift      # 题目/试卷/错题/记录/进度/AI 会话模型 + Clock
+        │   ├── Settings.swift    # 配置项（Practice/Exam/Grading/Wrong/Sync/AI）
+        │   └── Coding.swift      # 宽容解码（lenient / lenientNumber / lenientInt / lenientAnswer）
+        ├── Data/                  # 数据源与落盘
+        │   ├── AppStore.swift    # 全局唯一数据源（@MainActor @Observable）
+        │   ├── Persistence.swift # DataPayload + DataFile（目录、data.json、留档）
+        │   ├── SecretStore.swift # 钥匙串（WebDAV 密码 / AI API Key）
+        │   ├── ImportService.swift # JSON / CSV 导入（AppStore 扩展）
+        │   └── CloudSync.swift   # WebDAV 上传 / 下载合并 / 连通性自检（AppStore 扩展）
+        ├── Services/              # 与 UI 无关的业务能力
+        │   ├── Grader.swift      # 判分引擎（五种题型）
+        │   ├── AIClient.swift    # 三种 AI 接口统一 + SSE 流式（Key 由调用方传入）
+        │   ├── AIGrade.swift     # 填空/大题 AI 复核
+        │   ├── AIGen.swift       # AI 同类题生成
+        │   ├── CRunner.swift     # picoc Swift 封装（async, 单例串行队列）
+        │   ├── WebDAV.swift      # WebDAVClient（密码由调用方传入）
+        │   ├── Markup.swift      # 题库 HTML 标记 → 纯文本（上下标、实体解码、表格）
+        │   └── SampleBank.swift  # 首次启动内置的 3 套示例卷
+        ├── DesignSystem/          # 视觉基建
+        │   ├── Theme.swift       # 12 套 Palette + 环境值 + 页面背景
+        │   ├── GlassKit.swift    # 官方 glassEffect 表面（卡片 / 条 / 输入框底 / CTA / 胶囊 / 环 / 进度条 / 分组）
+        │   ├── GlassControls.swift # 玻璃控件层（列表行 / 危险按钮 / 图标钮 / 空状态 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 统计格 / 科目胶囊）
+        │   └── Backdrop.swift    # WindowMetrics + ScreenBackdrop 整屏垫底 + FlowBackground 流动光斑 + WindowBackground
+        ├── Features/              # 每页一个 View + 一个 @Observable ViewModel
+        │   ├── Home/             # HomeView + HomeViewModel / PaperDetailViewModel
+        │   ├── Import/           # ImportView + ImportViewModel
+        │   ├── Quiz/             # QuizView + QuizViewModel、ResultView + ResultViewModel
+        │   ├── WrongBook/        # WrongBookView + WrongBookViewModel、WrongDetailView + WrongDetailViewModel
+        │   ├── Records/          # RecordsView + RecordsViewModel
+        │   ├── AI/               # AIContext、AIHubView + AIHubViewModel、AITutorView + AITutorViewModel
+        │   ├── Settings/         # SettingsView + SettingsViewModel、ThemePickerView、BackupFile
+        │   ├── Code/             # CCodeView（CodeAnswerView）+ CodeRunnerModel
+        │   └── Handwriting/      # HandwritingView（HandwritingModel + HandwritingCanvas）
         ├── Assets.xcassets/
         └── CInterpreter/
             ├── ZhiyueCBridge.h    # Swift ↔ C 桥接（project.yml SWIFT_OBJC_BRIDGING_HEADER）
@@ -153,6 +178,8 @@
                 └── platform/      # 平台层（platform_unix.c, library_unix.c）
 ```
 
+共 49 个 Swift 文件、约 9400 行；旧版根目录下的 28 个 .swift 与自绘玻璃着色器 `LiquidGlass.metal` 已全部删除。
+
 ---
 
 ## 4. 核心分层与模块关系
@@ -161,44 +188,51 @@
 
 | 文件 | 职责 | 依赖 |
 | --- | --- | --- |
-| `App.swift` | 入口，RootView 四标签布局 + 液态玻璃标签栏 + 推入式滑动转场 + Toast 涟漪 | `Store`, `GlassTabBar` |
-| `Models.swift` | 所有 Codable 数据模型 + 宽容解码扩展 + 时间工具 | Foundation |
-| `Settings.swift` | 全部配置结构体（PracticeCfg / ExamCfg / GradingCfg / WrongCfg / SyncCfg / AICfg） | Foundation |
-| `Store.swift` | 本地 JSON 持久化 + 导入（JSON/CSV）+ 交卷 + 错题收集 + 备份 + WebDAV 上传下载 + AI 会话持久化 | `Grader`, `WebDAV`, `Models`, `Settings`, `SampleBank`, `Clock`, `AIKeyStore` |
-| `Grader.swift` | 纯函数判分引擎，不做 I/O | `Models`, `Settings` |
-| `WebDAV.swift` | 同步层 | `Settings`, `Security` |
-| `AIClient.swift` | 三种 AI 接口统一 + SSE 流式 + 模型列表抓取 + 钥匙串 Key | `Settings.AICfg`, `Security` |
-| `AIGrade.swift` | 填空/大题 AI 复核，与本地判分互相兜底 | `AIClient`, `Grader`, `Markup` |
-| `AIGen.swift` | AI 同类题生成（prompt 构造 + 容错 JSON 解析） | `AIClient`, `Grader`, `Markup`, `Models` |
-| `AITutorView.swift` | AI 讲解聊天面板（按题会话 + 自由会话） | `Store`, `AIClient` |
-| `Glass.swift` | 所有液态玻璃表面（卡片 / Bar / CTA / Chip / Ring / Hero / 顶栏） | `Theme`, SwiftUI |
-| `GlassControls.swift` | 玻璃控件层：跨页面重复的按钮 / 表单 / 列表行 / 空状态 | `Glass`, `Theme`, SwiftUI |
-| `Theme.swift` | 12 套主题 Palette + 环境值注入 + pageBG 修饰符 | SwiftUI, UIKit |
-| `FlowBackground.swift` | 整屏背景垫底 + 流动光斑 | SwiftUI, UIKit |
-| `Markup.swift` | HTML 标记净化 + MarkupText/MarkupImages | SwiftUI, Foundation |
-| `HandwritingView.swift` | iPad 手写画布（PKCanvasView + UIScrollView 缩放） | PencilKit, UIKit |
-| `CRunner.swift` | picoc 解释器的 Swift 封装（async + 单例串行队列） | `zyc_runner.h` |
-| `CCodeView.swift` | 编程题代码编辑器视图 | `CRunner`, `Glass` |
-| `LiquidGlass.metal` | Metal 着色器（`glassEdge`, `glassSheen`） | Metal 标准库 |
+| `App/ZhiyueApp.swift` | `@main` 入口：建 `AppStore`、注入 `.environment(store)` / `.environment(\.pal)` / `.tint` / `preferredColorScheme`、窗口底色、启动页叠层 | `AppStore`, `RootView`, `SplashView` |
+| `App/RootView.swift` | 四标签常驻 + 推入式滑动转场 + Toast 涟漪 | `AppStore`, `GlassTabBar`, 四个主页面 |
+| `App/GlassTabBar.swift` | `TabState`（@Observable）+ 玻璃标签栏与镜头 + `TabGestureLayer`（UIKit 手势层） | `Theme`, SwiftUI, UIKit |
+| `App/SplashView.swift` | 启动页翻书动画 | SwiftUI |
+| `Core/Models.swift` | 所有 Codable 数据模型 + `Clock` 时间工具 | Foundation |
+| `Core/Settings.swift` | 全部配置结构体（PracticeCfg / ExamCfg / GradingCfg / WrongCfg / SyncCfg / AICfg / Settings） | Foundation, `Coding` |
+| `Core/Coding.swift` | 宽容解码扩展（`lenient` / `lenientNumber` / `lenientInt` / `lenientAnswer`） | Foundation |
+| `Data/AppStore.swift` | 全局唯一数据源：读写 papers / wrong / records / chats / attempts / settings + 交卷 + 错题收集 + AI 会话 + 备份 + 主题 | `Models`, `Settings`, `Persistence`, `SecretStore`, `Grader`, `SampleBank` |
+| `Data/Persistence.swift` | `DataPayload`（落盘根结构）+ `DataFile`（目录 / data.json / .seeded / 解析失败留档） | `Models`, `Settings`, `Coding` |
+| `Data/SecretStore.swift` | 钥匙串读写（WebDAV 密码 / AI API Key 两个 Slot） | Security |
+| `Data/ImportService.swift` | JSON / CSV 导入 + CSV 解析器与表头别名（`AppStore` 扩展） | `Models` |
+| `Data/CloudSync.swift` | 云端目录树 + 测试连接 / 上传 / 下载合并（`AppStore` 扩展） | `WebDAV`, `SecretStore` |
+| `Services/Grader.swift` | 纯函数判分引擎，不做 I/O | `Models`, `Settings` |
+| `Services/AIClient.swift` | 三种 AI 接口统一 + SSE 流式 + 模型列表抓取（Key 由调用方从钥匙串取出后传入） | `Models`, `Settings` |
+| `Services/AIGrade.swift` | 填空/大题 AI 复核，与本地判分互相兜底 | `AIClient`, `Grader`, `Markup`, `SecretStore` |
+| `Services/AIGen.swift` | AI 同类题生成（prompt 构造 + 容错 JSON 解析） | `AIClient`, `Grader`, `Markup`, `Models` |
+| `Services/WebDAV.swift` | WebDAV 客户端（URL 拼接 / MKCOL / PUT / GET / PROPFIND，密码由调用方传入） | `Settings` |
+| `Services/CRunner.swift` | picoc 解释器的 Swift 封装（async + 单例串行队列） | `zyc_runner.h` |
+| `Services/Markup.swift` | HTML 标记净化 + MarkupText/MarkupImages | SwiftUI, Foundation |
+| `Services/SampleBank.swift` | 首次启动内置的 3 套示例卷 | `Models` |
+| `DesignSystem/Theme.swift` | 12 套主题 Palette + 环境值（`\.pal` / `\.flowBG` / `\.flowPaused`）+ pageBG / paneBG / softBG | SwiftUI, UIKit |
+| `DesignSystem/GlassKit.swift` | 官方 `glassEffect` 表面：卡片 / 条 / 输入框底 / CTA / 圆钮 / 胶囊 / 标签 / 得分环 / 进度条 / Hero / 分组行 | `Theme`, SwiftUI |
+| `DesignSystem/GlassControls.swift` | 玻璃控件层：跨页面重复的列表行 / 危险按钮 / 图标钮 / 空状态 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 统计格 / 科目胶囊 | `GlassKit`, `Theme`, SwiftUI, `Markup` |
+| `DesignSystem/Backdrop.swift` | 窗口尺寸、整屏背景垫底、流动光斑、窗口底色 | `Theme`, SwiftUI, UIKit |
+| `Features/*`（View + ViewModel） | 每个页面一个 `View`（只排版与绑定）+ 一个 `@MainActor @Observable` ViewModel（全部业务状态与动作） | `AppStore`, 各 `Services`, `DesignSystem` |
 
 ### 4.2 依赖方向（简化）
 
 ```
-Glass / GlassControls / Theme / FlowBackground / Markup  ──→  SwiftUI 基础设施
+Backdrop / Theme / GlassKit / GlassControls / Markup  ──→  SwiftUI 基础设施
                ↑
                │  被注入 @Environment(\.pal)
                │
-HomeView / QuizView / SettingsView ...
-               ↑
-               │  @EnvironmentObject
-          Store  ────→  Grader
-            │  ↑             ↑
-            │  │             │
-            │  └──→ AIClient ←── AIGen / AIGrade / AITutor
-            │
-            └──→ WebDAVClient
-            └──→ CRunner.swift ──→ zyc_runner.c ──→ picoc
+Features/*View  ──→  Features/*ViewModel  ──→  AppStore
+      │                                         │
+      │ @Environment(AppStore.self)             ├──→ Persistence（data.json）
+      │ @Environment(\.pal)                     ├──→ SecretStore（钥匙串）
+      │                                         ├──→ ImportService / CloudSync
+      │                                         └──→ Grader / SampleBank
+      └──→ AIClient / AIGrade / AIGen / CRunner / WebDAV（经 ViewModel 调用）
+
+CRunner.swift ──→ zyc_runner.c ──→ picoc
 ```
+
+依赖规则：视图不直接读写数据，只调 ViewModel；ViewModel 不碰 SwiftUI 视图类型；`Core` 不依赖 UI；`Data` 只依赖 `Core` 与 `Services`；`DesignSystem` 不依赖 `Data` 与 `Features`。
 
 ---
 
@@ -206,8 +240,8 @@ HomeView / QuizView / SettingsView ...
 
 ### 5.1 环境要求
 
-- macOS 14+，Xcode 15+（Swift 5.0，iOS 17.0 SDK）
-- 或 GitHub Actions `macos-15` runner
+- macOS 26+，Xcode 26+（Swift 5.0，iOS 26 SDK；官方 Liquid Glass API 需要 iOS 26）
+- 或 GitHub Actions `macos-26` runner（Xcode 26.6）
 
 ### 5.2 本地构建
 
@@ -227,7 +261,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj \
 工作流 `.github/workflows/build-native-ipa.yml`：
 
 1. 触发：`main/master` 推送或手动 workflow_dispatch
-2. Runner：`macos-15`
+2. Runner：`macos-26`（Xcode 26.6 / iOS 26 SDK）
 3. 步骤：checkout → brew install xcodegen → `xcodegen generate` → `xcodebuild Release` → `zip -r Payload/ → .ipa` → upload-artifact（保留 90 天）
 4. 产物：`ZhiyueNative-ipa-r<run_number>.zip`，解压得到 `ZhiyueNative-unsigned.ipa`
 
