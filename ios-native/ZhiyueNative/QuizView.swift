@@ -105,6 +105,8 @@ struct QuizView: View {
             footer
         }
         .pageBG()
+        // 练习/考试页要整屏：让根视图把标签栏收起来，底部只留自己的「上一题/下一题」
+        .preference(key: TabBarHiddenKey.self, value: true)
         .navigationTitle(isPractice ? "练习模式" : "考试模式")
         .navigationBarTitleDisplayMode(.inline)
     }

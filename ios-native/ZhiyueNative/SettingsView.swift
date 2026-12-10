@@ -565,7 +565,7 @@ struct SettingsView: View {
                         .foregroundColor(store.pal.bad)
                 }
             }
-            GlassValueRow(label: "版本", value: "原生 1.2.5 · 数据格式 v3", divider: false)
+            GlassValueRow(label: "版本", value: "原生 1.2.6 · 数据格式 v3", divider: false)
         }
     }
 
