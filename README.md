@@ -274,7 +274,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.7-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.8-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
@@ -401,6 +401,8 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.2.6 | 修底部重叠：练习/考试页自己的「上一题/下一题」按钮条和标签栏叠在同一位置（页面内容一路铺到安全区底，给标签栏让位的安全区内边距没生效）——现在练习/考试页用偏好值通知根视图把标签栏收起来，拿到整屏，底部只有自己的按钮条；其余页面标签栏照旧常驻；标签栏收起时同时关掉左右滑切换，避免在看不到标签栏的状态下切到别的标签 |
 
 | 1.2.7 | 标签切换改「推入式滑动」：单击标签、长按拖动越界、主内容区左右滑三种入口统一走左右滑动——点右边标签时新页面从右侧滑入、旧页面向左滑出，点左边标签则反向。原先单击标签是直接换内容（无转场）、拖动与滑动走「缩到锚点再弹回」的缩放转场，现在都换成推入式滑动，转场方向与标签栏镜头的移动方向一致。四个标签页仍常驻保活（NavigationStack 状态不丢），滑动时长跟随拖动速度压缩；「减弱动画」开启时不做滑动直接换内容 |
+
+| 1.2.8 | 修标签栏与「上一题/下一题」重合：1.2.6 用偏好值（PreferenceKey）让练习/考试页通知根视图收起标签栏，但偏好值从 `navigationDestination` 推出来的页面往上传不可靠，根视图收不到，标签栏一直没被收起。现在改成显式状态——`Store.tabBarHidden` 由 QuizView 在 `onAppear`/`onDisappear` 里直接置位，根视图读它决定是否渲染标签栏。顺带修好交卷后成绩单页标签栏重新冒出来的问题（原先那条路径上没设偏好值） |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 

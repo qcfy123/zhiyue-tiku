@@ -147,18 +147,6 @@ extension EnvironmentValues {
     }
 }
 
-// MARK: - 标签栏显隐
-
-/// 页面把它设成 true，根视图收到后把标签栏收起来（练习/考试页要整屏，底部只留自己的按钮条）。
-/// 用偏好而不是环境值：环境值只往下传，页面在根视图下面，往上传不到。
-struct TabBarHiddenKey: PreferenceKey {
-    static var defaultValue = false
-
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = value || nextValue()
-    }
-}
-
 /// 页面背景 + 顶端玻璃条。
 ///
 /// 背景走 `ScreenBackdrop`：铺满整屏并裁到呈现层范围内，内容视图被导航栏 / 大标题压到下面时
