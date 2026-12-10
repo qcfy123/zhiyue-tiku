@@ -76,6 +76,8 @@ final class HandwritingModel {
 struct HandwritingCanvas: UIViewRepresentable {
     var model: HandwritingModel
     let page: HandwritingModel.Page
+    /// 仅用 Apple Pencil 书写：手指不再落笔，改成滑动平移外层画布。
+    var penOnly: Bool = false
 
     /// 画布物理尺寸：足够大以近似「无边界」书写。
     private static let canvasSize = CGSize(width: 2400, height: 1800)
@@ -98,7 +100,9 @@ struct HandwritingCanvas: UIViewRepresentable {
         canvas.frame = CGRect(origin: .zero, size: Self.canvasSize)
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
-        canvas.drawingPolicy = .anyInput
+        canvas.drawingPolicy = penOnly ? .pencilOnly : .anyInput
+        // 仅笔书写时必须关掉画布自己的滚动手势，否则手指被它吃掉，外层画布平移不了
+        canvas.isScrollEnabled = !penOnly
         canvas.drawing = model.drawing(for: page)
         canvas.delegate = context.coordinator
         scroll.addSubview(canvas)
@@ -111,6 +115,9 @@ struct HandwritingCanvas: UIViewRepresentable {
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         let coord = context.coordinator
+        // 设置里切换开关后即时生效
+        coord.canvas?.drawingPolicy = penOnly ? .pencilOnly : .anyInput
+        coord.canvas?.isScrollEnabled = !penOnly
         if coord.page != page {
             // 翻页：先记下目标页，再换上目标页的笔迹——草稿与答题互不清除。
             coord.setPage(page, initial: model.drawing(for: page))

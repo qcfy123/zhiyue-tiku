@@ -339,7 +339,8 @@ private struct QuizStage: View {
                     .frame(width: 26, alignment: .leading)
                 Spacer()
             }
-            HandwritingCanvas(model: vm.hand, page: vm.hand.page)
+            HandwritingCanvas(model: vm.hand, page: vm.hand.page,
+                              penOnly: vm.settings.handPenOnly)
                 .frame(minHeight: 320)
                 .background(pal.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

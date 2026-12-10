@@ -165,6 +165,8 @@ struct Settings: Codable, Sendable {
     var reduceMotion = false
     /// 流动背景：给液态玻璃提供可弯折的内容，可在设置里关掉。
     var flowBackground = true
+    /// 手写板：仅用 Apple Pencil 书写，手指用来滑动平移画布；关掉时手指也能写。
+    var handPenOnly = false
     var practice = PracticeCfg()
     var exam = ExamCfg()
     var grading = GradingCfg()
@@ -175,7 +177,7 @@ struct Settings: Codable, Sendable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case theme, fontSize, reduceMotion, flowBackground
+        case theme, fontSize, reduceMotion, flowBackground, handPenOnly
         case practice, exam, grading, wrong, sync, ai
     }
 
@@ -187,6 +189,7 @@ struct Settings: Codable, Sendable {
         fontSize = min(24, max(12, c.lenientNumber("fontSize", 16)))
         reduceMotion = c.lenient("reduceMotion", false)
         flowBackground = c.lenient("flowBackground", true)
+        handPenOnly = c.lenient("handPenOnly", false)
         practice = c.lenient("practice", PracticeCfg())
         exam = c.lenient("exam", ExamCfg())
         grading = c.lenient("grading", GradingCfg())

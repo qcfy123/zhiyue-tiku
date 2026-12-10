@@ -105,10 +105,18 @@ struct GlassTabBar: View {
         let lensCenterX = lensX + itemW / 2
         return ZStack(alignment: .topLeading) {
             shape
-                .fill(pal.primary.opacity(0.16))
                 .frame(width: itemW, height: size.height)
-                .glassEffect(.regular.tint(pal.primary), in: shape)
-                .shadow(color: pal.primary.opacity(0.35), radius: 12, x: 0, y: 4)
+                // 透明玻璃块：不染主题色，只折射背后的内容；边缘高光用一圈渐变描边补出来
+                .glassEffect(.clear, in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.95),
+                                                Color.white.opacity(0.12),
+                                                Color.white.opacity(0.62)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1.2)
+                }
+                .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 4)
                 .offset(x: lensX)
                 .scaleEffect(tabs.lensScale)
 
