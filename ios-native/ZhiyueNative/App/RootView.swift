@@ -1,0 +1,221 @@
+import SwiftUI
+
+/// 主界面：四个常驻标签页 + 玻璃标签栏 + Toast。
+struct RootView: View {
+    @Environment(AppStore.self) private var store
+    @State private var tabs = TabState()
+
+    // ── 推入式滑动转场状态：旧页面向反方向滑出，新页面从标签所在方向滑入 ──
+    /// 每个标签页内容的水平偏移（点）。转场结束后全部归零，非当前页靠 opacity 隐藏。
+    @State private var offsets: [CGFloat] = [0, 0, 0, 0]
+    /// 正在滑出的那一页：转场期间保持可见，否则看不到它滑出去。
+    @State private var leaving: Int? = nil
+    @State private var switching = false
+    @State private var pending: PendingSwitch?
+    /// 每发起一次转场就加一：延时回调里用它判断自己是不是已经被更新的切换顶掉。
+    @State private var switchToken = 0
+
+    // ── Toast：页面朝它倾身 + 涟漪 ──
+    @State private var lean = false
+    @State private var rippleScale: CGFloat = 0.4
+    @State private var rippleAlpha: Double = 0
+
+    private struct PendingSwitch {
+        var to: Int
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            // 根背景铺满整屏：页面转场缩小、标签栏底下露出的都是它
+            ScreenBackdrop {
+                FlowBackground(enabled: store.settings.flowBackground,
+                               reduceMotion: store.settings.reduceMotion)
+            }
+
+            tabContent
+
+            if !store.tabBarHidden {
+                GlassTabBar(tabs: tabs,
+                            reduceMotion: store.settings.reduceMotion,
+                            onTap: { i in switchTab(to: i, duringDrag: false) },
+                            onCross: { i in switchTab(to: i, duringDrag: true) },
+                            onDragEnd: { flushPending() })
+            }
+
+            ripple
+            toast
+        }
+        .onChange(of: store.toastMsg) { _, msg in
+            guard msg != nil, !store.settings.reduceMotion else { return }
+            fireRipple()
+            lean = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { lean = false }
+        }
+    }
+
+    /// 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢。
+    /// 标签栏收起时（练习 / 考试页）不再给底部留位，也不再响应左右滑切换：
+    /// 这时切到别的标签会看不到标签栏，反而更乱。
+    @ViewBuilder
+    private var tabContent: some View {
+        ZStack {
+            tabView(0) { HomeView() }
+            tabView(1) { WrongBookView() }
+            tabView(2) { RecordsView() }
+            tabView(3) { SettingsView() }
+        }
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: store.tabBarHidden ? 0 : 76) }
+        .scaleEffect(lean ? 0.988 : 1)
+        .offset(y: lean ? -6 : 0)
+        .contentShape(Rectangle())
+        // 关掉左右滑必须用手势掩码，不能用 if/else 换分支：两个分支类型不同
+        // （base vs base.gesture(...)），切换时 SwiftUI 会销毁旧分支重建新分支，
+        // 整棵标签页子树连同四个 NavigationStack 一起没了，导航栈清空——
+        // 练习页一 onAppear 就被弹回首页，看起来就是「点不进练习」。
+        .gesture(contentSwipe, including: store.tabBarHidden ? GestureMask.none : GestureMask.all)
+    }
+
+    @ViewBuilder
+    private func tabView<V: View>(_ i: Int, @ViewBuilder _ v: () -> V) -> some View {
+        v()
+            .environment(\.flowBG, store.settings.flowBackground)
+            .environment(\.flowPaused, tabs.tab != i || store.settings.reduceMotion)
+            .offset(x: offsets[i])
+            // 正在滑出的那一页转场期间也要可见，否则看不到它滑出去
+            .opacity(tabs.tab == i || leaving == i ? 1 : 0)
+            .allowsHitTesting(tabs.tab == i)
+            .zIndex(tabs.tab == i ? 1 : 0)
+    }
+
+    /// 推入式滑动：旧页面向反方向滑出，新页面从标签所在方向滑入。
+    /// 点右边标签 → 新页从右进、旧页往左出；点左边标签则反向。
+    /// 拖动中一次可以连切多个：转场进行时把新目标存进 pending，结束后立刻接着切。
+    private func switchTab(to newTab: Int, duringDrag: Bool) {
+        guard (0...3).contains(newTab) else { return }
+        let cur = tabs.tab
+        if newTab == cur { return }
+
+        if store.settings.reduceMotion {
+            // 减弱动画：直接换内容，不做滑动
+            switchToken += 1
+            pending = nil
+            switching = false
+            leaving = nil
+            offsets = [0, 0, 0, 0]
+            tabs.tab = newTab
+            return
+        }
+
+        if switching {
+            pending = PendingSwitch(to: newTab)
+            return
+        }
+
+        switching = true
+        switchToken += 1
+        let token = switchToken
+        let dir: CGFloat = newTab > cur ? 1 : -1
+        let w = WindowMetrics.size.width
+        // 拖动时按滑动速度压缩转场时长：滑得越快，切得越快
+        let f = duringDrag ? speedFactor(tabs.dragSpeed) : 1
+
+        // 先无动画把新页面摆到入口位置，并让旧页面保持可见（否则看不到它滑出去）
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            offsets[newTab] = dir * w
+            leaving = cur
+        }
+        tabs.tab = newTab
+
+        DispatchQueue.main.async {
+            guard switchToken == token else { return }
+            withAnimation(.spring(response: 0.42 * f, dampingFraction: 0.88)) {
+                offsets[cur] = -dir * w
+                offsets[newTab] = 0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 * f) {
+                guard switchToken == token else { return }
+                // 旧页面已滑出屏幕：全部归零并隐藏，等它下次作为新页面进来时再摆位
+                var t2 = Transaction()
+                t2.disablesAnimations = true
+                withTransaction(t2) {
+                    offsets = [0, 0, 0, 0]
+                    leaving = nil
+                }
+                switching = false
+                flushPending()
+            }
+        }
+    }
+
+    /// 拖动速度（点 / 秒）→ 转场时长系数：0 速为 1，越快越接近 0.35（下限）。
+    private func speedFactor(_ v: CGFloat) -> Double {
+        guard v > 0 else { return 1 }
+        let f = 1 / (1 + Double(v) / 900)
+        return min(1, max(0.35, f))
+    }
+
+    private func flushPending() {
+        guard let p = pending else { return }
+        pending = nil
+        if p.to != tabs.tab { switchTab(to: p.to, duringDrag: true) }
+    }
+
+    /// 主内容区左右滑：右滑回上一 tab，左滑去下一 tab
+    private var contentSwipe: some Gesture {
+        DragGesture(minimumDistance: 60)
+            .onEnded { v in
+                let w = v.translation.width
+                let h = v.translation.height
+                guard abs(w) >= 120, abs(w) > abs(h) * 1.5 else { return }
+                if w < 0 {
+                    switchTab(to: tabs.tab + 1, duringDrag: false)
+                } else {
+                    switchTab(to: tabs.tab - 1, duringDrag: false)
+                }
+            }
+    }
+
+    // MARK: - Toast 与涟漪
+
+    private var ripple: some View {
+        Circle()
+            .stroke(Color.white.opacity(0.5), lineWidth: 1)
+            .frame(width: 20, height: 20)
+            .scaleEffect(rippleScale)
+            .opacity(rippleAlpha)
+            .padding(.bottom, store.tabBarHidden ? 24 : 108)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var toast: some View {
+        if let msg = store.toastMsg {
+            Text(msg)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+                .glassEffect(.regular, in: Capsule())
+                .padding(.bottom, store.tabBarHidden ? 24 : 108)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+
+    /// 涟漪从 Toast 位置扩散开：先无动画落到「小而半透明」，下一拍再放大淡出。
+    private func fireRipple() {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            rippleScale = 0.4
+            rippleAlpha = 0.55
+        }
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.6)) {
+                rippleScale = 9
+                rippleAlpha = 0
+            }
+        }
+    }
+}
