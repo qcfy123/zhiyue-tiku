@@ -101,8 +101,6 @@ final class QuizViewController: ZYViewController {
         built = true
         themeKey = currentThemeKey
         rebuildAll()
-        NotificationCenter.default.addObserver(self, selector: #selector(onResignActive),
-                                               name: UIApplication.willResignActiveNotification, object: nil)
     }
 
     deinit { timer?.invalidate() }
@@ -708,12 +706,6 @@ final class QuizViewController: ZYViewController {
         elapsed += 1
         updateTimeLabel()
         if !isPractice, remaining == 0, settings.exam.autoSubmitOnTimeout { submit() }
-    }
-
-    /// 考试模式切屏提示：离开 App 时提醒一次。
-    @objc private func onResignActive() {
-        guard !isPractice, result == nil, !submitting, !session.isEmpty else { return }
-        store.toast("已离开考试页面")
     }
 
     // MARK: - 翻题与标记
