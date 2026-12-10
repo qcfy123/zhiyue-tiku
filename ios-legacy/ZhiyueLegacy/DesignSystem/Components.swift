@@ -347,8 +347,8 @@ final class ZYChip: UIButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
 
-    func restyle(_ pal: Palette? = nil) {
-        if let pal { self.pal = pal }
+    func restyle(_ newPal: Palette? = nil) {
+        if let newPal { pal = newPal }
         backgroundColor = on ? pal.primary : pal.primary.withAlphaComponent(0.14)
         setTitle(title, for: .normal)
         setTitleColor(on ? .white : pal.primary, for: .normal)

@@ -460,7 +460,10 @@ final class AppStore {
         let payload = DataPayload(papers: papers, wrong: wrong, records: records, settings: settings,
                                   chats: chats, attempts: attempts)
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var fmt: JSONEncoder.OutputFormatting = [.prettyPrinted, .sortedKeys]
+        // withoutEscapingSlashes 是 iOS 13+ 才有的
+        if #available(iOS 13.0, *) { fmt.insert(.withoutEscapingSlashes) }
+        e.outputFormatting = fmt
         guard let d = try? e.encode(payload), let s = String(data: d, encoding: .utf8) else { return "{}" }
         return s
     }

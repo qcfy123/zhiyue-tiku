@@ -217,8 +217,7 @@ final class CCodeEditorView: UIView {
         codeView.keyboardType = .asciiCapable
         codeView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
         codeView.textContainer.lineFragmentPadding = 0
-        // 代码不折行：横向滚动，行号才能和代码行一一对上
-        codeView.textContainer.widthTracksTextViewWidth = false
+        // 代码不折行：把文本容器设成无限宽，横向滚动，行号才能和代码行一一对上
         codeView.textContainer.size = CGSize(width: CGFloat.greatestFiniteMagnitude,
                                              height: CGFloat.greatestFiniteMagnitude)
         codeView.alwaysBounceHorizontal = true
