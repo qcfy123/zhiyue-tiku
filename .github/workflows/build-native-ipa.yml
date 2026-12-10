@@ -10,7 +10,6 @@ on:
 
 jobs:
   build:
-    # 注意：macos-26 是 arm64 运行器，队列拥堵时任务可能排队十几分钟仍拿不到 runner。
     name: 打包未签名 IPA（原生版）
     runs-on: macos-26
     timeout-minutes: 40
