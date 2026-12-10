@@ -40,6 +40,12 @@ jobs:
           test -d build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app
           ls -l build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app
 
+      - name: 校验最低系统版本
+        run: |
+          MIN=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app/Info.plist)
+          echo "MinimumOSVersion = $MIN"
+          test "$MIN" = "12.0"
+
       - name: 组装未签名 IPA
         run: |
           mkdir -p out-legacy/Payload
