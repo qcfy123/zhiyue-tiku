@@ -84,7 +84,7 @@ final class ResultViewModel {
             defer { genBusyId = "" }
             do {
                 let nq = try await AIGen.generate(q, settings: store.settings)
-                store.addSimilarQuestions([nq], subject: record.subject)
+                _ = store.addSimilarQuestions([nq], subject: record.subject)
                 store.toast("已生成同类题，追加到试卷「AI 同类题」")
             } catch {
                 store.toast("生成同类题失败：" + error.localizedDescription)
