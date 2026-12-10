@@ -111,23 +111,15 @@ struct ResultView: View {
 
     private var statCard: some View {
         HStack(spacing: 0) {
-            cell("正确", String(record.correctCount))
-            cell("错误", String(record.wrongCount))
-            cell("待批", String(record.pending))
-            cell("用时", Clock.mmss(record.usedSec))
-            cell("模式", record.mode == "exam" ? "考试" : "练习")
+            GlassStat(value: String(record.correctCount), label: "正确")
+            GlassStat(value: String(record.wrongCount), label: "错误")
+            GlassStat(value: String(record.pending), label: "待批")
+            GlassStat(value: Clock.mmss(record.usedSec), label: "用时")
+            GlassStat(value: record.mode == "exam" ? "考试" : "练习", label: "模式")
         }
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
         .glassCard(14)
-    }
-
-    private func cell(_ label: String, _ value: String) -> some View {
-        VStack(spacing: 3) {
-            Text(value).font(.system(size: 16, weight: .bold))
-            Text(label).font(.system(size: 11)).foregroundColor(.secondary)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func itemRow(_ i: Int, _ it: RecordItem) -> some View {
@@ -151,28 +143,17 @@ struct ResultView: View {
             Spacer(minLength: 4)
             Image(systemName: it.correct == true ? "checkmark.circle.fill"
                             : (it.correct == false ? "xmark.circle.fill" : "questionmark.circle"))
-                .foregroundColor(it.correct == true ? .green : (it.correct == false ? .red : .orange))
+                .foregroundColor(it.correct == true ? store.pal.ok
+                                 : (it.correct == false ? store.pal.bad : store.pal.warn))
                 .font(.footnote)
-            Button {
+            GlassIconButton(system: "sparkles") {
                 aiCtx = AIContext(question: lookup(it),
                                   userAnswer: it.userAnswer,
                                   label: "第 " + String(i + 1) + " 题",
                                   answerText: it.answerDisplay)
-            } label: {
-                Image(systemName: "sparkles").font(.footnote)
             }
-            .buttonStyle(.borderless)
-            Button {
-                genSimilar(lookup(it))
-            } label: {
-                if genBusyId == it.id {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "wand.and.stars").font(.footnote)
-                }
-            }
-            .buttonStyle(.borderless)
-            .disabled(genBusyId == it.id)
+            GlassIconButton(system: "wand.and.stars", busy: genBusyId == it.id) { genSimilar(lookup(it)) }
+                .disabled(genBusyId == it.id)
         }
         .padding(.vertical, 3)
     }

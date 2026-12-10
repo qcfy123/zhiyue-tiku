@@ -26,15 +26,7 @@ struct WrongBookView: View {
 
     /// 错题里出现过的科目（并上试卷科目，保证新设科目也能筛）。
     private var subjects: [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for w in store.wrong where !w.subject.isEmpty && seen.insert(w.subject).inserted {
-            out.append(w.subject)
-        }
-        for s in store.allSubjects where seen.insert(s).inserted {
-            out.append(s)
-        }
-        return out.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        sortedSubjects(store.wrong.map { $0.subject }, extra: store.allSubjects)
     }
 
     private var selectedQuestions: [Question] {
@@ -44,39 +36,22 @@ struct WrongBookView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("筛选", selection: $filter) {
-                    Text("全部 " + String(store.wrong.count)).tag(0)
-                    Text("未掌握 " + String(store.unmastered)).tag(1)
-                    Text("已掌握 " + String(store.wrong.count - store.unmastered)).tag(2)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                GlassSegmented(values: [0, 1, 2], label: { filterTitle($0) }, selection: $filter)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
 
                 if !subjects.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            GlassChip(text: "全部科目", on: subjectFilter.isEmpty) { subjectFilter = "" }
-                            ForEach(subjects, id: \.self) { s in
-                                GlassChip(text: s, on: subjectFilter == s) { subjectFilter = s }
-                            }
-                        }
+                    SubjectChips(subjects: subjects, selected: $subjectFilter, allTitle: "全部科目")
                         .padding(.horizontal, 16)
                         .padding(.bottom, 8)
-                    }
                 }
 
                 if items.isEmpty {
                     Spacer()
-                    VStack(spacing: 8) {
-                        Image(systemName: "checkmark.seal").font(.system(size: 40)).foregroundColor(.secondary)
-                        Text("这里还是空的").font(.headline)
-                        Text("答错的题会自动进错题集，可在设置里关闭自动收集")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(30)
+                    GlassEmptyState(icon: "checkmark.seal",
+                                    title: "这里还是空的",
+                                    hint: "答错的题会自动进错题集，可在设置里关闭自动收集")
+                        .padding(.horizontal, 16)
                     Spacer()
                 } else {
                     ScrollView {
@@ -99,7 +74,7 @@ struct WrongBookView: View {
                                         row(item)
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(GlassPressStyle(scale: 0.985))
                                 .contextMenu {
                                     Button {
                                         store.toggleMastered(item)
@@ -118,9 +93,7 @@ struct WrongBookView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 16)
                     }
-                    if selecting {
-                        selectBar
-                    }
+                    if selecting { selectBar }
                 }
             }
             .pageBG()
@@ -132,7 +105,8 @@ struct WrongBookView: View {
                             selecting.toggle()
                             if !selecting { selected = [] }
                         }
-                        .font(.footnote)
+                        .font(.footnote.weight(.semibold))
+                        .glassPill()
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -151,6 +125,8 @@ struct WrongBookView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                            .glassPill()
                     }
                 }
             }
@@ -167,40 +143,31 @@ struct WrongBookView: View {
         }
     }
 
+    private func filterTitle(_ f: Int) -> String {
+        switch f {
+        case 1: return "未掌握 " + String(store.unmastered)
+        case 2: return "已掌握 " + String(store.wrong.count - store.unmastered)
+        default: return "全部 " + String(store.wrong.count)
+        }
+    }
+
     /// ⑥② 多选底栏：全选 / 批量 AI 同类题 / 重做。
     private var selectBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 10) {
-                Button(selected.count == items.count && !items.isEmpty ? "取消全选" : "全选") {
-                    if selected.count == items.count { selected = [] }
-                    else { selected = Set(items.map { $0.id }) }
-                }
-                .font(.footnote)
-                Spacer(minLength: 4)
-                Text("已选 " + String(selected.count) + " 题")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Button {
-                    batchGenerate(selectedQuestions)
-                } label: {
-                    Label(genBusy ? "生成中…" : "AI 同类题", systemImage: "wand.and.stars")
-                        .font(.footnote)
-                }
-                .buttonStyle(GlassCTAStyle(prominent: false))
-                .disabled(selected.isEmpty || genBusy)
-                Button {
-                    startRedo(selectedQuestions)
-                } label: {
-                    Label("重做", systemImage: "arrow.counterclockwise")
-                        .font(.footnote)
-                }
-                .buttonStyle(GlassCTAStyle(prominent: true))
-                .disabled(selected.isEmpty)
+        HStack(spacing: 10) {
+            GlassSmallButton(title: selected.count == items.count && !items.isEmpty ? "取消全选" : "全选") {
+                selected = selected.count == items.count ? Set<String>() : Set(items.map { $0.id })
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            Spacer(minLength: 4)
+            Text("已选 " + String(selected.count) + " 题")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            GlassSmallButton(title: genBusy ? "生成中…" : "AI 同类题", icon: "wand.and.stars",
+                             disabled: selected.isEmpty || genBusy) { batchGenerate(selectedQuestions) }
+            GlassSmallButton(title: "重做", icon: "arrow.counterclockwise", prominent: true,
+                             disabled: selected.isEmpty) { startRedo(selectedQuestions) }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
         .glassBar(18)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
@@ -332,33 +299,26 @@ struct WrongDetailView: View {
                     MarkupImages(raw: item.question.question)
 
                     if !item.question.options.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(spacing: 8) {
                             ForEach(Array(item.question.options.enumerated()), id: \.offset) { pair in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text(String(Grader.letters[pair.offset]))
-                                        .font(.caption.bold())
-                                        .frame(width: 20, height: 20)
-                                        .background(Circle().fill(store.pal.fill))
-                                    MarkupText(raw: pair.element).font(.subheadline)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Spacer(minLength: 0)
-                                }
+                                GlassOptionRow(letter: String(Grader.letters[pair.offset]), text: pair.element,
+                                               fontSize: store.settings.fontSize) {}
+                                    .disabled(true)
                             }
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("正确答案").font(.caption).foregroundColor(.secondary)
-                        MarkupText(raw: answerText).font(.subheadline.weight(.semibold)).foregroundColor(.green)
+                        MarkupText(raw: answerText).font(.subheadline.weight(.semibold)).foregroundColor(store.pal.ok)
                         Text("你的作答").font(.caption).foregroundColor(.secondary).padding(.top, 4)
                         MarkupText(raw: item.userAnswer.isEmpty ? "（未作答）" : item.userAnswer)
                             .font(.subheadline)
-                            .foregroundColor(.red)
+                            .foregroundColor(store.pal.bad)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
-                    .background(store.pal.surface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(store.pal.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     if !item.question.explanation.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -369,42 +329,20 @@ struct WrongDetailView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(store.pal.surface2)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(store.pal.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
                     HStack(spacing: 8) {
-                        Button {
+                        GlassSmallButton(title: store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
+                                         icon: "sparkles") {
                             aiCtx = AIContext(question: item.question,
                                               userAnswer: item.userAnswer,
                                               label: "错题",
                                               answerText: answerText)
-                        } label: {
-                            Label(store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
-                                  systemImage: "sparkles")
-                                .font(.footnote)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            genSimilar()
-                        } label: {
-                            Label(genBusy ? "生成中…" : "AI 同类题", systemImage: "wand.and.stars")
-                                .font(.footnote)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(genBusy)
-
-                        Button {
-                            startRedo = true
-                        } label: {
-                            Label("重做本题", systemImage: "arrow.counterclockwise")
-                                .font(.footnote)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        GlassSmallButton(title: genBusy ? "生成中…" : "AI 同类题",
+                                         icon: "wand.and.stars", disabled: genBusy) { genSimilar() }
+                        GlassSmallButton(title: "重做本题", icon: "arrow.counterclockwise") { startRedo = true }
                     }
 
                     Text("来源：" + item.paperTitle)
@@ -430,16 +368,14 @@ struct WrongDetailView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") { dismiss() }
+                    GlassIconButton(system: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
+                    GlassIconButton(system: item.mastered ? "checkmark.circle.fill" : "checkmark.circle") {
                         store.toggleMastered(item)
                         let now = store.wrong.first { $0.id == item.id }
                         store.toast((now?.mastered ?? false) ? "已标为掌握" : "已标为未掌握")
                         dismiss()
-                    } label: {
-                        Image(systemName: item.mastered ? "checkmark.circle.fill" : "checkmark.circle")
                     }
                 }
             }
