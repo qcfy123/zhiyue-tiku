@@ -120,7 +120,7 @@ struct RootView: View {
     /// 这时切到别的标签会看不到标签栏，反而更乱。
     @ViewBuilder
     private var tabContent: some View {
-        let base = ZStack {
+        ZStack {
             tabView(0) { HomeView() }
             tabView(1) { WrongBookView() }
             tabView(2) { RecordsView() }
@@ -130,11 +130,11 @@ struct RootView: View {
         .scaleEffect(lean ? 0.988 : 1)
         .offset(y: lean ? -6 : 0)
         .contentShape(Rectangle())
-        if store.tabBarHidden {
-            base
-        } else {
-            base.gesture(contentSwipe)
-        }
+        // 关掉左右滑必须用手势掩码，不能用 if/else 换分支：两个分支类型不同
+        // （base vs base.gesture(...)），切换时 SwiftUI 会销毁旧分支重建新分支，
+        // 整棵标签页子树连同四个 NavigationStack 一起没了，导航栈清空——
+        // 练习页一 onAppear 就被弹回首页，看起来就是「点不进练习」。
+        .gesture(contentSwipe, including: store.tabBarHidden ? GestureMask.none : GestureMask.all)
     }
 
     @ViewBuilder
