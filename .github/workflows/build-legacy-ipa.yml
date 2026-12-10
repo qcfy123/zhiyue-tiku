@@ -2,7 +2,7 @@ name: 构建 iOS 旧版安装包
 
 on:
   push:
-    branches: [main, master, rewrite-1.3.0]
+    branches: [main, master]
     paths:
       - 'ios-legacy/**'
       - '.github/workflows/build-legacy-ipa.yml'
