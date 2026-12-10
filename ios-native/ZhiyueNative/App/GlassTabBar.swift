@@ -52,7 +52,7 @@ struct GlassTabBar: View {
             // 镜头不再放进 GlassEffectContainer：容器会把几块玻璃并进同一个渲染层，
             // 镜头自己的玻璃会盖在放大后的标签内容上面（内容直接消失）。
             ZStack(alignment: .topLeading) {
-                row(highlight: false)
+                row
                     .frame(width: g.size.width, height: g.size.height)
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                 lens(itemW: itemW, lensX: lensX, size: g.size)
@@ -79,37 +79,39 @@ struct GlassTabBar: View {
         .padding(.bottom, 8)
     }
 
-    /// 一行四个标签。highlight=true 是镜头里那份放大的、主题色的副本。
-    private func row(highlight: Bool) -> some View {
+    /// 一个标签：图标 + 文字。highlight=true 是镜头里那份主题色的副本。
+    private func item(_ i: Int, highlight: Bool) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: items[i].1)
+                .font(.system(size: 18, weight: .medium))
+            Text(items[i].0)
+                .font(.system(size: 10, weight: highlight ? .semibold : .medium))
+        }
+        .foregroundStyle(highlight ? pal.primary : .secondary)
+    }
+
+    /// 底下那一行四个标签。
+    private var row: some View {
         HStack(spacing: 0) {
             ForEach(0..<items.count, id: \.self) { i in
-                VStack(spacing: 3) {
-                    Image(systemName: items[i].1)
-                        .font(.system(size: 18, weight: .medium))
-                    Text(items[i].0)
-                        .font(.system(size: 10, weight: highlight ? .semibold : .medium))
-                }
-                .foregroundStyle(highlight ? pal.primary : .secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                item(i, highlight: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
-    /// 镜头：透明玻璃块 + 里面那份放大的标签内容。
+    /// 镜头：玻璃块 + 里面那份放大的标签内容。
     ///
-    /// 玻璃垫在内容的 `background` 上：这样放大后的标签一定画在玻璃上面，
-    /// 不会被玻璃自己的渲染层盖掉。放大量由 `tabs.lensScale` 驱动，动画挂在视图上
-    /// （`.animation(_:value:)`）——手势回调里「先无动画落到小尺寸、下一拍再弹回」的两段式
-    /// 写法会被 SwiftUI 合并成一帧，长按时就只看得到镜头左右跟手、看不到放大。
+    /// 镜头里只放「离镜头最近的那个标签」的副本，图标和文字永远在镜头正中：
+    /// 早先是把整行标签塞进窗口再靠 offset 挪，长按时窗口跟着手指走，
+    /// 手指落在两个标签之间时，放大的图标就贴在镜头边上，看着像错位。
+    /// 放大也是整块镜头（内容 + 玻璃）绕自己的中心放大，镜头不会跑偏。
     private func lens(itemW: CGFloat, lensX: CGFloat, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let lensCenterX = lensX + itemW / 2
-        return row(highlight: true)
-            .frame(width: size.width, height: size.height)
-            .scaleEffect(1.12, anchor: UnitPoint(x: lensCenterX / max(size.width, 1), y: 0.5))
-            // 整行往左挪一个镜头位置，窗口里才是对应那个标签（不挪的话永远露出第 1 个）
-            .offset(x: -lensX)
-            .frame(width: itemW, height: size.height, alignment: .leading)
+        let idx = min(items.count - 1, max(0, Int(floor(tabs.lensCenter + 0.5))))
+        return item(idx, highlight: true)
+            .frame(width: itemW, height: size.height)
+            .scaleEffect(1.12)
             .clipShape(shape)
             .background {
                 // 玻璃块本体：regular 玻璃不染色，只折射背后的标签栏；边缘用渐变描边补出高光，
@@ -127,8 +129,9 @@ struct GlassTabBar: View {
                     }
                     .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 4)
             }
-            .offset(x: lensX)
+            // 长按放大：内容连同玻璃一起绕镜头中心放大，之后才挪到镜头位置
             .scaleEffect(tabs.lensScale)
+            .offset(x: lensX)
             .animation(.spring(response: 0.3, dampingFraction: 0.68), value: tabs.lensScale)
     }
 
