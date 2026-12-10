@@ -1,6 +1,20 @@
 import SwiftUI
 import UIKit
 
+/// 试卷属性小标签：科目 / 题数 / 满分 / 建议时长。首页卡片与详情页共用。
+struct PaperTags: View {
+    let paper: Paper
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if !paper.subject.isEmpty { GlassTag(text: paper.subject, tone: .primary) }
+            GlassTag(text: String(paper.questions.count) + " 题")
+            GlassTag(text: "满分 " + String(format: "%.0f", paper.totalScore))
+            GlassTag(text: "建议 " + String(paper.duration) + " 分钟")
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject var store: Store
     @State private var showImport = false
@@ -13,69 +27,55 @@ struct HomeView: View {
     /// ② 左滑行操作需要 List；行点击改用 Button + navigationDestination 跳转。
     @State private var navPaper: Paper?
 
-    private var rowInsets: EdgeInsets { EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16) }
-
     var body: some View {
         NavigationStack {
             List {
-                statCard
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(rowInsets)
+                statCard.glassListRow()
                 if store.papers.isEmpty {
-                    emptyCard
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(rowInsets)
-                } else {
-                    if !store.allSubjects.isEmpty {
-                        subjectChips
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(rowInsets)
+                    GlassEmptyState(icon: "tray",
+                                    title: "题库还是空的",
+                                    hint: "点右上角导入 JSON / CSV，或直接载入内置示例题库",
+                                    actionTitle: "载入示例题库") {
+                        for p in SampleBank.papers() { store.addPaper(p) }
+                        store.toast("已载入 2 套示例试卷")
                     }
+                    .glassListRow()
+                } else {
+                    if !store.allSubjects.isEmpty { subjectChips.glassListRow() }
                     if filteredPapers.isEmpty {
                         Text("该科目下暂无试卷，长按试卷卡片可设置科目")
                             .font(.footnote)
                             .foregroundColor(.secondary)
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(rowInsets)
+                            .glassListRow()
                     }
                     ForEach(filteredPapers) { paper in
-                        Button {
-                            navPaper = paper
-                        } label: {
-                            paperCard(paper)
-                        }
-                        .buttonStyle(.plain)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(rowInsets)
-                        .contextMenu {
-                            Button {
-                                subjectEdit = paper
-                                subjectText = paper.subject
-                            } label: {
-                                Label("设置科目", systemImage: "tag")
-                            }
-                            Button(role: .destructive) {
-                                pendingDelete = paper
-                            } label: {
-                                Label("删除这套试卷", systemImage: "trash")
-                            }
-                        }
-                        // ② 有已保存作答进度的试卷才出现「清除作答」左滑按钮。
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if store.attempt(paper.id, "practice") != nil || store.attempt(paper.id, "exam") != nil {
-                                Button(role: .destructive) {
-                                    store.deleteAttempts(for: paper.id)
-                                    store.toast("已清除「" + paper.title + "」保存的作答进度")
+                        Button { navPaper = paper } label: { paperCard(paper) }
+                            .buttonStyle(.plain)
+                            .glassListRow()
+                            .contextMenu {
+                                Button {
+                                    subjectEdit = paper
+                                    subjectText = paper.subject
                                 } label: {
-                                    Label("清除作答", systemImage: "arrow.counterclockwise.circle")
+                                    Label("设置科目", systemImage: "tag")
+                                }
+                                Button(role: .destructive) {
+                                    pendingDelete = paper
+                                } label: {
+                                    Label("删除这套试卷", systemImage: "trash")
                                 }
                             }
-                        }
+                            // ② 有已保存作答进度的试卷才出现「清除作答」左滑按钮。
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                if hasAttempt(paper) {
+                                    Button(role: .destructive) {
+                                        store.deleteAttempts(for: paper.id)
+                                        store.toast("已清除「" + paper.title + "」保存的作答进度")
+                                    } label: {
+                                        Label("清除作答", systemImage: "arrow.counterclockwise.circle")
+                                    }
+                                }
+                            }
                     }
                 }
             }
@@ -84,38 +84,26 @@ struct HomeView: View {
             .pageBG()
             .navigationTitle("智阅题库")
             .navigationDestination(isPresented: Binding(get: { navPaper != nil }, set: { if !$0 { navPaper = nil } })) {
-                if let p = navPaper {
-                    PaperDetailView(paper: p)
-                }
+                if let p = navPaper { PaperDetailView(paper: p) }
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    NavigationLink {
-                        AIHubView()
-                    } label: {
+                    NavigationLink { AIHubView() } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("AI")
-                                .font(.system(size: 14, weight: .bold))
+                            Image(systemName: "sparkles").font(.system(size: 14, weight: .semibold))
+                            Text("AI").font(.system(size: 14, weight: .bold))
                         }
-                        .foregroundStyle(
-                            LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
-                                           startPoint: .leading, endPoint: .trailing)
-                        )
+                        .foregroundStyle(LinearGradient(colors: [store.pal.gradStart, store.pal.gradEnd],
+                                                        startPoint: .leading, endPoint: .trailing))
+                        .glassPill()
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showImport = true
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                    }
+                    GlassIconButton(system: "square.and.arrow.down") { showImport = true }
                 }
             }
             .sheet(isPresented: $showImport) {
-                ImportView()
-                    .environment(\.flowBG, false)
+                ImportView().environment(\.flowBG, false)
             }
             .alert("删除这套试卷？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
                 Button("删除", role: .destructive) {
@@ -150,6 +138,11 @@ struct HomeView: View {
         subjectFilter.isEmpty ? store.papers : store.papers.filter { $0.subject == subjectFilter }
     }
 
+    /// ② 这套卷子有没有保存过作答进度：决定左滑「清除作答」和卡片上的进度提示。
+    private func hasAttempt(_ paper: Paper) -> Bool {
+        store.attempt(paper.id, "practice") != nil || store.attempt(paper.id, "exam") != nil
+    }
+
     /// ① 科目筛选 chips：全部 + 各科目。
     private var subjectChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -171,22 +164,14 @@ struct HomeView: View {
                     .font(.headline)
                     .foregroundColor(.white)
                 HStack(spacing: 0) {
-                    statItem(String(store.papers.count), "试卷")
-                    statItem(String(store.totalQuestions), "题目")
-                    statItem(String(store.records.count), "做题次数")
-                    statItem(String(format: "%.0f%%", store.accuracy * 100), "平均正确率")
-                    statItem(String(store.wrong.count), "错题")
+                    GlassHeroStat(value: String(store.papers.count), label: "试卷")
+                    GlassHeroStat(value: String(store.totalQuestions), label: "题目")
+                    GlassHeroStat(value: String(store.records.count), label: "做题次数")
+                    GlassHeroStat(value: String(format: "%.0f%%", store.accuracy * 100), label: "平均正确率")
+                    GlassHeroStat(value: String(store.wrong.count), label: "错题")
                 }
             }
         }
-    }
-
-    private func statItem(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.system(size: 17, weight: .bold)).foregroundColor(.white)
-            Text(label).font(.system(size: 11)).foregroundColor(.white.opacity(0.8))
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func paperCard(_ paper: Paper) -> some View {
@@ -194,7 +179,6 @@ struct HomeView: View {
             HStack(alignment: .top) {
                 Text(paper.title)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.primary)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
@@ -206,14 +190,9 @@ struct HomeView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            HStack(spacing: 6) {
-                if !paper.subject.isEmpty { GlassTag(text: paper.subject, tone: .primary) }
-                GlassTag(text: String(paper.questions.count) + " 题")
-                GlassTag(text: "满分 " + String(format: "%.0f", paper.totalScore))
-                GlassTag(text: "建议 " + String(paper.duration) + " 分钟")
-            }
+            PaperTags(paper: paper)
             typeBar(paper)
-            if store.attempt(paper.id, "practice") != nil || store.attempt(paper.id, "exam") != nil {
+            if hasAttempt(paper) {
                 Label("有已保存的作答进度，进入后可继续作答", systemImage: "clock.arrow.circlepath")
                     .font(.caption2)
                     .foregroundColor(store.pal.warn)
@@ -236,26 +215,6 @@ struct HomeView: View {
             Spacer(minLength: 0)
         }
     }
-
-    private var emptyCard: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "tray").font(.system(size: 40)).foregroundColor(.secondary)
-            Text("题库还是空的").font(.headline)
-            Text("点右上角导入 JSON / CSV，或直接载入内置示例题库")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-            Button("载入示例题库") {
-                for p in SampleBank.papers() { store.addPaper(p) }
-                store.toast("已载入 2 套示例试卷")
-            }
-            .buttonStyle(GlassCTAStyle(prominent: true))
-            .padding(.top, 4)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity)
-        .glassCard(14)
-    }
 }
 
 struct PaperDetailView: View {
@@ -270,6 +229,11 @@ struct PaperDetailView: View {
         store.papers.first(where: { $0.id == paper.id }) ?? paper
     }
 
+    /// ② 有已保存进度时按钮改成「继续…」。
+    private func hasAttempt(_ mode: String) -> Bool {
+        store.attempt(paperNow.id, mode) != nil
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -278,36 +242,21 @@ struct PaperDetailView: View {
                     if !paperNow.summary.isEmpty {
                         Text(paperNow.summary).font(.subheadline).foregroundColor(.secondary)
                     }
-                    HStack(spacing: 6) {
-                        if !paperNow.subject.isEmpty {
-                            GlassTag(text: paperNow.subject, tone: .primary)
-                        }
-                        GlassTag(text: String(paperNow.questions.count) + " 题")
-                        GlassTag(text: "满分 " + String(format: "%.0f", paperNow.totalScore))
-                        GlassTag(text: "建议 " + String(paperNow.duration) + " 分钟")
-                    }
+                    PaperTags(paper: paperNow)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
                 .glassCard(14)
 
-                Button {
-                    startPractice = true
-                } label: {
-                    Label(store.attempt(paperNow.id, "practice") != nil
-                          ? "继续练习（有已保存进度）"
-                          : "开始练习（即时判分 + 解析）",
+                Button { startPractice = true } label: {
+                    Label(hasAttempt("practice") ? "继续练习（有已保存进度）" : "开始练习（即时判分 + 解析）",
                           systemImage: "pencil.and.outline")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(GlassCTAStyle(prominent: true))
 
-                Button {
-                    startExam = true
-                } label: {
-                    Label(store.attempt(paperNow.id, "exam") != nil
-                          ? "继续考试（有已保存进度）"
-                          : "开始考试（限时 + 交卷统一判分）",
+                Button { startExam = true } label: {
+                    Label(hasAttempt("exam") ? "继续考试（有已保存进度）" : "开始考试（限时 + 交卷统一判分）",
                           systemImage: "timer")
                         .frame(maxWidth: .infinity)
                 }
@@ -337,13 +286,11 @@ struct PaperDetailView: View {
                 .padding(16)
                 .glassCard(14)
 
-                Button(role: .destructive) {
-                    confirmDelete = true
-                } label: {
+                Button(role: .destructive) { confirmDelete = true } label: {
                     Label("删除这套试卷", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(GlassDestructiveStyle())
             }
             .padding(16)
         }
