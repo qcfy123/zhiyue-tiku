@@ -2,10 +2,11 @@
 //  Glass.swift
 //  智阅题库 · 液态玻璃（Liquid Glass）视觉基建
 //
-//  视觉语言参照 https://liquidglass.onemorethink.dev/docs ：
-//  玻璃材质承载控件、边缘高光描边、按压缩放 swell、弹性动画、标签选中镜头滑动。
-//  材质 + 主题淡染 + 上亮下暗的边缘用 SwiftUI 原生画法；镜头折射与边缘高光
-//  走 Metal（LiquidGlass.metal），着色器缺席时自动退回纯 SwiftUI 画法。
+//  约定：
+//  · 卡片 / 玻璃条 / 胶囊 / 标签栏镜头 / 聊天气泡都不垫材质：材质在浅色下会在玻璃下面垫一层发白的底，
+//    玻璃看起来像贴在白板上。纯主题淡染 + 顶部高光 + 边缘描边，背后的流动背景才看得见。
+//  · 只有顶端玻璃条用材质模糊：内容滚到下面会被模糊，不会透出字。
+//  · 边缘高光走 Metal（LiquidGlass.metal），着色器缺席时自动退回纯 SwiftUI 画法。
 //
 
 import SwiftUI
@@ -95,8 +96,6 @@ struct GlassSheen: View {
 // MARK: - 玻璃卡片
 
 /// 通用玻璃背景：主题淡染 + 顶部高光 + Metal 边缘 + 柔和投影。
-/// 不再叠 `.ultraThinMaterial`：那层材质在浅色下会垫一层发白的底，玻璃看起来像贴在白板上。
-/// 背后的流动背景本来就是柔和渐变，不需要再模糊，纯淡染的透明玻璃才看得见底下的颜色。
 struct GlassBackground: ViewModifier {
     @Environment(\.pal) private var pal
     var radius: CGFloat = 18
@@ -210,7 +209,7 @@ struct GlassCircleButtonStyle: ButtonStyle {
 
 // MARK: - 玻璃浮层条（顶栏/底栏/工具条）
 
-/// 悬浮玻璃条背景：材质 + 圆角 + 高光描边，用于 Quiz 顶栏/底栏、手写工具条等。
+/// 悬浮玻璃条背景：圆角 + 主题淡染 + 高光描边，用于 Quiz 顶栏/底栏、手写工具条等。
 struct GlassBar: ViewModifier {
     @Environment(\.pal) private var pal
     var radius: CGFloat = 22
@@ -241,7 +240,7 @@ extension View {
 
 // MARK: - 筛选胶囊 / 小标签
 
-/// 科目筛选、工具切换用的胶囊：选中走主题渐变，未选中走玻璃材质。
+/// 科目筛选、工具切换用的胶囊：选中走主题渐变，未选中走玻璃淡染。
 struct GlassChip: View {
     @Environment(\.pal) private var pal
     var text: String
@@ -519,13 +518,30 @@ struct GlassBlock<Content: View>: View {
 
 // MARK: - 顶端液态玻璃条
 
-/// 顶端玻璃条：盖住状态栏 + 导航栏那一行。系统导航栏背景透明后由它接管。
-/// 自带材质模糊（内容滚到下面会被模糊，不会透出字），再叠主题淡染和底边高光线。
+/// 顶栏宿主：玻璃条从呈现层顶边（整屏页 = 屏幕顶，sheet = sheet 顶）一直盖到内容视图的顶边。
+///
+/// 高度取系统实际把内容压下去的安全区高度（状态栏 + 导航栏 + 大标题），不写死 44 / 50：
+/// 导航栏高度各机型、各方向都不一样（iPad 竖屏实测 50pt），写死就会在玻璃条下面露一条白底。
+/// 内容滚动、大标题收起时这个高度跟着变，玻璃条自动收短。
+struct TopGlassBarHost: View {
+    var body: some View {
+        GeometryReader { g in
+            let h = max(0, g.safeAreaInsets.top)
+            ZStack(alignment: .top) {
+                Color.clear
+                TopGlassBar()
+                    .frame(width: g.size.width, height: h)
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .top)
+            // 往上吃进安全区：顶边对到呈现层顶边
+            .ignoresSafeArea(edges: .top)
+        }
+    }
+}
+
+/// 顶栏玻璃本体：材质模糊 + 主题淡染 + 底边高光线。尺寸由宿主给定。
 struct TopGlassBar: View {
     @Environment(\.pal) private var pal
-    /// 状态栏高度，由根视图量好传下来（页面内容有的是滚动视图、有的是普通布局，
-    /// 自己量会因所在位置不同而算错高度）。
-    @Environment(\.topSafeInset) private var topInset
 
     var body: some View {
         let t = pal.glass
@@ -538,10 +554,6 @@ struct TopGlassBar: View {
                 .fill(Color.white.opacity(t.rim))
                 .frame(height: 1)
         }
-        // 状态栏 + 导航栏一行；向上吃进安全区，保证从屏幕顶端开始
-        .frame(height: topInset + 44)
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
     }
 }
 

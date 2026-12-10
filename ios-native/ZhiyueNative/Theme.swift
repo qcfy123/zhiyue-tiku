@@ -121,6 +121,8 @@ extension Store {
     var pal: Palette { Themes.of(settings.theme) }
 }
 
+// MARK: - 页面背景与顶栏
+
 /// 流动背景的开关与「这一页是否在后台」由根视图注入：
 /// 开着时页面自己铺一层流动背景（不再依赖根视图的背景能不能透出来），
 /// 后台页用静止版本，避免四个页面同时跑动画。
@@ -130,11 +132,6 @@ private struct FlowBGKey: EnvironmentKey {
 
 private struct FlowPausedKey: EnvironmentKey {
     static let defaultValue = true
-}
-
-/// 屏幕顶部安全区高度（状态栏），由根视图量出来往下传。
-private struct TopInsetKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 0
 }
 
 extension EnvironmentValues {
@@ -148,29 +145,33 @@ extension EnvironmentValues {
         get { self[FlowPausedKey.self] }
         set { self[FlowPausedKey.self] = newValue }
     }
-
-    /// 屏幕顶部安全区高度（状态栏），顶端玻璃条靠它算高度。
-    var topSafeInset: CGFloat {
-        get { self[TopInsetKey.self] }
-        set { self[TopInsetKey.self] = newValue }
-    }
 }
 
+/// 页面背景 + 顶端玻璃条。
+///
+/// 背景走 `ScreenBackdrop`：铺满整屏并裁到呈现层范围内，内容视图被导航栏 / 大标题压到下面时
+/// 上面那段也不会露出系统白底。顶栏由 `TopGlassBarHost` 按系统实际的安全区高度画，
+/// 从呈现层顶边一直盖到内容顶边（导航栏那一行 + 大标题），中间不留缝。
 private struct PageBGModifier: ViewModifier {
     @Environment(\.pal) private var pal
     @Environment(\.flowBG) private var flow
     @Environment(\.flowPaused) private var paused
+
     func body(content: Content) -> some View {
         content
             .background {
-                if flow {
-                    FlowBackground(enabled: true, reduceMotion: paused)
-                } else {
-                    pal.bg
+                ScreenBackdrop {
+                    if flow {
+                        FlowBackground(enabled: true, reduceMotion: paused)
+                    } else {
+                        pal.bg
+                    }
                 }
             }
-            // 顶端液态玻璃：隐藏系统导航栏背景，换成自己画的玻璃条
-            .overlay(alignment: .top) { TopGlassBar() }
+            .overlay(alignment: .top) {
+                TopGlassBarHost()
+                    .allowsHitTesting(false)
+            }
             .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
