@@ -49,15 +49,15 @@ struct GlassTabBar: View {
         GeometryReader { g in
             let itemW = g.size.width / count
             let lensX = tabs.lensCenter * itemW
-            GlassEffectContainer(spacing: 0) {
-                ZStack(alignment: .topLeading) {
-                    row(highlight: false)
-                        .frame(width: g.size.width, height: g.size.height)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    lens(itemW: itemW, lensX: lensX, size: g.size)
-                }
-                .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+            // 镜头不再放进 GlassEffectContainer：容器会把几块玻璃并进同一个渲染层，
+            // 镜头自己的玻璃会盖在放大后的标签内容上面（内容直接消失）。
+            ZStack(alignment: .topLeading) {
+                row(highlight: false)
+                    .frame(width: g.size.width, height: g.size.height)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                lens(itemW: itemW, lensX: lensX, size: g.size)
             }
+            .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
             .overlay {
                 TabGestureLayer(
                     onLongPressBegan: { p in longPressBegan(at: p, itemW: itemW) },
@@ -95,42 +95,41 @@ struct GlassTabBar: View {
         }
     }
 
-    /// 镜头：主题色玻璃本体 + 里面那份放大的标签内容。
+    /// 镜头：透明玻璃块 + 里面那份放大的标签内容。
     ///
-    /// 放大量由 `tabs.lensScale` 驱动，动画挂在视图上（`.animation(_:value:)`）。
-    /// 手势回调里「先无动画落到小尺寸、下一拍再弹回」的两段式写法会被 SwiftUI 合并成一帧，
-    /// 长按时就只看得到镜头左右跟手、看不到放大。
+    /// 玻璃垫在内容的 `background` 上：这样放大后的标签一定画在玻璃上面，
+    /// 不会被玻璃自己的渲染层盖掉。放大量由 `tabs.lensScale` 驱动，动画挂在视图上
+    /// （`.animation(_:value:)`）——手势回调里「先无动画落到小尺寸、下一拍再弹回」的两段式
+    /// 写法会被 SwiftUI 合并成一帧，长按时就只看得到镜头左右跟手、看不到放大。
     private func lens(itemW: CGFloat, lensX: CGFloat, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         let lensCenterX = lensX + itemW / 2
-        return ZStack(alignment: .topLeading) {
-            shape
-                .frame(width: itemW, height: size.height)
-                // 透明玻璃块：不染主题色，只折射背后的内容；边缘高光用一圈渐变描边补出来
-                .glassEffect(.clear, in: shape)
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(0.95),
-                                                Color.white.opacity(0.12),
-                                                Color.white.opacity(0.62)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1.2)
-                }
-                .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 4)
-                .offset(x: lensX)
-                .scaleEffect(tabs.lensScale)
-
-            row(highlight: true)
-                .frame(width: size.width, height: size.height)
-                .scaleEffect(1.12, anchor: UnitPoint(x: lensCenterX / max(size.width, 1), y: 0.5))
-                // 整行往左挪一个镜头位置，窗口里才是对应那个标签（不挪的话永远露出第 1 个）
-                .offset(x: -lensX)
-                .frame(width: itemW, height: size.height, alignment: .leading)
-                .clipShape(shape)
-                .offset(x: lensX)
-                .scaleEffect(tabs.lensScale)
-        }
-        .animation(.spring(response: 0.3, dampingFraction: 0.68), value: tabs.lensScale)
+        return row(highlight: true)
+            .frame(width: size.width, height: size.height)
+            .scaleEffect(1.12, anchor: UnitPoint(x: lensCenterX / max(size.width, 1), y: 0.5))
+            // 整行往左挪一个镜头位置，窗口里才是对应那个标签（不挪的话永远露出第 1 个）
+            .offset(x: -lensX)
+            .frame(width: itemW, height: size.height, alignment: .leading)
+            .clipShape(shape)
+            .background {
+                // 玻璃块本体：regular 玻璃不染色，只折射背后的标签栏；边缘用渐变描边补出高光，
+                // 再垫极淡一层白，免得透出背后页面的文字显得脏
+                shape
+                    .fill(Color.white.opacity(0.10))
+                    .glassEffect(.regular, in: shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.95),
+                                                    Color.white.opacity(0.12),
+                                                    Color.white.opacity(0.62)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1.2)
+                    }
+                    .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 4)
+            }
+            .offset(x: lensX)
+            .scaleEffect(tabs.lensScale)
+            .animation(.spring(response: 0.3, dampingFraction: 0.68), value: tabs.lensScale)
     }
 
     // MARK: - 手势状态机（由 TabGestureLayer 的 UIKit 识别器驱动）

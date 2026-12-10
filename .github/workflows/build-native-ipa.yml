@@ -2,7 +2,7 @@ name: 构建 iOS 原生安装包
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, rewrite-1.3.0]
     paths:
       - 'ios-native/**'
       - '.github/workflows/build-native-ipa.yml'
