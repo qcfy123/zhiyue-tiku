@@ -145,16 +145,7 @@ struct HomeView: View {
 
     /// ① 科目筛选 chips：全部 + 各科目。
     private var subjectChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                GlassChip(text: "全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
-                ForEach(store.allSubjects, id: \.self) { s in
-                    GlassChip(text: s, on: subjectFilter == s) { subjectFilter = s }
-                }
-            }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 2)
-        }
+        SubjectChips(subjects: store.allSubjects, selected: $subjectFilter)
     }
 
     private var statCard: some View {

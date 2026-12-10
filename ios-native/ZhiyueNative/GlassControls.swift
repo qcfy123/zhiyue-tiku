@@ -72,16 +72,22 @@ extension View {
     func glassPill() -> some View { modifier(GlassPill()) }
 }
 
-/// 导航栏 / 工具条里的圆形玻璃图标按钮。
+/// 导航栏 / 工具条里的圆形玻璃图标按钮。busy 时图标换成转圈。
 struct GlassIconButton: View {
     var system: String
+    var busy: Bool = false
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 32, height: 32)
+            Group {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: system).font(.system(size: 15, weight: .semibold))
+                }
+            }
+            .frame(width: 32, height: 32)
         }
         .buttonStyle(GlassCircleButtonStyle())
     }
@@ -422,4 +428,49 @@ struct GlassOptionRow: View {
         }
         .buttonStyle(GlassPressStyle(scale: 0.985))
     }
+}
+
+// MARK: - 统计格 / 科目筛选
+
+/// 玻璃卡里的一格统计：主题色大字 + 次要小字。
+struct GlassStat: View {
+    var value: String
+    var label: String
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(value).font(.system(size: 17, weight: .bold))
+            Text(label).font(.system(size: 11)).foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// 科目筛选胶囊条：全部 + 各科目。
+struct SubjectChips: View {
+    var subjects: [String]
+    @Binding var selected: String
+    var allTitle: String = "全部"
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                GlassChip(text: allTitle, on: selected.isEmpty) { selected = "" }
+                ForEach(subjects, id: \.self) { s in
+                    GlassChip(text: s, on: selected == s) { selected = s }
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+/// 科目去重排序：own 是记录 / 错题自带的科目，extra 是额外并进来的（试卷科目）。
+func sortedSubjects(_ own: [String], extra: [String] = []) -> [String] {
+    var seen = Set<String>()
+    var out: [String] = []
+    for s in own where !s.isEmpty && seen.insert(s).inserted { out.append(s) }
+    for s in extra where !s.isEmpty && seen.insert(s).inserted { out.append(s) }
+    return out.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 }

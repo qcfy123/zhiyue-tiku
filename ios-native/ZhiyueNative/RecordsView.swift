@@ -8,12 +8,7 @@ struct RecordsView: View {
     @State private var subjectFilter = ""
 
     private var subjects: [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for r in store.records where !r.subject.isEmpty && seen.insert(r.subject).inserted {
-            out.append(r.subject)
-        }
-        return out.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        sortedSubjects(store.records.map { $0.subject })
     }
 
     private var filtered: [ExamRecord] {
@@ -31,35 +26,23 @@ struct RecordsView: View {
         NavigationStack {
             Group {
                 if store.records.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "chart.bar.doc.horizontal").font(.system(size: 40)).foregroundColor(.secondary)
-                        Text("还没有做题记录").font(.headline)
-                        Text("做完一套题交卷后，成绩会留在这里（最多保留 60 条）")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(30)
+                    GlassEmptyState(icon: "chart.bar.doc.horizontal",
+                                    title: "还没有做题记录",
+                                    hint: "做完一套题交卷后，成绩会留在这里（最多保留 60 条）")
+                        .padding(16)
                 } else {
                     // ③ 转 List 以获得左滑删除。
                     List {
                         if !subjects.isEmpty {
-                            subjectChips
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            SubjectChips(subjects: subjects, selected: $subjectFilter)
+                                .glassListRow()
                         }
-                        summary
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        summary.glassListRow()
                         if filtered.isEmpty {
                             Text("该科目下暂无记录")
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                                .glassListRow()
                         }
                         ForEach(filtered) { rec in
                             Button {
@@ -67,10 +50,8 @@ struct RecordsView: View {
                             } label: {
                                 row(rec)
                             }
-                            .buttonStyle(.plain)
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            .buttonStyle(GlassPressStyle(scale: 0.985))
+                            .glassListRow()
                             // ③ 左滑删除这条作答记录。
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
@@ -93,7 +74,7 @@ struct RecordsView: View {
                     ResultView(record: rec, onDone: { detail = nil })
                         .toolbar {
                             ToolbarItem(placement: .navigationBarLeading) {
-                                Button("关闭") { detail = nil }
+                                GlassIconButton(system: "xmark") { detail = nil }
                             }
                         }
                 }
@@ -102,37 +83,15 @@ struct RecordsView: View {
         }
     }
 
-    /// ① 科目筛选 chips。
-    private var subjectChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                GlassChip(text: "全部", on: subjectFilter.isEmpty) { subjectFilter = "" }
-                ForEach(subjects, id: \.self) { s in
-                    GlassChip(text: s, on: subjectFilter == s) { subjectFilter = s }
-                }
-            }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 2)
-        }
-    }
-
     private var summary: some View {
         HStack(spacing: 0) {
-            vstack(String(filtered.count), "记录")
-            vstack(String(format: "%.0f%%", avg * 100), "平均得分率")
-            vstack(String(store.wrong.count), "错题数")
+            GlassStat(value: String(filtered.count), label: "记录")
+            GlassStat(value: String(format: "%.0f%%", avg * 100), label: "平均得分率")
+            GlassStat(value: String(store.wrong.count), label: "错题数")
         }
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
         .glassCard(14)
-    }
-
-    private func vstack(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 3) {
-            Text(value).font(.system(size: 17, weight: .bold))
-            Text(label).font(.system(size: 11)).foregroundColor(.secondary)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func row(_ rec: ExamRecord) -> some View {
