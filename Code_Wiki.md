@@ -135,6 +135,7 @@
         ├── Markup.swift           # 题库 HTML 标记 → 纯文本（上下标、实体解码、表格）
         ├── Theme.swift            # 12 套 Palette + 环境值 + 页面背景
         ├── Glass.swift            # 液态玻璃视觉基建（卡片 / 条 / CTA / 胶囊 / 顶栏）
+        ├── GlassControls.swift   # 玻璃控件层（小按钮 / 图标钮 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 空状态 / 统计格）
         ├── FlowBackground.swift   # 流动背景（三个漂移光斑）+ ScreenBackdrop 整屏垫底
         ├── SplashView.swift       # 启动页翻书动画
         ├── SampleBank.swift       # 首次启动内置的 3 套示例卷
@@ -170,7 +171,8 @@
 | `AIGrade.swift` | 填空/大题 AI 复核，与本地判分互相兜底 | `AIClient`, `Grader`, `Markup` |
 | `AIGen.swift` | AI 同类题生成（prompt 构造 + 容错 JSON 解析） | `AIClient`, `Grader`, `Markup`, `Models` |
 | `AITutorView.swift` | AI 讲解聊天面板（按题会话 + 自由会话） | `Store`, `AIClient` |
-| `Glass.swift` | 所有液态玻璃组件（卡片 / Bar / CTA / Chip / Ring / Hero / 顶栏） | `Theme`, SwiftUI |
+| `Glass.swift` | 所有液态玻璃表面（卡片 / Bar / CTA / Chip / Ring / Hero / 顶栏） | `Theme`, SwiftUI |
+| `GlassControls.swift` | 玻璃控件层：跨页面重复的按钮 / 表单 / 列表行 / 空状态 | `Glass`, `Theme`, SwiftUI |
 | `Theme.swift` | 12 套主题 Palette + 环境值注入 + pageBG 修饰符 | SwiftUI, UIKit |
 | `FlowBackground.swift` | 整屏背景垫底 + 流动光斑 | SwiftUI, UIKit |
 | `Markup.swift` | HTML 标记净化 + MarkupText/MarkupImages | SwiftUI, Foundation |
@@ -182,7 +184,7 @@
 ### 4.2 依赖方向（简化）
 
 ```
-Glass / Theme / FlowBackground / Markup  ──→  SwiftUI 基础设施
+Glass / GlassControls / Theme / FlowBackground / Markup  ──→  SwiftUI 基础设施
                ↑
                │  被注入 @Environment(\.pal)
                │
@@ -913,6 +915,25 @@ Metal 效果（有则生效，无则安全降级）：
 - `GlassEdgeEffect`（`colorEffect(.glassEdge)`）：卡片边缘高光 + 左上闪光 + 轻微色散（R/B 通道衰减不同）
 - `GlassSheenEffect`（`colorEffect(.glassSheen)`）：玻璃表面缓慢横扫的柔光带，只用在镜头上
 
+### 13.3.1 玻璃控件层（GlassControls.swift，1.3.0 新增）
+
+`Glass.swift` 只放「表面」，这里放「控件」——都是跨页面重复出现的那几样，抽出来后各页面不再各写一遍样板。
+
+| 组件 | 用途 |
+| --- | --- |
+| `glassListRow(_ insets:)` | 把玻璃卡片放进 List 行：去掉分隔线与默认行底 |
+| `GlassDestructiveStyle` | 危险操作按钮（删除 / 清空 / 重置），bad 色淡染胶囊 |
+| `glassPill()` / `GlassIconButton(system:busy:)` | 导航栏 / 工具条里的胶囊底与圆形图标钮 |
+| `GlassEmptyState(icon:title:hint:actionTitle:action:)` | 空状态卡片 |
+| `GlassSmallButton(title:icon:prominent:disabled:)` | 工具条 / 判分卡里的小号玻璃按钮 |
+| `GlassSegmented(values:label:selection:)` | 玻璃分段控件（替代 `.pickerStyle(.segmented)`） |
+| `GlassSlider(value:range:step:)` | 玻璃滑杆（替代系统 `Slider`） |
+| `GlassStepperRow` / `GlassMenuRow` / `GlassFieldBlock` / `GlassNote` / `GlassActionRow` | 设置页的步进行 / 菜单行 / 输入框块 / 说明块 / 动作行 |
+| `GlassOptionRow(letter:text:state:chosen:fontSize:)` | 选项行：字母徽章 + 内容，state 0 中性 / 1 正确 / 2 选错 |
+| `GlassStat` / `GlassHeroStat` / `SubjectChips` / `sortedSubjects(_:extra:)` | 统计格 / 渐变卡里的统计格 / 科目胶囊条 / 科目去重排序 |
+
+改写约定：系统 `.bordered` / `.borderedProminent` / `.borderless` 按钮与 `.pickerStyle(.segmented)`、`Slider`、`Stepper` 一律换成上面的玻璃件；语义色用 `pal.ok` / `pal.bad` / `pal.warn` 代替 `.green` / `.red` / `.orange`；工具栏「关闭」用 `GlassIconButton(system: "xmark")`。系统弹窗（`alert` / `confirmationDialog`）、`contextMenu`、`swipeActions` 里的按钮保持系统样式。
+
 ### 13.4 LiquidGlass.metal
 
 ```metal
@@ -1145,8 +1166,8 @@ CCodeView
 
 ```yaml
 PRODUCT_BUNDLE_IDENTIFIER: com.zhiyue.tiku   # 与网页壳一致，覆盖升级
-MARKETING_VERSION: 1.2.6
-CURRENT_PROJECT_VERSION: 14
+MARKETING_VERSION: 1.3.0
+CURRENT_PROJECT_VERSION: 17
 SWIFT_OBJC_BRIDGING_HEADER: ZhiyueNative/CInterpreter/ZhiyueCBridge.h
 GCC_PREPROCESSOR_DEFINITIONS: UNIX_HOST=1    # picoc 平台层走 unix
 CODE_SIGNING_ALLOWED: NO                    # 云端不签名，后处理成 unsigned.ipa
@@ -1160,7 +1181,7 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 ### 17.4 版本号规则
 
 - 1.0.0 为首版；每轮修改 +0.0.1，功能大版本 +0.1
-- 1.2.0 后按 1.2.x 递增
+- 1.2.0 后按 1.2.x 递增；1.3.0 是 UI 重写版本（控件层抽出，功能不变）
 - `MARKETING_VERSION` = 版本号；`CURRENT_PROJECT_VERSION` = 构建号（每次构建 +1）
 
 ---
@@ -1233,7 +1254,7 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 
 | 文件 | 行数 | 主要导出 |
 | --- | --- | --- |
-| App.swift | 562 | ZhiyueNativeApp, RootView, TabState, GlassTabBar, TabGestureLayer |
+| App.swift | 546 | ZhiyueNativeApp, RootView, TabState, GlassTabBar, TabGestureLayer |
 | Models.swift | 582 | QType, Question, Paper, WrongItem, RecordItem, ExamRecord, Attempt, ChatSession, Clock |
 | Settings.swift | 192 | PracticeCfg, ExamCfg, GradingCfg, WrongCfg, SyncCfg, AICfg, Settings |
 | Store.swift | 876 | Store（核心数据仓库） |
@@ -1242,14 +1263,15 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 | AIClient.swift | 308 | AIChatMessage, AIError, AIKeyStore, AIClient |
 | AIGrade.swift | 142 | AIVerdict, AIGrade |
 | AIGen.swift | 118 | AIGen |
-| AITutorView.swift | 349 | AIContext, AITutor, AITutorView |
-| Glass.swift | 570 | 液态玻璃全部组件 |
+| AITutorView.swift | 340 | AIContext, AITutor, AITutorView |
+| Glass.swift | 576 | 液态玻璃表面（卡片 / 条 / CTA / 胶囊 / 顶栏） |
+| GlassControls.swift | 476 | 液态玻璃控件层（按钮 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 空状态 / 统计格） |
 | Theme.swift | 233 | Palette, Themes, ThemeSwatch |
 | FlowBackground.swift | 151 | WindowMetrics, ScreenBackdrop, FlowBackground, WindowBackground |
 | Markup.swift | 197 | Markup, MarkupText, MarkupImages |
 | HandwritingView.swift | 171 | HandwritingModel, HandwritingCanvas |
 | CRunner.swift | 66 | CRunOutcome, CRunner |
-| CCodeView.swift | 291 | CodeAnswerView |
+| CCodeView.swift | 283 | CodeAnswerView |
 | LiquidGlass.metal | 45 | glassEdge, glassSheen |
 | zyc_runner.c | 269 | zyc_run_c, zyc_free_result |
 | picoc/* | ~4000 | picoc 引擎源码 |
