@@ -81,22 +81,30 @@ private struct QuizStage: View {
     // MARK: - 主体
 
     private var quizBody: some View {
-        VStack(spacing: 0) {
-            header
-            if !vm.session.isEmpty {
-                GlassProgressBar(value: Double(min(vm.index + 1, vm.session.count)),
-                                 total: Double(vm.session.count))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-            }
-            ScrollView {
-                VStack(spacing: 12) {
-                    if let q = vm.currentQuestion { questionCard(q) }
+        GeometryReader { outer in
+            VStack(spacing: 0) {
+                header
+                if !vm.session.isEmpty {
+                    GlassProgressBar(value: Double(min(vm.index + 1, vm.session.count)),
+                                     total: Double(vm.session.count))
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 20)
+                // 卡片一直铺到屏幕最底：滚动区自己吃掉底部安全区，「上一题 / 下一题」浮在卡片上，
+                // 按钮下面不再露出一条页面底色。
+                GeometryReader { g in
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            if let q = vm.currentQuestion { questionCard(q, minHeight: g.size.height) }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .overlay(alignment: .bottom) {
+                        footer.padding(.bottom, outer.safeAreaInsets.bottom)
+                    }
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
             }
-            footer
         }
         .pageBG()
         .navigationTitle(vm.isPractice ? "练习模式" : "考试模式")
@@ -156,7 +164,7 @@ private struct QuizStage: View {
 
     // MARK: - 题卡
 
-    private func questionCard(_ q: Question) -> some View {
+    private func questionCard(_ q: Question, minHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Text("第 " + String(vm.index + 1) + " 题")
@@ -231,6 +239,10 @@ private struct QuizStage: View {
             if isPad { handwritingSection }
         }
         .padding(16)
+        // 底部多留一截：浮在卡片上的「上一题 / 下一题」不会压住最后一行内容
+        .padding(.bottom, 88)
+        // 卡片至少铺满滚动可视区：底部一直顶到屏幕边，不再露出页面底色
+        .frame(minHeight: minHeight, alignment: .top)
         .glassCard(14)
     }
 
