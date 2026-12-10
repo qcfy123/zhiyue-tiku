@@ -39,6 +39,7 @@ struct QuizView: View {
     private var isPractice: Bool { mode == "practice" }
     private var cfgNav: Bool { isPractice ? store.settings.practice.showNav : store.settings.exam.showNav }
     private var remaining: Int { max(0, total - elapsed) }
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     var body: some View {
         Group {
@@ -100,9 +101,7 @@ struct QuizView: View {
             }
             ScrollView {
                 VStack(spacing: 12) {
-                    if index < session.count {
-                        questionCard(session[index])
-                    }
+                    if index < session.count { questionCard(session[index]) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 20)
@@ -115,7 +114,7 @@ struct QuizView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Label(isPractice ? "即时判分" : "限时 " + String(max(1, total / 60)) + " 分钟",
                   systemImage: isPractice ? "bolt" : "timer")
                 .font(.caption)
@@ -123,33 +122,16 @@ struct QuizView: View {
             Spacer()
             Text(isPractice ? Clock.mmss(elapsed) : Clock.mmss(remaining))
                 .font(.system(.footnote, design: .monospaced))
-                .foregroundColor(!isPractice && remaining <= 60 ? .red : .primary)
+                .foregroundColor(!isPractice && remaining <= 60 ? store.pal.bad : .primary)
             if cfgNav {
-                Button { showNav = true } label: {
-                    Image(systemName: "square.grid.3x3")
-                }
-                .font(.footnote)
+                GlassIconButton(system: "square.grid.3x3") { showNav = true }
             }
-            Button {
-                saveProgress()
-            } label: {
-                Label("保存", systemImage: "square.and.arrow.down")
-                    .font(.caption)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            GlassSmallButton(title: "保存", icon: "square.and.arrow.down") { saveProgress() }
             if submitting {
-                Button("跳过 AI") { skipAI = true }
-                    .font(.caption)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(skipAI)
+                GlassSmallButton(title: "跳过 AI", disabled: skipAI) { skipAI = true }
             }
-            Button(submitting ? "交卷中…" : (isPractice ? "完成" : "交卷")) { requestSubmit() }
-                .font(.footnote.bold())
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(submitting)
+            GlassSmallButton(title: submitting ? "交卷中…" : (isPractice ? "完成" : "交卷"),
+                             prominent: true, disabled: submitting) { requestSubmit() }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -194,17 +176,12 @@ struct QuizView: View {
                 Text("第 " + String(index + 1) + " 题")
                     .font(.subheadline.bold())
                     .foregroundColor(store.pal.primary)
-                Chip(text: q.type.short)
-                Chip(text: String(format: "%.0f 分", q.score > 0 ? q.score : 5))
+                GlassTag(text: q.type.short)
+                GlassTag(text: String(format: "%.0f 分", q.score > 0 ? q.score : 5))
                 Spacer(minLength: 4)
-                Button {
+                GlassChip(text: flagged.contains(q.id) ? "已标记" : "标记", on: flagged.contains(q.id)) {
                     if flagged.contains(q.id) { flagged.remove(q.id) } else { flagged.insert(q.id) }
-                } label: {
-                    Label(flagged.contains(q.id) ? "已标记" : "标记",
-                          systemImage: flagged.contains(q.id) ? "flag.fill" : "flag")
-                        .font(.caption)
                 }
-                .foregroundColor(flagged.contains(q.id) ? .orange : .secondary)
             }
 
             MarkupText(raw: q.question, size: store.settings.fontSize, weight: .medium, imageHint: false)
@@ -222,7 +199,6 @@ struct QuizView: View {
                                   chosen: chosenLetters(q).contains(letter))
                     }
                 }
-
             case .judge:
                 VStack(spacing: 8) {
                     optionRow(q, letter: "A", text: "正确", chosen: (answers[q.id] ?? "") == "true")
@@ -253,9 +229,7 @@ struct QuizView: View {
                                stdinText: q.options.first ?? "")
             }
 
-            if isPractice && !revealed.contains(q.id) && needsConfirm(q) {
-                confirmButton(q)
-            }
+            if isPractice && !revealed.contains(q.id) && needsConfirm(q) { confirmButton(q) }
 
             if revealed.contains(q.id) {
                 if aiBusy.contains(q.id) {
@@ -269,9 +243,7 @@ struct QuizView: View {
                 feedbackCard(q)
             }
 
-            if isPad {
-                handwritingSection
-            }
+            if isPad { handwritingSection }
         }
         .padding(16)
         .glassCard(14)
@@ -345,37 +317,25 @@ struct QuizView: View {
         }
     }
 
-    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-
     /// ⑧ iPad 手写区：草稿 / 答题双页切换，笔迹互不清除，可平移缩放。
     private var handwritingSection: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
-                Picker("手写页", selection: $hand.page) {
-                    ForEach(HandwritingModel.Page.allCases) { p in
-                        Text(p.rawValue).tag(p)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 170)
+                GlassSegmented(values: HandwritingModel.Page.allCases,
+                               label: { $0.rawValue }, selection: $hand.page)
+                    .frame(maxWidth: 170)
                 Text("双指拖动平移 · 捏合缩放")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 Spacer()
-                Button {
-                    hand.clearCurrent()
-                } label: {
-                    Label("清空本页", systemImage: "trash")
-                        .font(.caption)
-                }
-                .foregroundColor(.secondary)
+                GlassSmallButton(title: "清空本页", icon: "trash") { hand.clearCurrent() }
             }
             // ④ 工具行：钢笔 / 橡皮切换 + 粗细滑杆。
             HStack(spacing: 10) {
-                hwToolButton(.pen, icon: "pencil", label: "钢笔")
-                hwToolButton(.eraser, icon: "eraser", label: "橡皮")
-                Slider(value: hwWidthBinding, in: 2...40, step: 1)
+                ForEach(HandwritingModel.Tool.allCases) { t in
+                    GlassChip(text: t.rawValue, on: hand.tool == t) { hand.tool = t }
+                }
+                GlassSlider(value: hwWidthBinding, range: 2...40)
                     .frame(maxWidth: 200)
                 Text(String(format: "%.0f", hwWidthBinding.wrappedValue))
                     .font(.caption2.monospacedDigit())
@@ -387,16 +347,11 @@ struct QuizView: View {
                 .frame(minHeight: 320)
                 .background(Color(.systemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
+                .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(store.pal.line, lineWidth: 1)
-                )
+                        .strokeBorder(store.pal.line, lineWidth: 1)
+                }
         }
-    }
-
-    /// ④ 笔 / 橡皮切换按钮：选中高亮主题色。
-    private func hwToolButton(_ t: HandwritingModel.Tool, icon: String, label: String) -> some View {
-        GlassChip(text: label, on: hand.tool == t) { hand.tool = t }
     }
 
     /// ④ 粗细滑杆作用于当前工具：橡皮宽度或笔尖宽度。
@@ -420,46 +375,10 @@ struct QuizView: View {
     }
 
     private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
-        let st = optionState(q, letter: letter, chosen: chosen)
-        let marked = chosen || st != 0
-        let accent: Color = st == 1 ? store.pal.ok : (st == 2 ? store.pal.bad : store.pal.primary)
-        let badgeColors: [Color] = st == 1 ? [store.pal.ok, store.pal.ok]
-            : (st == 2 ? [store.pal.bad, store.pal.bad] : [store.pal.gradStart, store.pal.gradEnd])
-        let fillColor: Color = chosen ? store.pal.primary.opacity(0.12)
-            : (st == 1 ? store.pal.ok.opacity(0.10)
-               : (st == 2 ? store.pal.bad.opacity(0.10) : store.pal.surface2))
-        return Button {
-            choose(q, letter)
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Text(String(letter))
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(marked
-                                              ? AnyShapeStyle(LinearGradient(colors: badgeColors,
-                                                                             startPoint: .top, endPoint: .bottom))
-                                              : AnyShapeStyle(store.pal.fill)))
-                    .shadow(color: marked ? accent.opacity(0.45) : Color.clear, radius: 5, y: 2)
-                    .foregroundColor(marked ? .white : .primary)
-                MarkupText(raw: text, size: store.settings.fontSize)
-                    .foregroundColor(.primary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(fillColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(marked ? accent : Color(.separator), lineWidth: marked ? 1.5 : 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(revealed.contains(q.id) || result != nil)
+        GlassOptionRow(letter: String(letter), text: text,
+                       state: optionState(q, letter: letter, chosen: chosen),
+                       chosen: chosen, fontSize: store.settings.fontSize) { choose(q, letter) }
+            .disabled(revealed.contains(q.id) || result != nil)
     }
 
     private func feedbackCard(_ q: Question) -> some View {
@@ -468,7 +387,7 @@ struct QuizView: View {
             HStack(spacing: 8) {
                 Image(systemName: r.needManual ? "person.crop.circle.badge.questionmark"
                                               : (r.correct == true ? "checkmark.circle.fill" : "xmark.circle.fill"))
-                    .foregroundColor(r.needManual ? .orange : (r.correct == true ? .green : .red))
+                    .foregroundColor(r.needManual ? store.pal.warn : (r.correct == true ? store.pal.ok : store.pal.bad))
                 Text(r.needManual ? "待人工批阅"
                                   : (r.correct == true ? "回答正确" : (r.partial ? "部分得分" : "回答错误")))
                     .font(.subheadline.bold())
@@ -482,14 +401,8 @@ struct QuizView: View {
             if !r.note.isEmpty {
                 Text(r.note).font(.footnote).foregroundColor(.secondary)
             }
-            HStack(alignment: .top, spacing: 6) {
-                Text("正确答案").font(.caption).foregroundColor(.secondary)
-                MarkupText(raw: r.answerDisplay).font(.footnote.weight(.semibold))
-            }
-            HStack(alignment: .top, spacing: 6) {
-                Text("你的作答").font(.caption).foregroundColor(.secondary)
-                MarkupText(raw: r.userDisplay).font(.footnote)
-            }
+            answerLine("正确答案", r.answerDisplay, bold: true)
+            answerLine("你的作答", r.userDisplay)
             if store.settings.practice.showExplanation && !q.explanation.isEmpty {
                 Divider()
                 Text("解析").font(.caption).foregroundColor(.secondary)
@@ -500,7 +413,7 @@ struct QuizView: View {
             if !r.matched.isEmpty {
                 Text("命中关键词：" + r.matched.joined(separator: "、"))
                     .font(.caption2)
-                    .foregroundColor(.green)
+                    .foregroundColor(store.pal.ok)
             }
             if let hint = aiHint(q) {
                 Label(hint, systemImage: "lightbulb")
@@ -508,28 +421,15 @@ struct QuizView: View {
                     .foregroundColor(store.pal.warn)
             }
             HStack(spacing: 8) {
-                Button {
+                GlassSmallButton(title: store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
+                                 icon: "sparkles") {
                     aiCtx = AIContext(question: q,
                                       userAnswer: answers[q.id] ?? "",
                                       label: "第 " + String(index + 1) + " 题",
                                       answerText: r.answerDisplay)
-                } label: {
-                    Label(store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
-                          systemImage: "sparkles")
-                        .font(.footnote)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button {
-                    genSimilar(q)
-                } label: {
-                    Label(genBusy ? "生成中…" : "AI 同类题", systemImage: "wand.and.stars")
-                        .font(.footnote)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(genBusy)
+                GlassSmallButton(title: genBusy ? "生成中…" : "AI 同类题",
+                                 icon: "wand.and.stars", disabled: genBusy) { genSimilar(q) }
             }
         }
         .padding(12)
@@ -541,6 +441,14 @@ struct QuizView: View {
         }
     }
 
+    /// 判分卡里的「标签 + 内容」一行。
+    private func answerLine(_ title: String, _ raw: String, bold: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(title).font(.caption).foregroundColor(.secondary)
+            MarkupText(raw: raw).font(bold ? .footnote.weight(.semibold) : .footnote)
+        }
+    }
+
     // MARK: 题号抽屉
 
     private var navSheet: some View {
@@ -548,6 +456,7 @@ struct QuizView: View {
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
                     ForEach(Array(session.enumerated()), id: \.element.id) { pair in
+                        let current = pair.offset == index
                         Button {
                             index = pair.offset
                             showNav = false
@@ -555,18 +464,15 @@ struct QuizView: View {
                             Text(String(pair.offset + 1))
                                 .font(.system(size: 14, weight: .semibold))
                                 .frame(width: 48, height: 40)
-                                .background(
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(cellColor(pair.element, current: current)))
+                                .overlay {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(cellColor(pair.element, current: pair.offset == index))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(pair.offset == index ? Color.white.opacity(0.5) : Color.clear,
-                                                      lineWidth: 1)
-                                )
-                                .foregroundColor(cellText(pair.element, current: pair.offset == index))
+                                        .strokeBorder(current ? Color.white.opacity(0.5) : Color.clear, lineWidth: 1)
+                                }
+                                .foregroundColor(current ? .white : .primary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(GlassPressStyle(scale: 0.92))
                     }
                 }
                 .padding(16)
@@ -575,7 +481,7 @@ struct QuizView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { showNav = false }
+                    GlassIconButton(system: "xmark") { showNav = false }
                 }
             }
             .environment(\.flowBG, false)
@@ -584,13 +490,9 @@ struct QuizView: View {
 
     private func cellColor(_ q: Question, current: Bool) -> Color {
         if current { return store.pal.primary }
-        if flagged.contains(q.id) { return .orange.opacity(0.25) }
+        if flagged.contains(q.id) { return store.pal.warn.opacity(0.25) }
         if answered(q) { return store.pal.primary.opacity(0.16) }
         return store.pal.fill
-    }
-
-    private func cellText(_ q: Question, current: Bool) -> Color {
-        current ? .white : .primary
     }
 
     // MARK: 状态与动作
@@ -818,12 +720,5 @@ struct QuizView: View {
             mapped.append(Grader.letters[newIdx])
         }
         return String(Set(mapped).sorted())
-    }
-}
-
-struct Chip: View {
-    var text: String
-    var body: some View {
-        GlassTag(text: text)
     }
 }
