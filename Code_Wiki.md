@@ -160,7 +160,7 @@
 
 | 文件 | 职责 | 依赖 |
 | --- | --- | --- |
-| `App.swift` | 入口，RootView 四标签布局 + 液态玻璃标签栏 + 两阶段缩放转场 + Toast 涟漪 | `Store`, `GlassTabBar` |
+| `App.swift` | 入口，RootView 四标签布局 + 液态玻璃标签栏 + 推入式滑动转场 + Toast 涟漪 | `Store`, `GlassTabBar` |
 | `Models.swift` | 所有 Codable 数据模型 + 宽容解码扩展 + 时间工具 | Foundation |
 | `Settings.swift` | 全部配置结构体（PracticeCfg / ExamCfg / GradingCfg / WrongCfg / SyncCfg / AICfg） | Foundation |
 | `Store.swift` | 本地 JSON 持久化 + 导入（JSON/CSV）+ 交卷 + 错题收集 + 备份 + WebDAV 上传下载 + AI 会话持久化 | `Grader`, `WebDAV`, `Models`, `Settings`, `SampleBank`, `Clock`, `AIKeyStore` |
@@ -406,10 +406,15 @@ struct Payload: Codable {
 - SettingsView（设置）
 
 根视图额外管理：
-- **两阶段缩放转场**：内容先缩到锚点（0.22s）再从锚点弹回（0.44s Spring response 0.44 damping 0.78）
+- **推入式滑动转场**（1.2.7 起）：旧页面向反方向滑出，新页面从标签所在方向滑入。点右边标签 → 新页从右进、旧页往左出；点左边标签则反向。三种入口（单击标签 / 长按拖动越界 / 主内容区左右滑）统一走这个效果
+  - 状态：`offsets: [CGFloat]`（四个页面的水平偏移）+ `leaving: Int?`（正在滑出、需保持可见的那一页）
+  - 摆位：`withTransaction(disablesAnimations)` 无动画把新页放到 `dir * 屏宽`，并标记 `leaving = cur`
+  - 动画：`spring(response: 0.42 * f, dampingFraction: 0.88)`，旧页滑到 `-dir * 屏宽`、新页回到 0
+  - 收尾：0.5s 后无动画把 `offsets` 全部归零、`leaving = nil`，再 `flushPending()`
 - 拖动速度 → 转场时长压缩（越快越短，0.35 倍下限）
 - `pending` 队列：转场进行中又切，新目标排队接着切
 - `switchToken` 防过期回调：延时回调前比较 token，过期直接 return
+- `reduceMotion` 开启时不做滑动，直接换内容
 - **Toast 涟漪**：store.toastMsg 变化时页面倾身 + 白色扩散圈
 - TabBarHiddenKey 偏好值：练习/考试页设 true 隐藏标签栏
 
