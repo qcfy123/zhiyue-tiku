@@ -1,0 +1,120 @@
+//
+//  Theme.swift
+//  智阅题库 · 旧版（iOS 12）· 主题
+//
+//  12 套主题的 id 与网页版 THEMES 完全一致：data.json 里的 theme 字段两端直传，不能改。
+//  新版用 SwiftUI Color，这里换成 UIColor，取值逐字相同。
+//
+
+import UIKit
+
+extension UIColor {
+    /// 0xRRGGBB → UIColor（sRGB）。
+    convenience init(hex v: UInt32) {
+        self.init(red: CGFloat((v >> 16) & 0xFF) / 255.0,
+                  green: CGFloat((v >> 8) & 0xFF) / 255.0,
+                  blue: CGFloat(v & 0xFF) / 255.0,
+                  alpha: 1)
+    }
+}
+
+/// 12 套主题，id 与网页版 `THEMES` 完全一致，备份在两端之间可以直传。
+struct Palette {
+    var id: String
+    var name: String
+    var dark: Bool
+    var bg: UIColor
+    var surface: UIColor
+    var surface2: UIColor
+    var fill: UIColor
+    var primary: UIColor
+    var ok: UIColor
+    var bad: UIColor
+    var warn: UIColor
+    var line: UIColor
+    var gradStart: UIColor
+    var gradEnd: UIColor
+
+    static func h(_ v: UInt32) -> UIColor { UIColor(hex: v) }
+}
+
+enum Themes {
+    static let all: [Palette] = [
+        Palette(id: "light", name: "浅色", dark: false,
+                bg: Palette.h(0xEEF2F8), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xF6F8FC),
+                fill: Palette.h(0xE7EDF6), primary: Palette.h(0x2F6FED),
+                ok: Palette.h(0x1E9E63), bad: Palette.h(0xD94A4A), warn: Palette.h(0xD98A1F),
+                line: Palette.h(0xDBE3EF), gradStart: Palette.h(0x4F8BFF), gradEnd: Palette.h(0x2F6FED)),
+        Palette(id: "dark", name: "深色", dark: true,
+                bg: Palette.h(0x0A0F1C), surface: Palette.h(0x131A2A), surface2: Palette.h(0x1A2335),
+                fill: Palette.h(0x223049), primary: Palette.h(0x4F86FF),
+                ok: Palette.h(0x34D399), bad: Palette.h(0xF87171), warn: Palette.h(0xFBBF24),
+                line: Palette.h(0x25304A), gradStart: Palette.h(0x6EA0FF), gradEnd: Palette.h(0x3A6FE0)),
+        Palette(id: "sepia", name: "羊皮纸", dark: false,
+                bg: Palette.h(0xF3ECE0), surface: Palette.h(0xFFFAF0), surface2: Palette.h(0xF7EFE2),
+                fill: Palette.h(0xEADDC9), primary: Palette.h(0xA06A3C),
+                ok: Palette.h(0x2F8F5B), bad: Palette.h(0xC0492E), warn: Palette.h(0xC98A24),
+                line: Palette.h(0xE0D3BF), gradStart: Palette.h(0xBE8B58), gradEnd: Palette.h(0x8F5A2E)),
+        Palette(id: "green", name: "护眼绿", dark: false,
+                bg: Palette.h(0xEEF6F0), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xF4FAF6),
+                fill: Palette.h(0xE2F0E7), primary: Palette.h(0x2F8F5B),
+                ok: Palette.h(0x1E9E63), bad: Palette.h(0xD94A4A), warn: Palette.h(0xD98A1F),
+                line: Palette.h(0xD5E8DC), gradStart: Palette.h(0x4CB07A), gradEnd: Palette.h(0x2F8F5B)),
+        Palette(id: "warm", name: "暖阳", dark: false,
+                bg: Palette.h(0xFDF3EC), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xFFF8F3),
+                fill: Palette.h(0xFAE6D9), primary: Palette.h(0xE0743C),
+                ok: Palette.h(0x1E9E63), bad: Palette.h(0xD94A4A), warn: Palette.h(0xD98A1F),
+                line: Palette.h(0xF2DDD0), gradStart: Palette.h(0xF79A63), gradEnd: Palette.h(0xD9602A)),
+        Palette(id: "purple", name: "暗夜紫", dark: true,
+                bg: Palette.h(0x0D0A1A), surface: Palette.h(0x171130), surface2: Palette.h(0x1F1740),
+                fill: Palette.h(0x2A2054), primary: Palette.h(0xA78BFA),
+                ok: Palette.h(0x34D399), bad: Palette.h(0xF87171), warn: Palette.h(0xFBBF24),
+                line: Palette.h(0x2C2250), gradStart: Palette.h(0xC4B5FD), gradEnd: Palette.h(0x8B5CF6)),
+        Palette(id: "ocean", name: "海盐蓝", dark: false,
+                bg: Palette.h(0xE9F1F9), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xF2F7FC),
+                fill: Palette.h(0xDCEAF7), primary: Palette.h(0x1F7BBF),
+                ok: Palette.h(0x1E9E63), bad: Palette.h(0xD94A4A), warn: Palette.h(0xD98A1F),
+                line: Palette.h(0xD3E3F2), gradStart: Palette.h(0x4AA3DC), gradEnd: Palette.h(0x1F7BBF)),
+        Palette(id: "sakura", name: "樱花粉", dark: false,
+                bg: Palette.h(0xFDF1F4), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xFFF7F9),
+                fill: Palette.h(0xF9E1E8), primary: Palette.h(0xD9547F),
+                ok: Palette.h(0x1E9E63), bad: Palette.h(0xD94A4A), warn: Palette.h(0xD98A1F),
+                line: Palette.h(0xF4D8E0), gradStart: Palette.h(0xEE7C9C), gradEnd: Palette.h(0xC93F6B)),
+        Palette(id: "nord", name: "北境灰蓝", dark: false,
+                bg: Palette.h(0xECEFF4), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xF4F6FA),
+                fill: Palette.h(0xDFE5EE), primary: Palette.h(0x5E81AC),
+                ok: Palette.h(0x2F8F5B), bad: Palette.h(0xBF616A), warn: Palette.h(0xD08770),
+                line: Palette.h(0xD8DEE9), gradStart: Palette.h(0x81A1C1), gradEnd: Palette.h(0x5E81AC)),
+        Palette(id: "forest", name: "森野墨绿", dark: true,
+                bg: Palette.h(0x0B1410), surface: Palette.h(0x121F1A), surface2: Palette.h(0x172A22),
+                fill: Palette.h(0x1E3A2E), primary: Palette.h(0x4ADE80),
+                ok: Palette.h(0x4ADE80), bad: Palette.h(0xF87171), warn: Palette.h(0xFBBF24),
+                line: Palette.h(0x20402F), gradStart: Palette.h(0x86EFAC), gradEnd: Palette.h(0x22C55E)),
+        Palette(id: "midnight", name: "午夜纯黑", dark: true,
+                bg: Palette.h(0x000000), surface: Palette.h(0x0B0B0D), surface2: Palette.h(0x131316),
+                fill: Palette.h(0x1C1C20), primary: Palette.h(0x5B8CFF),
+                ok: Palette.h(0x34D399), bad: Palette.h(0xF87171), warn: Palette.h(0xFBBF24),
+                line: Palette.h(0x232327), gradStart: Palette.h(0x7FA6FF), gradEnd: Palette.h(0x3A6FE0)),
+        Palette(id: "contrast", name: "高对比", dark: false,
+                bg: Palette.h(0xFFFFFF), surface: Palette.h(0xFFFFFF), surface2: Palette.h(0xF2F2F2),
+                fill: Palette.h(0xE6E6E6), primary: Palette.h(0x0033CC),
+                ok: Palette.h(0x006B3C), bad: Palette.h(0xC00000), warn: Palette.h(0x8A5A00),
+                line: Palette.h(0x000000), gradStart: Palette.h(0x2E5BFF), gradEnd: Palette.h(0x0033CC))
+    ]
+
+    static var ids: [String] { all.map { $0.id } }
+
+    static func of(_ id: String) -> Palette {
+        if id == "auto" {
+            // iOS 12 没有系统深浅色：跟随系统只在 iOS 13+ 上有意义，否则一律浅色
+            if #available(iOS 13.0, *) {
+                let dark = UITraitCollection.current.userInterfaceStyle == .dark
+                return all.first { $0.id == (dark ? "dark" : "light") } ?? all[0]
+            }
+            return all.first { $0.id == "light" } ?? all[0]
+        }
+        return all.first { $0.id == id } ?? all[0]
+    }
+
+    static func name(_ id: String) -> String { of(id).name }
+}
