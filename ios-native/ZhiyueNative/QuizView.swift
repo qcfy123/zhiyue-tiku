@@ -345,7 +345,7 @@ struct QuizView: View {
             }
             HandwritingCanvas(model: hand, page: hand.page)
                 .frame(minHeight: 320)
-                .background(Color(.systemBackground))
+                .background(store.pal.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
