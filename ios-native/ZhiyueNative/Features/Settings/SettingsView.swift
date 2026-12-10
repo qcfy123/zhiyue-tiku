@@ -39,6 +39,7 @@ private struct SettingsPage: View {
                     appearanceGroup
                     practiceGroup
                     examGroup
+                    handGroup
                     gradingGroup
                     wrongGroup
                     aiGroup
@@ -165,6 +166,15 @@ private struct SettingsPage: View {
             GlassToggleRow(label: "显示题号抽屉", isOn: $vm.draft.exam.showNav)
             GlassToggleRow(label: "交卷前二次确认", isOn: $vm.draft.exam.confirmSubmit)
             GlassToggleRow(label: "倒计时结束自动交卷", isOn: $vm.draft.exam.autoSubmitOnTimeout, divider: false)
+        }
+    }
+
+    // MARK: - 手写
+
+    private var handGroup: some View {
+        GlassGroup(title: "手写板") {
+            GlassToggleRow(label: "仅用 Apple Pencil 书写（手指滑动平移画布）",
+                           isOn: $vm.draft.handPenOnly, divider: false)
         }
     }
 
@@ -355,7 +365,7 @@ private struct SettingsPage: View {
             if let err = vm.saveError {
                 GlassNote(text: err, divider: true, tone: pal.bad)
             }
-            GlassValueRow(label: "版本", value: "原生 1.3.0 · 数据格式 v3", divider: false)
+            GlassValueRow(label: "版本", value: "原生 1.3.1 · 数据格式 v3", divider: false)
         }
     }
 }
