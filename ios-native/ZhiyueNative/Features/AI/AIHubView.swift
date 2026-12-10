@@ -54,7 +54,7 @@ private struct AIHubContent: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                GlassIconButton(system: "square.and.pencil") { startFree() }
+                GlassIconButton(system: "square.and.pencil", inToolbar: true) { startFree() }
             }
         }
         .navigationDestination(isPresented: $newFree) {

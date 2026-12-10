@@ -13,13 +13,13 @@
 5. [构建与运行方式](#5-构建与运行方式)
 6. [核心数据模型](#6-核心数据模型)
 7. [应用启动与根容器](#7-应用启动与根容器)
-8. [数据存储层 Store](#8-数据存储层-store)
+8. [数据存储层 AppStore](#8-数据存储层-appstore)
 9. [判分引擎 Grader](#9-判分引擎-grader)
 10. [C 解释器与编程题](#10-c-解释器与编程题)
 11. [AI 模块](#11-ai-模块)
 12. [WebDAV 云同步](#12-webdav-云同步)
 13. [视觉体系：液态玻璃](#13-视觉体系液态玻璃)
-14. [视图层：四大主页面](#14-视图层四大主页面)
+14. [视图层：页面与 ViewModel](#14-视图层页面与-viewmodel)
 15. [题目格式与导入器](#15-题目格式与导入器)
 16. [关键依赖关系](#16-关键依赖关系)
 17. [配置与打包](#17-配置与打包)
@@ -280,28 +280,28 @@ python -m http.server 8000   # 本地起静态服务避免 file:// CORS
 
 ### 6.1 宽容解码基础设施
 
-所有 Model 统一使用 `KeyedDecodingContainer` 的 `dv` / `dvNum` / `dvInt` / `dvAnswer` 辅助函数：
+所有 Model 统一使用 `Core/Coding.swift` 里 `KeyedDecodingContainer` 的 `lenient` / `lenientNumber` / `lenientInt` / `lenientAnswer` 辅助函数：
 
 ```swift
 extension KeyedDecodingContainer {
-    func dv<T>(_ name: String, _ fallback: T) -> T        // 宽容读可选字段
-    func dvNum(_ name: String, _ fallback: Double) -> Double  // 自动兼容 Int / Double / String
-    func dvInt(_ name: String, _ fallback: Int) -> Int
-    func dvAnswer(_ name: String) -> String               // Bool / Int / [String] / String 都能接受
+    func lenient<T>(_ name: String, _ fallback: T) -> T        // 按键名找键，缺键或类型不符时回落
+    func lenientNumber(_ name: String, _ fallback: Double) -> Double  // 自动兼容 Int / Double / String
+    func lenientInt(_ name: String, _ fallback: Int) -> Int
+    func lenientAnswer(_ name: String) -> String               // Bool / Int / [String] / String 都能接受
 }
 ```
 
-设计意图：老版本 `data.json` 缺键、网页版备份多了键、用户备份格式不同，**绝对不能让整份解析失败**。整份 Payload 解析失败时，Store `load()` 会把原文件改名留档为 `data.broken-<时间>.json`，提示用户从备份恢复。
+设计意图：老版本 `data.json` 缺键、网页版备份多了键、用户备份格式不同，**绝对不能让整份解析失败**。整份 `DataPayload` 解析失败时，`AppStore.load()` 会调用 `DataFile.archiveBroken()` 把原文件改名留档为 `data.broken-<时间>.json`，提示用户从备份恢复。
 
 ### 6.2 QType（题型）
 
 ```swift
-enum QType: String, Codable, CaseIterable, Identifiable {
+enum QType: String, Codable, CaseIterable, Identifiable, Sendable {
     case single, multi, judge, fill, shortAnswer = "short_answer", programming
 }
 ```
 
-`parse(_ raw: String?)` 识别中文/英文别名（如 `单选题` / `单选` / `radio` / `1` → `.single`）。
+`parse(_ raw: String?)` 识别中文/英文别名（如 `单选题` / `单选` / `radio` → `.single`，`多选` / `multiple` / `checkbox` → `.multi`，`编程` / `code` / `c语言` → `.programming`），认不出时回落 `.single`。
 
 ### 6.3 Question
 
@@ -330,15 +330,17 @@ enum QType: String, Codable, CaseIterable, Identifiable {
 | `createdAt` | String | ISO8601 |
 | `questions` | [Question] | |
 
-计算属性 `totalScore`：`questions.reduce(0) { $0 + $1.score }`
+计算属性 `totalScore`：`questions.reduce(0) { $0 + ($1.score > 0 ? $1.score : 5) }`（没写分值的题按 5 分计，与判分口径一致）
 
 ### 6.5 WrongItem（错题）
 
 | 字段 | 说明 |
 | --- | --- |
+| `id` | 列表用的唯一 id（缺省自动 UUID） |
 | `key` | 稳定去重键：`paperId \| q.id \| 题干前 60 字（去空白）` |
+| `paperId`, `paperTitle` | 来源试卷 |
 | `question` | 完整题目快照（含选项乱序前原文） |
-| `userAnswer`, `got`, `full`, `wrongCount`, `firstAt`, `lastAt`, `mastered`, `subject`, `source` | |
+| `userAnswer`, `got`, `full`, `wrongCount`, `firstAt`, `lastAt`, `mastered`, `subject`, `source` | `source` = `auto`（交卷自动收集）/ `manual`（手动加入） |
 
 ### 6.6 ExamRecord + RecordItem（成绩记录）
 
@@ -347,7 +349,6 @@ struct RecordItem: Codable, Identifiable {
     var id, question, type, userAnswer, answerDisplay, note
     var got, full: Double
     var correct: Bool?          // nil = 待人工批阅
-    var matched, missing        // 关键词命中详情
     var options, answer, explanation  // 交卷时的快照（乱序卷对照正确）
 }
 
@@ -360,16 +361,18 @@ struct ExamRecord: Codable, Identifiable {
 }
 ```
 
-`accuracy` 计算属性 = `correctCount / items.count`
+`accuracy` 计算属性 = `correctCount / items.count`；关键词命中详情（`matched` / `missing`）只存在于判分期的 `GradeResult`，不再随记录落盘。
 
 ### 6.7 Attempt（作答进度，可续答）
 
 | 字段 | 说明 |
 | --- | --- |
 | `id` | `paperId\|mode` |
+| `paperId`, `paperTitle`, `mode` | 进度所属试卷与模式 |
 | `answers` | `[question.id: 用户作答]` |
 | `flagged`, `revealed` | Set |
-| `index`, `elapsed`, `order` | 页码、已用秒、题目顺序（乱序卷按保存时顺序恢复） |
+| `index`, `elapsed`, `total`, `order` | 页码、已用秒、本卷总时长（秒）、题目顺序（乱序卷按保存时顺序恢复） |
+| `startAt`, `savedAt` | Date |
 | `draft`, `answerSheet` | `Data?` —— 手写区 PKDrawing 序列化 |
 | `aiOverrides` | `[question.id: GradeResult]` —— AI 复核结果 |
 
@@ -386,24 +389,26 @@ struct ChatSession: Codable, Identifiable {
 }
 ```
 
-**旧版兼容性**：如果 `Payload.chats` 是 `[String: [AIChatMessage]]`（旧格式），解码时自动迁移成 ChatSession 数组。
+**旧版兼容性**：如果 `DataPayload.chats` 是 `[String: [AIChatMessage]]`（旧格式），解码时自动迁移成 ChatSession 字典。
 
 ### 6.9 Clock（时间工具）
 
 ```swift
 enum Clock {
-    static func iso() -> String            // ISO8601 UTC
+    static func iso() -> String            // ISO8601（带时区）
     static func string(from:) -> String    // 本地时区 "yyyy-MM-dd HH:mm:ss"
     static func display(_ stored: String)  // 展示任意存量时间串
+    static func date(_ iso: String) -> Date?   // 兼容 ISO / 带小数秒 / 本地格式
+    static func short(_ iso: String) -> String // "MM-dd HH:mm"
+    static func day(_ iso: String) -> String   // "yyyy-MM-dd"
     static func mmss(_ seconds: Int) -> String
-    static func short(_ iso: String) -> String
 }
 ```
 
-### 6.10 Payload（落盘根结构）
+### 6.10 DataPayload（落盘根结构）
 
 ```swift
-struct Payload: Codable {
+struct DataPayload: Codable {
     var version = 3
     var papers, wrong, records
     var settings
@@ -412,7 +417,7 @@ struct Payload: Codable {
 }
 ```
 
-写盘路径：`Documents/tiku/data.json`（`Store.dir`）
+写盘路径：`Documents/tiku/data.json`（`DataFile.directory`，`AppStore.dir` 只是它的转发）
 
 ---
 
@@ -422,16 +427,16 @@ struct Payload: Codable {
 
 ```swift
 @main struct ZhiyueNativeApp: App {
-    @StateObject private var store = Store()
+    @State private var store = AppStore()
     @State private var showSplash = true
 }
 ```
 
 启动顺序：
-1. `Store.init()` → `store.load()` 读 `data.json`，首次启动自动灌 `SampleBank.papers()`
-2. `UINavigationBar.appearance()` 设透明背景
-3. 渲染 `RootView` + `SplashView` 叠层
-4. 2 秒后 SplashView 淡出
+1. `AppStore.init()` → `load()` 读 `data.json`（解析失败留档）、把旧版明文 WebDAV 密码搬进钥匙串、首次启动灌 `SampleBank.papers()`
+2. 渲染 `RootView()`，注入 `.environment(store)`、`.environment(\.pal, store.pal)`、`.tint(store.pal.primary)`、`preferredColorScheme`；窗口底色用 `WindowBackground` 兜底
+3. `SplashView` 叠层，`task` 里睡 2 秒后淡出
+4. 不再手动改 `UINavigationBar.appearance()`：iOS 26 的系统导航栏本身就是液态玻璃
 
 ### 7.2 RootView（四标签主容器）
 
@@ -451,26 +456,27 @@ struct Payload: Codable {
 - `pending` 队列：转场进行中又切，新目标排队接着切
 - `switchToken` 防过期回调：延时回调前比较 token，过期直接 return
 - `reduceMotion` 开启时不做滑动，直接换内容
-- **Toast 涟漪**：store.toastMsg 变化时页面倾身 + 白色扩散圈
-- `store.tabBarHidden` 显式标志（1.2.8 起）：QuizView 在 `onAppear` 置 true、`onDisappear` 置 false，根视图读它决定是否渲染标签栏
+- 根背景走 `ScreenBackdrop` + `FlowBackground`；每个标签页再注入 `\.flowBG`（是否开流动背景）与 `\.flowPaused`（不在前台或开了减弱动画 → 走静止版本）
+- **Toast 涟漪**：`store.toastMsg` 变化时页面倾身 + 白色扩散圈；Toast 本体是 `.glassEffect(.regular, in: Capsule())`
+- `store.tabBarHidden` 显式标志（1.2.8 起）：`QuizViewModel` 在 `onAppear` 置 true、`onDisappear` 置 false，根视图读它决定是否渲染标签栏
 
-### 7.3 TabState（引用类型 + @Published）
+### 7.3 TabState（引用类型 + @Observable）
 
 ```swift
-final class TabState: ObservableObject {
-    @Published var tab: Int = 0              // 当前选中
-    @Published var lensCenter: CGFloat = 0   // 镜头连续位置（标签序号坐标）
-    @Published var dragging = false          // 长按拖动中
-    @Published var lensScale / lensOpacity   // 镜头长出动画
-    var dragSpeed: CGFloat                   // 点/秒（平滑 0.6×新值 + 0.4×旧值）
+@MainActor @Observable final class TabState {
+    var tab: Int = 0              // 当前选中
+    var lensCenter: CGFloat = 0   // 镜头连续位置（标签序号坐标）
+    var dragging = false          // 长按拖动中
+    var lensScale / lensOpacity   // 镜头长出动画
+    @ObservationIgnored var lastIndex / dragSpeed / lastX / lastTime
 }
 ```
 
-用 `final class` 而不是 struct：手势回调可能拿着副本，只有引用类型能让 @Published 始终读最新值。
+用 `final class` 而不是 struct：手势回调可能拿着副本，只有引用类型能让 `@State` 托管的实例始终读最新值；不参与界面刷新的采样字段（速度、上一位置）标 `@ObservationIgnored`。
 
 ### 7.4 GlassTabBar + TabGestureLayer（液态玻璃标签栏）
 
-视觉：玻璃条 + 胶囊镜头 + 镜头里放大高亮的标签副本。
+视觉：`GlassEffectContainer(spacing: 0)` 里一块 `.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))` 的玻璃条 + 一枚 `.regular.tint(pal.primary)` 的主题色镜头，镜头里再放一份放大高亮的标签副本。
 
 **手势状态机**（由 UIKit 识别器驱动，不用 SwiftUI DragGesture）：
 
@@ -486,18 +492,22 @@ final class TabState: ObservableObject {
 
 ---
 
-## 8. 数据存储层 Store
+## 8. 数据存储层 AppStore
 
-`Store` 是所有业务操作的唯一入口。`@MainActor` 保证所有 @Published 属性读写都在主线程。
+`AppStore`（`Data/AppStore.swift`）是全局唯一数据源，所有业务操作的入口。`@MainActor` + `@Observable` 保证属性读写都在主线程、且只有真正被读到的属性才会触发重绘。视图用 `@Environment(AppStore.self)` 取它；需要双向绑定时在 body 里写 `@Bindable var store = store`。落盘（`Persistence`）、导入（`ImportService`）、同步（`CloudSync`）以 `AppStore` 扩展的形式分文件存放，密钥统一走 `SecretStore`。
 
 ### 8.1 目录与落盘路径
 
 ```swift
-static var dir: URL {
-    // Documents/tiku/ 目录；UIFileSharingEnabled = YES 可在「文件」App 看到
+enum DataFile {
+    static var directory: URL          // Documents/tiku/；UIFileSharingEnabled = YES 可在「文件」App 看到
+    static var dataURL: URL            // directory/data.json
+    static var seededFlagURL: URL      // directory/.seeded
+    static func archiveBroken() -> (name: String?, error: String?)   // 解析失败时改名留档
 }
-private var dataURL: URL { Store.dir.appendingPathComponent("data.json") }
 ```
+
+`AppStore.dir` 只是 `DataFile.directory` 的转发。
 
 ### 8.2 写盘策略
 
@@ -508,27 +518,30 @@ private var dataURL: URL { Store.dir.appendingPathComponent("data.json") }
 
 ```swift
 func save() {
+    guard !saveLocked else { return }
+    let payload = DataPayload(papers: papers, wrong: wrong, records: records, settings: settings,
+                              chats: chats, attempts: attempts)
+    let url = DataFile.dataURL
     saveQueue.async { [weak self] in
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(p)
-        try data.write(to: url, options: .atomic)
-        // ...
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        try? data.write(to: url, options: .atomic)
+        // 失败时回主线程写 saveError 并 toast
     }
 }
 ```
 
-### 8.3 导入方法
+### 8.3 导入方法（`ImportService.swift`，AppStore 扩展）
 
 ```swift
 func importJSON(_ text: String, fallbackTitle: String) -> String
 func importCSV(_ text: String, title: String) -> String
 ```
 
-CSV 完整解析器实现（Store 静态方法）：
-- `csvDelimiter(_:)` —— 按第一行表头自动识别 `, ; \t |`
+CSV 完整解析器实现（AppStore 静态方法）：
+- `csvDelimiter(_:)` —— 按第一条非空行自动识别 `, ; \t |`
 - `parseCSVRows(_:)` —— 引号包裹 + 转义 `""` + 单元格内换行，BOM 自动去
 - `splitCellList(_:)` —— 分号优先，其次竖线，其次换行
-- `csvAlias` —— 13 组中/英表头别名映射（含 `科目` → subject）
+- `csvAlias` —— 12 组中/英表头别名映射（含 `科目` → subject）
 
 ### 8.4 交卷流程
 
@@ -576,12 +589,12 @@ func backupText() -> String
 func restore(_ text: String) -> String
 ```
 
-恢复时如果备份里带明文 WebDAV 密码，自动移进 Keychain 并清空内存。
+导出的是整份 `DataPayload`（密码与 API Key 不在内）。恢复时如果备份里带明文 WebDAV 密码，自动移进钥匙串并清空内存。
 
-### 8.8 同步上传 / 下载
+### 8.8 同步上传 / 下载（`CloudSync.swift`，AppStore 扩展）
 
 ```swift
-var dav: WebDAVClient { WebDAVClient(settings.sync, password: WebDAVKeyStore.load()) }
+var dav: WebDAVClient { WebDAVClient(settings.sync, password: SecretStore.webdavPassword) }
 func cloudTree() -> [(String, String)]       // 本地所有文件 → (相对路径, JSON)
 func syncTest() async -> String
 func syncUpload() async -> String
@@ -606,8 +619,22 @@ zhiyue-tiku/
 ### 8.9 SampleBank（首次启动）
 
 首次启动通过 `.seeded` 标记文件检测：
-- 若 papers 为空且无 broken 留档 → 自动注入 `SampleBank.papers()`（数据结构 + C 编程题示例卷）
+- 若 papers 为空且无 broken 留档 → 自动注入 `SampleBank.papers()`（3 套：数据结构 / 计算机网络 / C 编程题示例卷）
 - 再次启动不会覆盖已有数据
+
+### 8.10 SecretStore（密钥只进钥匙串）
+
+```swift
+enum SecretStore {
+    enum Slot { case webdavPassword, aiKey }   // service / account 见 18 节
+    static func load(_ slot: Slot) -> String
+    @discardableResult static func save(_ value: String, to slot: Slot) -> Bool   // 空串 = 删除
+    static var webdavPassword: String { get set }
+    static var aiKey: String { get set }
+}
+```
+
+`SyncCfg.encode(to:)` 强制把 `davPass` 写成空字符串，`AICfg` 里根本没有 Key 字段——落盘的 `data.json`、导出备份、云同步都不含任何密钥。`AIClient` 与 `WebDAVClient` 自己不碰钥匙串，Key / 密码由调用方从 `SecretStore` 取出后传入。
 
 ---
 
@@ -674,9 +701,9 @@ raw → fullWidthToHalf（全角→半角）
 ### 10.1 整体链路
 
 ```
-CCodeView.swift        CRunner.swift        zyc_runner.c              picoc/*
-─────────────          ───────────          ──────────              ────────
-代码编辑器（TextEditor）  async run()  →   pthread_create →           PicocParse
+CCodeView + CodeRunnerModel   CRunner.swift     zyc_runner.c              picoc/*
+─────────────────────         ───────────       ──────────              ────────
+代码编辑器（TextEditor）         async run()  →   pthread_create →           PicocParse
    ↓                                     zycWorker                    PicocCallMain
 「测试运行」按钮              ↓                  ↓                   PicocCleanup
                         withCheckedContinuation
@@ -733,19 +760,28 @@ enum CRunner {
 
 返回 `CRunOutcome` 含 `output / exitCode / timedOut / errorLine / errorCol / errorMessage`。
 
-### 10.5 CCodeView.swift
+### 10.5 CCodeView.swift + CodeRunnerModel
 
 ```swift
 struct CodeAnswerView: View {
     @Binding var code: String
     var locked: Bool
     var stdinText: String    // = question.options[0]
-    
-    // 组成：标题行 + 错误横幅（红色定位卡） + 编辑器（行号槽 + TextEditor） + 玻璃 CTA 运行按钮 + 输出面板
+    @State private var runner: CodeRunnerModel   // 运行状态与最近一次结果
+
+    // 组成：标题行 + 错误横幅（红色定位卡） + 编辑器（行号槽 + TextEditor） + 玻璃运行按钮 + 输出面板
+}
+
+@MainActor @Observable final class CodeRunnerModel {
+    var running = false
+    var outcome: CRunOutcome?
+    var showOutput = true
+    func run(_ source: String, stdin: String, timeoutMs: Int32 = 8000)
+    func copyOutput()
 }
 ```
 
-功能亮点：
+源码与 stdin 归题目所有（由外层绑定），ViewModel 只管「跑」和「结果」。功能亮点：
 - 等宽字体 + 行号槽，错误行红色高亮并自动 scrollTo
 - 运行按钮 loading 态 + 禁用态（空代码 / running 时）
 - 输出面板可复制、有 exit code 标注
@@ -767,7 +803,7 @@ struct CodeAnswerView: View {
 
 qwen 格式的消息体是 `input.messages` + `parameters.result_format=message + incremental_output=true`，非流式时返回在 `output.choices[0].message.content`（之前读错了路径导致练习模式 AI 复核失效）。
 
-三个公开方法：
+`AIClient` 是值类型 `struct AIClient { var cfg: AICfg; var key: String }`——API Key 由调用方从钥匙串取出后传入，客户端自己不碰钥匙串。四个公开方法：
 ```swift
 func chat(_ messages:, onDelta: @escaping (String) -> Void) async throws   // SSE 流式
 func chatOnce(_ messages:) async throws -> String                         // 非流式，给批改用
@@ -784,15 +820,15 @@ static func whole(_ text: String, format: String) -> String?      // 非流式�
 ### 11.2 Key 安全存储
 
 ```swift
-// API Key
-enum AIKeyStore {
-    static let service = "com.zhiyue.tiku.ai"
-    static let account = "apiKey"
-    // load() / save()
+// API Key（Data/SecretStore.swift）
+enum SecretStore {
+    enum Slot { case webdavPassword, aiKey }
+    // aiKey：service = com.zhiyue.tiku.ai，account = apiKey
+    static var aiKey: String { get set }
 }
 ```
 
-**重要**：Key 只存系统钥匙串，不进 `data.json`，导出备份也不带，随 WebDAV 同步走不到。
+**重要**：Key 只存系统钥匙串，不进 `data.json`，导出备份也不带，随 WebDAV 同步走不到。`AIClient` 自己不碰钥匙串——用的时候由 ViewModel / `AIGrade` 从 `SecretStore.aiKey` 读出来传进去。
 
 ### 11.3 AIGrade（填空/大题 AI 复核）
 
@@ -827,34 +863,37 @@ Prompt 里约束输出一个纯 JSON 对象（不要 ``` 围栏）。解析容�
 - options 兼容数组 / `[{text:…}]` 对象数组
 - answer 兼容 String / [String] / [Any]
 
-归档：Store `addSimilarQuestions` 自动把新题追加进名为「AI 同类题」的试卷。
+归档：`AppStore.addSimilarQuestions` 自动把新题追加进名为「AI 同类题」的试卷。
 
-### 11.5 AITutor（AI 讲解面板）
+### 11.5 AITutorView + AITutorViewModel（AI 讲解面板）
 
 ```swift
-final class AITutor: ObservableObject {
-    enum Bubble: Identifiable { var mine, text, failed }
-    @Published var bubbles, input, busy, transcript, rounds
+@MainActor @Observable final class AITutorViewModel {
+    struct Bubble: Identifiable { let id = UUID(); var mine, text, failed }
+    var bubbles, input, busy, transcript, rounds
+    let ctx: AIContext?          // 自由会话为 nil
+    let freeId: String?
 }
 ```
 
 两种上下文：
-- **按题讲解**（AIContext）：system prompt 自动拼上题型/题干/选项/答案/解析/我的作答，首问是「请讲解这道题」
+- **按题讲解**（AIContext）：system prompt 自动拼上题型/题干/选项/答案/解析/我的作答（`AITutorViewModel.block(_:)`，与网页版 `aiQuestionBlock` 对齐），首问是「请讲解这道题」
 - **自由会话**（nil context）：首问等用户输入
 
 SSE 流式打字机效果：`bubbles[slot].text = acc` 每次增量追加。
 
 会话持久化与恢复：
-- 进入页面 `model.hydrate(store.chatTurns(chatKey))` 回填
-- `model.start()` 自动发首问
-- 退出时 `onChange(of: model.transcript)` 触发 `store.saveChat`
-- chatKey 规则：题目 = `Store.aiChatKey(q)`（`question.id·题干前 40 字`）；自由 = `free|UUID`
+- 进入页面 `vm.hydrate()` 从 `store.chatTurns(chatKey)` 回填
+- `vm.start()` 自动发首问（缺 Key / 缺模型名时先给出提示气泡）
+- 每次发送与每次收到完整回复都调 `persist()` → `store.saveChat`
+- chatKey 规则：题目 = `AppStore.aiChatKey(q)`（`question.id·题干前 40 字`）；自由 = `free|UUID`
 
-### 11.6 AIHubView（会话中心）
+### 11.6 AIHubView + AIHubViewModel（会话中心）
 
-- 列表全部 `Store.sessions`（按 `updatedAt` 降序）
+- 列表全部 `store.sessions`（按 `updatedAt` 降序），行标题 / 副标题（聊过几轮 + 更新时间）由 ViewModel 算
 - 左滑删除会话
 - 点 `+` 新建自由会话
+- 题目会话优先用存下来的题目快照，老数据按 key 里的题号回题库 / 错题集反查
 - 按题讲解入口来自三处：练习判分卡 / 成绩单逐题 / 错题详情
 
 ---
@@ -889,22 +928,25 @@ Basic Auth：`user:password` → Base64。
 
 原生版直连，完全不依赖中转。
 
-### 12.3 WebDAVKeyStore
+### 12.3 密码存储
 
-同 AIKeyStore 逻辑，service=`com.zhiyue.tiku.webdav`，account=`password`。
+WebDAV 密码走同一个 `SecretStore`，Slot `.webdavPassword`：service=`com.zhiyue.tiku.webdav`，account=`password`。`WebDAVClient` 自己不碰钥匙串，密码由 `AppStore.dav` 从 `SecretStore.webdavPassword` 读出后传入。
 
-重要：`SyncCfg.encode(to:)` 强制写空字符串 `""`（`encode("", forKey: .davPass)`），保证落盘的 `data.json` / 导出备份 / 云同步都**绝不含明文密码**。
+重要：`SyncCfg.encode(to:)` 强制写空字符串 `""`（`encode("", forKey: .davPass)`），保证落盘的 `data.json` / 导出备份 / 云同步都**绝不含明文密码**；`davPass` 字段只为兼容旧数据解码而保留，`AppStore.load()` / `restore(_:)` 读到旧明文会自动搬进钥匙串并清空。
 
 ---
 
 ## 13. 视觉体系：液态玻璃
 
-### 13.1 设计约定（Glass.swift 文件头注释）
+### 13.1 设计约定（GlassKit.swift 文件头注释）
 
-> 卡片 / 玻璃条 / 胶囊 / 标签栏镜头 / 聊天气泡都**不叠系统材质**（`.ultraThinMaterial`）：材质在浅色下会在玻璃下面垫一层发白的底，玻璃看起来像贴在白板上。纯主题淡染 + 顶部高光 + 边缘描边，背后的流动背景才看得见。
-> **只有顶端玻璃条**用材质模糊（`.ultraThinMaterial`）：内容滚到下面会被模糊，不会透出字。
+> 表面一律走 iOS 26 官方 `glassEffect(_:in:)`：折射背后内容、高光、投影都由系统给，不再手绘淡染 / 描边 / 边缘高光。主题色只通过 `Glass.tint` 传进去，取色永远来自环境里的 `pal`。浅色深色由玻璃自己适配，淡染固定一档就够。
 
-### 13.2 Palette + GlassToken
+- 不再叠 `.ultraThinMaterial`、不再自绘顶端玻璃条：iOS 26 的系统导航栏本身就是液态玻璃，再叠一层自己的玻璃只会两层互相干扰。
+- 多个玻璃胶囊并排时套一层 `GlassEffectContainer(spacing:)`：容器间距比内部布局大，静止时相邻玻璃会融成一块（分段控件、科目胶囊条、主题色卡宫格、标签栏都用它）。
+- 玻璃需要背后有内容可折射：平面背景上用 `.tint(_:)` 加重一档主题色把卡片托出来（`glassCard(_:tinted: true)`）。
+
+### 13.2 Palette（12 套主题）
 
 ```swift
 struct Palette: Identifiable, Hashable {
@@ -913,45 +955,30 @@ struct Palette: Identifiable, Hashable {
     var dark: Bool
     var bg, surface, surface2, fill, primary, ok, bad, warn, line, gradStart, gradEnd
 }
-
-extension Palette {
-    var glass: GlassToken {
-        dark ? GlassToken(tint: 0.20, rim: 0.30, rim2: 0.14, top: 0.05, shadow: 0.30)
-             : GlassToken(tint: 0.09, rim: 0.55, rim2: 0.22, top: 0.12, shadow: 0.07)
-    }
-}
 ```
 
-glass 参数含义（对应效果稿的 CSS 变量）：
-- tint：主题色淡染透明度（玻璃底色）
-- rim：边缘描边白色透明度
-- top：顶部高光白色透明度
-- shadow：投影黑色透明度
+主题 id 与网页版 `THEMES` 完全一致，`data.json` 里的 `theme` 字段两端直传。视图用 `@Environment(\.pal)` 取当前主题；`Themes.of(_:)` 处理 `auto`（按系统深浅色取 light / dark）。
 
-### 13.3 玻璃组件（Glass.swift）
+### 13.3 玻璃表面（GlassKit.swift）
 
-| 组件 | 用途 | 修饰符 / 独立 View |
+| 组件 | 用途 | 实现 |
 | --- | --- | --- |
-| `glassCard(_ radius: CGFloat, tinted: Bool)` | 卡片背景 | ViewModifier → GlassBackground |
-| `glassBar(_ radius: CGFloat)` | 悬浮玻璃条（顶栏/底栏/工具条） | ViewModifier |
-| `GlassCTAStyle` | 主操作按钮（渐变胶囊） | ButtonStyle |
-| `GlassCircleButtonStyle` | 圆形小按钮 | ButtonStyle |
-| `GlassPressStyle` | 按压缩放回弹 | ButtonStyle |
-| `GlassChip` | 科目/筛选胶囊 | 独立 View |
-| `GlassTag` | 行内小标签（plain/primary/ok/bad/warn） | 独立 View |
-| `GlassRing` | 得分环 | 独立 View |
-| `GlassProgressBar` | 渐变进度条 | 独立 View |
-| `GlassHero` | 主题渐变统计卡 | Generic View |
-| `GlassGroup` / `GlassRow` / `GlassToggleRow` / `GlassBlock` | 设置页分组 | 独立 View |
-| `TopGlassBarHost` / `TopGlassBar` | 顶端玻璃条 | 独立 View，只此处用 `.ultraThinMaterial` |
+| `glassCard(_ radius:, tinted:)` | 卡片背景 | ViewModifier → `.glassEffect(.regular / .regular.tint(pal.primary.opacity(0.28)), in: RoundedRectangle)` |
+| `glassBar(_ radius:)` | 悬浮玻璃条（顶栏/底栏/工具条） | `.regular.tint(pal.primary.opacity(0.10))`，滚到下面的内容会被糊掉 |
+| `glassField(_ radius:)` | 输入框 / 文本框玻璃底 | `.regular.tint(pal.surface2)` |
+| `GlassPressStyle` | 按压缩放回弹（只做手感，不垫玻璃） | ButtonStyle |
+| `GlassCTAStyle(prominent:compact:)` | 主行动按钮 | `.regular.tint(pal.primary).interactive()`，次要档用淡染 |
+| `GlassCircleButtonStyle` | 小圆形玻璃按钮 | `.regular.tint(pal.primary.opacity(0.14)).interactive()` |
+| `GlassChip` | 科目 / 筛选胶囊 | 独立 View，选中染主题色 |
+| `GlassTag` / `GlassTagTone` | 行内小标签（plain/primary/ok/bad/warn） | `.clear.tint(…)` |
+| `GlassRing` / `GlassProgressBar` | 得分环 / 渐变进度条 | 纯 SwiftUI 绘制 |
+| `GlassHero<Content>` | 主题色统计卡 | 整块 `.regular.tint(pal.primary)` |
+| `GlassGroup` / `GlassRow` / `GlassToggleRow` / `GlassValueRow` / `GlassBlock` | 设置页分组 | 独立 View |
+| `glassTitle(_:size:weight:)` | 标题文字主题渐变 | View 扩展 |
 
-Metal 效果（有则生效，无则安全降级）：
-- `GlassEdgeEffect`（`colorEffect(.glassEdge)`）：卡片边缘高光 + 左上闪光 + 轻微色散（R/B 通道衰减不同）
-- `GlassSheenEffect`（`colorEffect(.glassSheen)`）：玻璃表面缓慢横扫的柔光带，只用在镜头上
+### 13.3.1 玻璃控件层（GlassControls.swift）
 
-### 13.3.1 玻璃控件层（GlassControls.swift，1.3.0 新增）
-
-`Glass.swift` 只放「表面」，这里放「控件」——都是跨页面重复出现的那几样，抽出来后各页面不再各写一遍样板。
+`GlassKit.swift` 放「表面」（卡片 / 条 / 输入框底），这里放「控件」——都是跨页面重复出现的那几样，抽出来后各页面不再各写一遍样板。
 
 | 组件 | 用途 |
 | --- | --- |
@@ -961,113 +988,104 @@ Metal 效果（有则生效，无则安全降级）：
 | `GlassEmptyState(icon:title:hint:actionTitle:action:)` | 空状态卡片 |
 | `GlassSmallButton(title:icon:prominent:disabled:)` | 工具条 / 判分卡里的小号玻璃按钮 |
 | `GlassSegmented(values:label:selection:)` | 玻璃分段控件（替代 `.pickerStyle(.segmented)`） |
-| `GlassSlider(value:range:step:)` | 玻璃滑杆（替代系统 `Slider`） |
+| `GlassSlider(value:range:step:)` | 玻璃滑杆（替代系统 `Slider`）：玻璃槽 + 渐变填充 + 玻璃圆钮 |
 | `GlassStepperRow` / `GlassMenuRow` / `GlassFieldBlock` / `GlassNote` / `GlassActionRow` | 设置页的步进行 / 菜单行 / 输入框块 / 说明块 / 动作行 |
 | `GlassOptionRow(letter:text:state:chosen:fontSize:)` | 选项行：字母徽章 + 内容，state 0 中性 / 1 正确 / 2 选错 |
 | `GlassStat` / `GlassHeroStat` / `SubjectChips` / `sortedSubjects(_:extra:)` | 统计格 / 渐变卡里的统计格 / 科目胶囊条 / 科目去重排序 |
 
 改写约定：系统 `.bordered` / `.borderedProminent` / `.borderless` 按钮与 `.pickerStyle(.segmented)`、`Slider`、`Stepper` 一律换成上面的玻璃件；语义色用 `pal.ok` / `pal.bad` / `pal.warn` 代替 `.green` / `.red` / `.orange`；工具栏「关闭」用 `GlassIconButton(system: "xmark")`。系统弹窗（`alert` / `confirmationDialog`）、`contextMenu`、`swipeActions` 里的按钮保持系统样式。
 
-### 13.4 LiquidGlass.metal
+### 13.4 页面背景（Theme.swift + Backdrop.swift）
 
-```metal
-// 两个 [[stitchable]] 函数
-half4 glassEdge(float2 position, half4 color, float4 rect, float radius, float strength)
-half4 glassSheen(float2 position, half4 color, float4 rect, float time, float strength)
-```
+- `pageBG()`：给页面铺整屏底色 / 流动背景（走 `ScreenBackdrop`），不再注入顶端玻璃条、也不再隐藏系统导航栏。另有 `paneBG()`（surface）/ `softBG()`（surface2）两个局部底色修饰符。
+- `\.flowBG`：是否开流动背景；`\.flowPaused`：这一页不在前台或开了「减弱动画」→ 流动背景走静止版本，避免四个常驻页同时跑动画。
+- `ScreenBackdrop`：按窗口尺寸铺满整屏、左上角对到屏幕左上角，再裁到呈现层范围内——内容视图被导航栏 / 大标题压到下面时，上面那段也不会露出系统白底；sheet 不会画到自己框外。
+- `WindowBackground`：把窗口底色设成主题底色，兜底底部安全区与转场瞬间没被铺到的地方。
 
-**关键约定**（1.2.5 修复）：
-- `position` 是视图自身坐标系（左上角原点）
-- `rect` 只用 `rect.zw` 作尺寸，**不要减 `rect.xy`**——实测 `rect.xy` 带父坐标偏移，减掉采样位置会整体跑飞
-- `uv` 一律夹在 0…1 之间：即使坐标假设不成立，最坏只是高光变平
+### 13.5 FlowBackground（流动光斑）
 
-### 13.5 ScreenBackdrop（整屏背景垫底）
-
-解决的痛点（1.2.5 修复）：
-- 内容视图被导航栏 + 大标题压到下面，上面那段露出 NavigationStack 的系统白底
-- 窗口底色（WindowBackground）兜底安全区外的区域
-
-```swift
-// 布局思路：背景按窗口尺寸铺到屏幕左上角 → 根据呈现层位置偏移 → 裁到呈现层框内 → 再偏移回原位置
-// 这样 sheet 不会画到自己外面，整屏页会铺满整个窗口
-```
-
-### 13.6 FlowBackground（流动光斑）
-
-三个缓慢漂移的径向渐变圆（周期 16/19/23 秒），用 `TimelineView(.animation)` 驱动。`reduceMotion=true` 或后台页走静止版本（只渲染一次）。
+三个缓慢漂移的径向渐变圆（周期 16/19/23 秒）+ 一层底色薄纱，用 `TimelineView(.animation)` 驱动。`reduceMotion=true` 或后台页走静止版本（只渲染一次）。关掉开关时退化成纯底色。
 
 ---
 
-## 14. 视图层：四大主页面
+## 14. 视图层：页面与 ViewModel
 
-所有页面共用 `.pageBG()` 修饰符：注入整屏背景 + 顶端玻璃条 + 隐藏系统导航栏。
+每个页面都是「`View`（只排版与绑定）+ `@MainActor @Observable` ViewModel（全部业务状态与动作）」。`AppStore` 来自环境、只能在 body 里拿到，所以页面都套一层内部 View，在 `init` 里把 store 交给 ViewModel 并用 `@State` 托管——`@State` 只认首次的初始值，视图结构体重建也不会丢掉 ViewModel 里的筛选、已选、多选状态。
 
-### 14.1 HomeView + PaperDetailView
+所有页面共用 `.pageBG()` 修饰符：铺整屏底色 / 流动背景（不隐藏系统导航栏，顶栏就是 iOS 26 的液态玻璃导航栏）。
 
-- 顶部 Hero：**全部试卷 / 题库 / 完成率** 三项统计
-- 试卷列表：GlassCard，左滑「清除保存进度」
-- PaperDetailView：题目预览、题型标签、科目胶囊、长按试卷卡片可设科目
-- AI 入口：同类题生成、AI 讲解（按题）
+### 14.1 HomeView + PaperDetailView（HomeViewModel / PaperDetailViewModel）
 
-### 14.2 QuizView（答题页）
+- 顶部 Hero：**试卷 / 题目 / 做题次数 / 平均正确率 / 错题** 五项统计
+- 试卷列表：玻璃卡片 + 科目筛选胶囊；长按（contextMenu）设置科目 / 删除试卷；有已保存进度时才出现左滑「清除作答」
+- PaperDetailView：题目预览、题型标签、开始练习 / 开始考试（有存档时按钮改「继续…」）、删除试卷
+- 左上角 AI 会话中心入口，右上角导入入口
+
+### 14.2 QuizView + QuizViewModel（答题页）
 
 核心功能：
-- **练习模式**：即时判分 + 解析 + 可重做 + 标记待回看
-- **考试模式**：倒计时 + 自动交卷 + 答题卡（已答/未答/标记/答错）+ 切屏提示
-- **保存进度**：`Store.saveAttempt`，支持中途退出继续作答
-- **乱序**：题目和选项都可乱序；交卷时保存选项快照，成绩单/AI 讲解不指错
-- **AI 复核**：练习判分卡和交卷后「跳过 AI」按钮
-- **iPad 手写区**（HandwritingCanvas）：草稿/答题两块独立画布、平移缩放（0.3x–4x）、钢笔/橡皮切换
+- **练习模式**：即时判分 + 解析 + 可重做 + 标记待回看；多选 / 填空 / 大题需点「确认本题」
+- **考试模式**：倒计时 + 到点自动交卷 + 题号抽屉（当前 / 已答 / 未答 / 已标记各染一档玻璃色）+ 交卷前二次确认
+- **保存进度**：`store.saveAttempt`，进出页自动存 / 续答弹窗（继续作答 / 重新开始 / 返回）
+- **乱序**：题目和选项都可乱序；交卷时保存选项快照，成绩单 / AI 讲解不指错
+- **AI 复核**：练习判分卡与交卷流程都走 `AIGrade`，交卷期间有「跳过 AI」按钮，失败原因 toast 透出
+- **iPad 手写区**（HandwritingCanvas）：草稿 / 答题两块独立画布、平移缩放（0.3x–4x）、钢笔 / 橡皮切换 + 粗细滑杆；每块画布配自己的 `PKToolPicker`
 - **编程题**（CodeAnswerView）：等宽代码编辑器、「测试运行」即时执行
 
-关键静态方法：
+关键静态方法（在 QuizViewModel 上）：
 ```swift
 static func buildSession(_ paper: Paper, practice: Bool, settings: Settings) -> [Question]
 static func remapAnswer(_ answer: String, order: [Int]) -> String
 ```
 
-### 14.3 ResultView（成绩单）
+### 14.3 ResultView + ResultViewModel（成绩单）
 
-- 得分环（GlassRing）+ 分题型得分条
-- 每题详情：对/错/待批阅 + AI 讲解按钮 + 手动给分（简答可人工打满分/半分/0）
-- 试卷整体：正确率、用时、逐题明细
+- 得分卡（GlassHero：得分 / 满分 / 得分率 / 待人工批阅数）+ 统计卡（正确 / 错误 / 待批 / 用时 / 模式）
+- 逐题明细：对 / 错 / 待批阅 + 每题两个 AI 入口（讲解、出同类题）
+- 题目反查：记录里带交卷快照就优先用快照，旧记录才回题库按题号反查
+- 底部：再练一次 / 返回
 
-### 14.4 WrongBookView + WrongDetailView
+### 14.4 WrongBookView + WrongDetailView（WrongBookViewModel / WrongDetailViewModel）
 
-- 科目筛选胶囊、题型筛选、掌握状态筛选
-- 多选批量操作：标记已掌握、批量同类题生成
-- WrongDetailView：题目详情 + 我的作答 + 标准答案 + 解析 + AI 讲解 + 错题重做入口
+- 顶部 GlassSegmented：全部 / 未掌握 / 已掌握；下面科目筛选胶囊
+- 多选模式：全选、批量 AI 同类题（带进度条）、选中题组成临时卷重做
+- 长按单条：标为已掌握 / 从错题集移除；右上角菜单：重做当前列表 / 清理已掌握
+- WrongDetailView：题目详情 + 我的作答 + 标准答案 + 解析 + AI 讲解 + AI 同类题 + 单题重做 + 掌握状态
 - 「同卷同题只留一条」开关由 `settings.wrong.dedupe` 控制
 
-### 14.5 RecordsView（历史记录）
+### 14.5 RecordsView + RecordsViewModel（历史记录）
 
-- 按科目筛选、按模式筛选
-- 左滑删除单条记录
-- GlassRing 得分 + 时间 + 正确率
+- 科目筛选胶囊 + 汇总卡（记录数 / 平均得分率 / 错题数）
+- 左滑删除单条记录；点一行弹出成绩单
+- 行内容：GlassRing 得分 + 模式 / 科目标签 + 分数 + 对错数 + 结束时间与用时
 
-### 14.6 ImportView（导入页）
+### 14.6 ImportView + ImportViewModel（导入页）
 
 三种方式：
-1. **文件选择**（`UTType.json` / `UTType.commaSeparatedText`）
-2. **粘贴文本**（JSON / CSV）
-3. **载入示例**（`Store.load` 首次启动也会自动注入）
+1. **文件选择**（`UTType.json` / `UTType.commaSeparatedText` / `UTType.plainText`，按扩展名决定走 CSV 还是 JSON）
+2. **粘贴文本**（JSON / CSV 两个按钮）
+3. **载入示例**（`AppStore.load` 首次启动也会自动注入）
 
-解析失败直接 toast 错误信息。
+解析失败把原因写进弹窗；结果文案以「已导入」开头才自动关弹窗。
 
-### 14.7 SettingsView（设置页）
+### 14.7 SettingsView + SettingsViewModel（设置页）
 
 分块（GlassGroup）：
-- 主题：12 套 ThemeSwatch 宫格 + 跟随系统深浅色开关 + 减弱动画开关 + 流动背景开关 + 字号滑杆
-- 判分规则：填空/选择/简答宽松度逐项
-- AI 辅导：接口格式三选一、Base URL、模型名、温度、抓取模型列表、测试一下、清空对话
-- 云同步：方式切换（本机/WebDAV）+ WebDAV 参数 + 测试连接 + 上传 + 下载
-- 数据管理：导出备份 JSON、从备份恢复、清空全部数据
+- 外观与阅读：主题（点进 ThemePickerView 二级菜单选色卡，即选即生效）+ 跟随系统深浅色 + 流动背景 + 减弱动画 + 题目字号
+- 练习模式 / 考试模式：各自的行为开关与限时
+- 判分规则：填空 / 多选 / 判断 / 简答宽松度逐项 + 填空 AI 批改 / 大题 AI 批改 / AI 复核范围
+- 错题集：自动收集、同卷同题去重、错题上限、清理已掌握
+- AI 辅导：接口格式三选一、Base URL、模型名（可抓取模型列表）、API Key（只写钥匙串）、温度、人设、测试一下、清空对话
+- WebDAV 云同步：启用开关 + 方式（本机 / WebDAV）+ 参数 + 密码（只写钥匙串）+ 测试 / 上传 / 下载 + 同步报告
+- 数据与备份：导出完整备份 JSON、从备份文件恢复、版本号；解析失败 / 写盘失败提示常驻展示
 
-### 14.8 AIHubView（AI 会话中心）
+设置页用一份 `draft` 副本编辑，点「保存」整份写回；外观类开关（主题、流动背景、减弱动画）即改即存。
+
+### 14.8 AIHubView + AIHubViewModel（AI 会话中心）
 
 - 全部 ChatSession 列表，按 updatedAt 降序
-- 判断：`.question` 会话有题目快照可导航到 AITutorView 继续聊；`.free` 会话同上
-- 左滑删除
+- `.question` 会话有题目快照（或能按 key 反查到题目）就带上下文进 AITutorView 继续聊；`.free` 会话按原 key 继续
+- 左滑删除；点 `+` 新建自由会话
 
 ### 14.9 SplashView（启动页）
 
@@ -1081,24 +1099,31 @@ SwiftUI 代码动画的翻开书本，约 2 秒后淡出。
 
 ### 15.1 导入容错别名
 
-| 字段 | 可识别别名 |
-| --- | --- |
-| type | 单选/single/single_choice/1 → single；多选/multi/multiple/2 → multi；……；编程/program/c/C语言 → programming |
-| question | title/content/stem/题干/题目 |
-| answer | correct/correctAnswer/key/答案/正确答案 |
-| score | point/points/value/分值/分数 |
-| explanation | analysis/remark/解析 |
-| tags | chapter/category/标签/章节 |
-| subject | subject/科目（中文键名） |
+JSON 走 `Question` / `Paper` 的宽容解码（`lenient` 按键名找键，缺键或类型不对都回落默认值）：
 
-### 15.2 CSV 导入（Store.importCSV）
+| 字段 | 可识别写法 |
+| --- | --- |
+| type | `single` / `单选` / `单选题` / `radio` → single；`multi` / `multiple` / `多选` / `多选题` / `checkbox` → multi；`judge` / `true_false` / `判断` / `判断题` / `bool` → judge；`fill` / `fill_blank` / `填空` / `填空题` / `blank` → fill；`short_answer` / `shortanswer` / `简答` / `简答题` / `essay` / `qa` → short_answer；`programming` / `program` / `code` / `coding` / `c` / `c语言` / `编程` / `编程题` / `程序设计` → programming |
+| question | `question` |
+| options | `options` / `choices`（数组、`"A.xx;B.xx"` 字符串、`{"A":…}` 对象三种都收） |
+| answer | `answer`（String / Bool / Int / [String] 都收，数组用 `\|` 连接） |
+| score | `score`（数字或数字字符串，缺省 5） |
+| explanation | `explanation` / `analysis` |
+| tags | `tags` |
+| Paper.subject | `subject` / `科目`；Paper.summary 兼容 `summary` / `description` |
+
+CSV 走 `AppStore.csvAlias` 表头别名表（12 组规范字段，每组若干中英列名，见 `Data/ImportService.swift`）：`paper` / `paper_title` / `duration` / `id` / `type` / `question` / `options` / `answer` / `score` / `explanation` / `tags` / `subject`。
+
+> `题目格式规范.md` 第 6 节列的那套别名（`title` / `content` / `stem` 做题干、`correct` / `key` 做答案、`point` / `value` 做分值、`chapter` / `category` 做标签、数字 `1`–`5` 做题型）是网页版导入器的容错范围，原生版 JSON 导入只认上表。
+
+### 15.2 CSV 导入（`AppStore.importCSV`，Data/ImportService.swift）
 
 ```
 表头行 → csvDelimiter 自动识别 , ; \t |
      ↓
 csvKey 中/英别名映射
      ↓
-按 paper 列分组 → Group（papers in 倒序导入保持 CSV 顺序）
+按 paper 列分组 → Group（倒序导入保持 CSV 顺序）
      ↓
 splitCellList + 自动剥离 A. 前缀 → Question → Paper → addPaper
 ```
@@ -1138,47 +1163,43 @@ MarkupText 组件自动判定多行带 `|` 的文本 → 切换等宽字体（�
 ### 16.1 模块→模块
 
 ```
-App.swift (RootView)
-  └── Store (@EnvironmentObject)
-       ├── Settings (配置)
-       ├── Grader (判分)
-       ├── WebDAVClient (同步)
-       ├── AIKeyStore (Key)
-       ├── WebDAVKeyStore (密码)
-       ├── SampleBank (首次启动示例)
-       └── Clock (时间)
+ZhiyueApp (@main)
+  └── AppStore（@State 持有 → .environment(store)）
+       ├── Settings / Models（数据）
+       ├── Persistence（data.json 落盘）
+       ├── SecretStore（WebDAV 密码 + AI Key）
+       ├── ImportService（JSON / CSV）
+       ├── CloudSync → WebDAVClient（同步）
+       ├── Grader（判分）
+       ├── SampleBank（首次启动示例）
+       └── Clock（时间）
 
-QuizView / ResultView / HomeView
-  ├── Store
-  ├── Markup (题干渲染)
-  ├── Glass (视觉)
-  ├── Theme (palette)
-  ├── FlowBackground
-  ├── CRunner + CodeAnswerView (编程题)
-  ├── HandwritingView (手写)
-  ├── AITutorView + AITutor (AI 讲解)
-  ├── AIGrade (AI 复核)
-  └── AIGen (AI 同类题)
+RootView
+  ├── HomeView / WrongBookView / RecordsView / SettingsView
+  │     └── 各自的 ViewModel → AppStore
+  ├── GlassTabBar（TabState + TabGestureLayer）
+  └── Backdrop（ScreenBackdrop + FlowBackground）
 
-AITutorView
-  └── AITutor (ObservableObject 状态)
-       └── AIClient (SSE)
+QuizView → QuizViewModel → AppStore
+  ├── Grader / AIGrade / AIGen
+  ├── HandwritingModel + HandwritingCanvas（手写）
+  ├── CodeAnswerView → CodeRunnerModel → CRunner → zyc_runner.c → picoc/*
+  └── AITutorView → AITutorViewModel → AIClient（SSE）
 
-CCodeView
-  └── CRunner.swift (async)
-       └── zyc_runner.c → picoc/*
+ResultView → ResultViewModel → AppStore / AIGen / AIClient
 ```
 
 ### 16.2 系统框架
 
 | 框架 | 用途 |
 | --- | --- |
-| `SwiftUI` | UI 全部 |
-| `UIKit` | `UINavigationBarAppearance`、`UILongPressGestureRecognizer`、`UIWindowScene`、`PencilKit` 交互层 |
+| `SwiftUI` | UI 全部（含 iOS 26 Liquid Glass：`glassEffect` / `GlassEffectContainer`） |
+| `Observation` | `@Observable` / `@ObservationIgnored` / `@Bindable` |
+| `UIKit` | `UILongPressGestureRecognizer` + `UITapGestureRecognizer`（标签栏手势）、`UIWindowScene`（窗口尺寸 / 窗口底色）、`UIImpactFeedbackGenerator`、PencilKit 交互层、`UIPasteboard` |
 | `Foundation` | JSON 编解码、URLSession、正则、时间、文件系统 |
-| `Security` | 系统钥匙串 |
-| `PencilKit` | iPad 手写画布 |
-| `Metal` + `ShaderLibrary` | LiquidGlass.metal → SwiftUI colorEffect |
+| `Security` | 系统钥匙串（`SecretStore`） |
+| `PencilKit` | iPad 手写画布（每块画布一个 `PKToolPicker`） |
+| `UniformTypeIdentifiers` | 导入 / 导出备份的文件类型 |
 | `pthread` + `<unistd.h>` + `<sys/stat.h>` | picoc 运行桥（纯 Unix 平台） |
 
 ---
@@ -1201,7 +1222,8 @@ CCodeView
 ```yaml
 PRODUCT_BUNDLE_IDENTIFIER: com.zhiyue.tiku   # 与网页壳一致，覆盖升级
 MARKETING_VERSION: 1.3.0
-CURRENT_PROJECT_VERSION: 17
+CURRENT_PROJECT_VERSION: 18
+IPHONEOS_DEPLOYMENT_TARGET: 26.0             # 官方 Liquid Glass 需要 iOS 26
 SWIFT_OBJC_BRIDGING_HEADER: ZhiyueNative/CInterpreter/ZhiyueCBridge.h
 GCC_PREPROCESSOR_DEFINITIONS: UNIX_HOST=1    # picoc 平台层走 unix
 CODE_SIGNING_ALLOWED: NO                    # 云端不签名，后处理成 unsigned.ipa
@@ -1215,7 +1237,7 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 ### 17.4 版本号规则
 
 - 1.0.0 为首版；每轮修改 +0.0.1，功能大版本 +0.1
-- 1.2.0 后按 1.2.x 递增；1.3.0 是 UI 重写版本（控件层抽出，功能不变）
+- 1.2.0 后按 1.2.x 递增；1.3.0 是源码整体重写版本（MVVM + `@Observable`、官方 Liquid Glass、最低系统提到 iOS 26，功能与数据格式不变）
 - `MARKETING_VERSION` = 版本号；`CURRENT_PROJECT_VERSION` = 构建号（每次构建 +1）
 
 ---
@@ -1224,8 +1246,8 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 
 | 风险点 | 措施 |
 | --- | --- |
-| AI API Key | 系统钥匙串 `com.zhiyue.tiku.ai/apiKey`；不落盘、不备份、不云同步 |
-| WebDAV 密码 | 系统钥匙串 `com.zhiyue.tiku.webdav/password`；Store 写盘时强制写空字符串 |
+| AI API Key | 系统钥匙串 `com.zhiyue.tiku.ai/apiKey`（`SecretStore.Slot.aiKey`）；不落盘、不备份、不云同步；`AIClient` 不碰钥匙串，Key 由调用方传入 |
+| WebDAV 密码 | 系统钥匙串 `com.zhiyue.tiku.webdav/password`（`SecretStore.Slot.webdavPassword`）；`SyncCfg` 写盘时强制写空字符串 |
 | 云同步 | 与网页版**同目录结构**，可互相换用；以 id/key 去重，不覆盖本地新增 |
 | 备份恢复 | 恢复自动迁移 Keychain；解析失败**先改名留档**再提示，不静默覆盖 |
 | HTML 净化 | Markup.swift 白名单式替换，`script`/事件属性一律清理；避免贪婪正则误伤 `a<b` |
@@ -1238,9 +1260,10 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 
 ### 19.1 SwiftUI 容器生命周期陷阱
 
-- **导航栏背景**：必须在 `@main init()` 里设，App 内改 `.toolbarBackground(.hidden, for: .navigationBar)` 要放在 `.pageBG()` 里才能生效
+- **导航栏**：1.3.0 起不再改 `UINavigationBar.appearance()`、也不再 `.toolbarBackground(.hidden, for: .navigationBar)`——iOS 26 的系统导航栏本身就是液态玻璃，再自绘一层顶栏只会两层互相干扰；页面背景靠 `ScreenBackdrop` 铺到屏幕顶边
 - **NavigationStack + 常驻 ZStack 内容**：四个标签页用 opacity/hitTesting 切换而不是 NavigationLink，这样各页的 NavigationStack 状态不会被清空
-- **偏好值（PreferenceKey）从 push 出来的页面往上传不可靠**：1.2.6 曾用 `.preference(key: TabBarHiddenKey.self, value: true)` 让练习/考试页通知根视图收起标签栏，但根视图收不到（练习页是「题库 → 试卷详情 → 练习模式」两层 `navigationDestination` push 的），标签栏一直没收起。1.2.8 改成显式状态 `Store.tabBarHidden`，由 QuizView 在 `onAppear`/`onDisappear` 里直接置位。**需要跨层级往上传 UI 状态时别用偏好值，用 ObservableObject 标志**
+- **偏好值（PreferenceKey）从 push 出来的页面往上传不可靠**：1.2.6 曾用 `.preference(key: TabBarHiddenKey.self, value: true)` 让练习/考试页通知根视图收起标签栏，但根视图收不到（练习页是「题库 → 试卷详情 → 练习模式」两层 `navigationDestination` push 的），标签栏一直没收起。1.2.8 改成显式状态 `Store.tabBarHidden`（现在是 `AppStore.tabBarHidden`），由 `QuizViewModel` 在 `onAppear`/`onDisappear` 里直接置位。**需要跨层级往上传 UI 状态时别用偏好值，用可观察对象上的显式标志**
+- **ViewModel 只能在 body 里建**：`AppStore` 来自环境、视图的 `init` 拿不到，所以页面都套一层内部 View，在 `init(store:)` 里把 ViewModel 交给 `@State` 托管
 
 ### 19.2 picoc 线程安全
 
@@ -1248,28 +1271,32 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 - 放弃的作业最多 3 个：超过就报错让用户重启，不永久锁死
 - 重定向 stdout/stderr 到临时文件：`freopen` 必须在 `PicocInitialize` **之前**做，让它抓重定向后的 FILE*
 
-### 19.3 Metal 着色器陷阱
+### 19.3 Liquid Glass 注意事项
 
-- **`rect.xy` 带父坐标偏移**（1.2.5 修复）：SwiftUI 把 boundingRect 的 xy 写成它在父视图中的位置，subtracting 会让采样整体跑飞。**只用 `rect.zw` 作尺寸**
-- **着色器缺席安全降级**：`GlassShader.ready` 在运行时检查 metallib 里有没有 `glassEdge` / `glassSheen` 符号，没有就跳过 Metal 效果，不崩
+- **玻璃要有东西可折射**：平面背景上纯 `.regular` 玻璃会显得发灰，用 `.tint(pal.primary.opacity(0.28))` 加重一档把卡片托出来（`glassCard(_:tinted:)`）
+- **相邻玻璃要融成一块**：并排的玻璃胶囊套 `GlassEffectContainer(spacing:)`，容器间距要**大于**内部布局间距，静止时才会融合（分段控件、科目胶囊、主题色卡、成绩单的两个 AI 图标钮）
+- **不要叠材质 / 不要自绘高光**：`.ultraThinMaterial` 与自绘描边都会在玻璃下面垫一层发白的底，折射与高光交给系统
+- **圆钮不填色**：`GlassSlider` 的圆钮只套玻璃不填色，填了就把背后的折射盖住
+- **玻璃按压只用 `GlassPressStyle`**：它常套在自带背景的按钮上（选项行、题号格），再垫一层玻璃会叠出两层
 
 ### 19.4 @MainActor 模型 + SwiftUI 手势
 
-- **TabState 用 final class 而非 struct**：手势回调里读到的 struct 可能是旧副本
+- **TabState 用 final class 而非 struct**：手势回调里读到的 struct 可能是旧副本；不参与刷新的采样字段标 `@ObservationIgnored`
 - **长按/单击冲突**：`UITapGestureRecognizer.require(toFail: longPress)` 让 0.2s 内松手先判单击；SwiftUI DragGesture 在手指不动时不回调，靠它记按压起点永远等不到
 
-### 19.5 Store 写盘性能
+### 19.5 AppStore 写盘性能
 
 - 主线程只做值快照，JSONEncoder + 写盘都在后台串行队列
 - 输入框改动 / 打字机效果 / AI 流式增量 **不要** 每次 save，按 throttle 或批量 save
 - `DispatchQueue(qos: .utility)` 优先级避免抢占 AI SSE 流
+- 计时器、手写笔迹这类高频状态标 `@ObservationIgnored`，否则每秒 / 每落一笔都会把整页重绘一遍
 
 ### 19.6 数据兼容性
 
-- `dv()` 宽容解码：旧备份缺键不让整份回落成空
-- `dvAnswer` 兼容 Bool / Int / String / [String]
+- `lenient()` 宽容解码：旧备份缺键不让整份回落成空
+- `lenientAnswer` 兼容 Bool / Int / String / [String]
 - Chats 从旧格式 `[String: [AIChatMessage]]` 自动迁移到新 `ChatSession` 格式
-- WebDAV 密码自动从 data.json 搬进 Keychain，不落明文
+- WebDAV 密码自动从 data.json 搬进钥匙串，不落明文
 
 ### 19.7 AI 格式细节
 
@@ -1288,27 +1315,58 @@ picoc 在本项目里走 UNIX 平台层（`cstdlib/*.c` + `platform/platform_uni
 
 | 文件 | 行数 | 主要导出 |
 | --- | --- | --- |
-| App.swift | 546 | ZhiyueNativeApp, RootView, TabState, GlassTabBar, TabGestureLayer |
-| Models.swift | 582 | QType, Question, Paper, WrongItem, RecordItem, ExamRecord, Attempt, ChatSession, Clock |
-| Settings.swift | 192 | PracticeCfg, ExamCfg, GradingCfg, WrongCfg, SyncCfg, AICfg, Settings |
-| Store.swift | 876 | Store（核心数据仓库） |
-| Grader.swift | 317 | GradeResult, Grader |
-| WebDAV.swift | 176 | WebDAVKeyStore, WebDAVClient, DavError |
-| AIClient.swift | 308 | AIChatMessage, AIError, AIKeyStore, AIClient |
-| AIGrade.swift | 142 | AIVerdict, AIGrade |
-| AIGen.swift | 118 | AIGen |
-| AITutorView.swift | 340 | AIContext, AITutor, AITutorView |
-| Glass.swift | 576 | 液态玻璃表面（卡片 / 条 / CTA / 胶囊 / 顶栏） |
-| GlassControls.swift | 476 | 液态玻璃控件层（按钮 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 空状态 / 统计格） |
-| Theme.swift | 233 | Palette, Themes, ThemeSwatch |
-| FlowBackground.swift | 151 | WindowMetrics, ScreenBackdrop, FlowBackground, WindowBackground |
-| Markup.swift | 197 | Markup, MarkupText, MarkupImages |
-| HandwritingView.swift | 171 | HandwritingModel, HandwritingCanvas |
-| CRunner.swift | 66 | CRunOutcome, CRunner |
-| CCodeView.swift | 283 | CodeAnswerView |
-| LiquidGlass.metal | 45 | glassEdge, glassSheen |
-| zyc_runner.c | 269 | zyc_run_c, zyc_free_result |
-| picoc/* | ~4000 | picoc 引擎源码 |
+| App/ZhiyueApp.swift | 33 | ZhiyueNativeApp |
+| App/RootView.swift | 221 | RootView |
+| App/GlassTabBar.swift | 286 | TabState, GlassTabBar, TabGestureLayer |
+| App/SplashView.swift | 77 | SplashView |
+| Core/Models.swift | 600 | QType, Question, Paper, WrongItem, RecordItem, ExamRecord, Attempt, AIChatMessage, ChatSession, Clock |
+| Core/Settings.swift | 202 | PracticeCfg, ExamCfg, GradingCfg, WrongCfg, SyncCfg, AICfg, Settings |
+| Core/Coding.swift | 44 | KeyedDecodingContainer 宽容解码扩展 |
+| Data/AppStore.swift | 424 | AppStore（全局唯一数据源） |
+| Data/Persistence.swift | 93 | DataPayload, DataFile |
+| Data/SecretStore.swift | 70 | SecretStore |
+| Data/ImportService.swift | 232 | importJSON / importCSV + CSV 解析器（AppStore 扩展） |
+| Data/CloudSync.swift | 203 | cloudTree / syncTest / syncUpload / syncDownload（AppStore 扩展） |
+| DesignSystem/Theme.swift | 218 | Palette, Themes, ThemeSwatch, pageBG / paneBG / softBG |
+| DesignSystem/GlassKit.swift | 369 | 官方 glassEffect 表面（卡片 / 条 / 输入框底 / CTA / 胶囊 / 标签 / 环 / 进度条 / Hero / 分组） |
+| DesignSystem/GlassControls.swift | 449 | 液态玻璃控件层（列表行 / 危险按钮 / 图标钮 / 空状态 / 分段 / 滑杆 / 步进 / 菜单 / 输入 / 选项行 / 统计格 / 科目胶囊） |
+| DesignSystem/Backdrop.swift | 151 | WindowMetrics, ScreenBackdrop, FlowBackground, WindowBackground |
+| Services/Grader.swift | 339 | GradeResult, Grader |
+| Services/AIClient.swift | 264 | AIError, AIClient |
+| Services/AIGrade.swift | 149 | AIVerdict, AIGrade |
+| Services/AIGen.swift | 118 | AIGen |
+| Services/WebDAV.swift | 180 | DavError, WebDAVClient |
+| Services/CRunner.swift | 85 | CRunOutcome, CRunner |
+| Services/Markup.swift | 241 | Markup, MarkupText, MarkupImages |
+| Services/SampleBank.swift | 96 | SampleBank |
+| Features/Home/HomeView.swift | 305 | PaperTags, HomeView, PaperDetailView |
+| Features/Home/HomeViewModel.swift | 92 | HomeViewModel, PaperDetailViewModel |
+| Features/Import/ImportView.swift | 94 | ImportView |
+| Features/Import/ImportViewModel.swift | 86 | ImportViewModel |
+| Features/Quiz/QuizView.swift | 411 | QuizView |
+| Features/Quiz/QuizViewModel.swift | 470 | QuizViewModel |
+| Features/Quiz/ResultView.swift | 186 | ResultView |
+| Features/Quiz/ResultViewModel.swift | 94 | ResultViewModel |
+| Features/WrongBook/WrongBookView.swift | 200 | WrongBookView |
+| Features/WrongBook/WrongBookViewModel.swift | 220 | WrongBookViewModel, WrongDetailViewModel |
+| Features/WrongBook/WrongDetailView.swift | 121 | WrongDetailView |
+| Features/Records/RecordsView.swift | 128 | RecordsView |
+| Features/Records/RecordsViewModel.swift | 49 | RecordsViewModel |
+| Features/AI/AIContext.swift | 14 | AIContext |
+| Features/AI/AIHubView.swift | 105 | AIHubView |
+| Features/AI/AIHubViewModel.swift | 72 | AIHubViewModel |
+| Features/AI/AITutorView.swift | 193 | AITutorView |
+| Features/AI/AITutorViewModel.swift | 208 | AITutorViewModel |
+| Features/Settings/SettingsView.swift | 374 | SettingsView |
+| Features/Settings/SettingsViewModel.swift | 268 | SettingsViewModel |
+| Features/Settings/ThemePickerView.swift | 45 | ThemePickerView |
+| Features/Settings/BackupFile.swift | 30 | BackupFile |
+| Features/Code/CCodeView.swift | 279 | CodeAnswerView |
+| Features/Code/CodeRunnerModel.swift | 41 | CodeRunnerModel |
+| Features/Handwriting/HandwritingView.swift | 183 | HandwritingModel, HandwritingCanvas |
+| **Swift 合计** | **9412** | 49 个文件 |
+| CInterpreter/zyc_runner.c | 269 | zyc_run_c, zyc_free_result |
+| CInterpreter/picoc/* | ~10600 | picoc 引擎源码（26 个 .c / .h） |
 
 ---
 

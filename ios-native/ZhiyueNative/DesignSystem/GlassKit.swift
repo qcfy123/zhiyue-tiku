@@ -98,8 +98,8 @@ struct GlassCTAStyle: ButtonStyle {
             .foregroundColor(prominent ? .white : pal.primary)
             .padding(.horizontal, compact ? 12 : 20)
             .padding(.vertical, compact ? 7 : 11)
-            .glassEffect(prominent ? .regular.tint(pal.primary).interactive()
-                                   : .regular.tint(pal.primary.opacity(0.14)).interactive(),
+            .glassEffect(prominent ? .regular.tint(pal.primary)
+                                   : .regular.tint(pal.primary.opacity(0.14)),
                          in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .opacity(enabled ? 1 : 0.45)
@@ -114,7 +114,7 @@ struct GlassCircleButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .glassEffect(.regular.tint(pal.primary.opacity(0.14)).interactive(), in: Circle())
+            .glassEffect(.regular.tint(pal.primary.opacity(0.14)), in: Circle())
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .opacity(enabled ? 1 : 0.4)
             .animation(.spring(response: 0.3, dampingFraction: 0.55), value: configuration.isPressed)
@@ -137,8 +137,8 @@ struct GlassChip: View {
                 .foregroundColor(on ? .white : .secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .glassEffect(on ? .regular.tint(pal.primary).interactive()
-                                : .regular.tint(pal.primary.opacity(0.14)).interactive(),
+                .glassEffect(on ? .regular.tint(pal.primary)
+                                : .regular.tint(pal.primary.opacity(0.14)),
                              in: Capsule())
         }
         .buttonStyle(GlassPressStyle(scale: 0.92))

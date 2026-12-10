@@ -72,7 +72,7 @@ private struct ImportPage: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    GlassIconButton(system: "xmark") { dismiss() }
+                    GlassIconButton(system: "xmark", inToolbar: true) { dismiss() }
                 }
             }
             .fileImporter(isPresented: $showFilePicker,

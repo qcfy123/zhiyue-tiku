@@ -35,7 +35,7 @@ struct GlassDestructiveStyle: ButtonStyle {
             .foregroundColor(pal.bad)
             .padding(.horizontal, 20)
             .padding(.vertical, 11)
-            .glassEffect(.regular.tint(pal.bad.opacity(0.16)).interactive(), in: Capsule())
+            .glassEffect(.regular.tint(pal.bad.opacity(0.16)), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
     }
@@ -51,7 +51,7 @@ struct GlassPill: ViewModifier {
         content
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .glassEffect(.regular.tint(pal.primary.opacity(0.14)).interactive(), in: Capsule())
+            .glassEffect(.regular.tint(pal.primary.opacity(0.14)), in: Capsule())
     }
 }
 
@@ -63,20 +63,29 @@ extension View {
 struct GlassIconButton: View {
     var system: String
     var busy: Bool = false
+    /// 放进系统工具条时置 true：iOS 26 的工具条本身就是液态玻璃，
+    /// 这里再垫一层圆形玻璃会叠出同心圆，所以工具条里交给系统去画。
+    var inToolbar: Bool = false
     var action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Group {
-                if busy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: system).font(.system(size: 15, weight: .semibold))
-                }
-            }
-            .frame(width: 32, height: 32)
+        if inToolbar {
+            Button(action: action) { label }
+        } else {
+            Button(action: action) { label }
+                .buttonStyle(GlassCircleButtonStyle())
         }
-        .buttonStyle(GlassCircleButtonStyle())
+    }
+
+    private var label: some View {
+        Group {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: system).font(.system(size: 15, weight: .semibold))
+            }
+        }
+        .frame(width: 32, height: 32)
     }
 }
 
@@ -181,7 +190,7 @@ struct GlassSegmented<T: Hashable>: View {
                 .foregroundColor(on ? .white : .secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
-                .glassEffect(on ? .regular.tint(pal.primary).interactive() : .regular.interactive(),
+                .glassEffect(on ? .regular.tint(pal.primary) : .regular,
                              in: Capsule())
         }
         .buttonStyle(GlassPressStyle(scale: 0.94))
@@ -213,7 +222,7 @@ struct GlassSlider: View {
                 // 圆钮不填色：填了就把背后的玻璃盖住，玻璃钮要的就是那圈折射
                 Circle()
                     .frame(width: knob, height: knob)
-                    .glassEffect(.regular.tint(pal.primary).interactive(), in: Circle())
+                    .glassEffect(.regular.tint(pal.primary), in: Circle())
                     .offset(x: span * CGFloat(p))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -278,7 +287,7 @@ struct GlassMenuRow<T: Hashable>: View {
                 .foregroundColor(pal.primary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .glassEffect(.regular.tint(pal.primary.opacity(0.14)).interactive(), in: Capsule())
+                .glassEffect(.regular.tint(pal.primary.opacity(0.14)), in: Capsule())
             }
         }
     }
@@ -366,10 +375,10 @@ struct GlassOptionRow: View {
     }
     /// 中性走纯玻璃；选过 / 判对 / 判错染一层语义色，状态靠染色的深浅读出来。
     private var glass: Glass {
-        if state == 1 { return .regular.tint(pal.ok.opacity(0.28)).interactive() }
-        if state == 2 { return .regular.tint(pal.bad.opacity(0.28)).interactive() }
-        if chosen { return .regular.tint(pal.primary.opacity(0.28)).interactive() }
-        return .regular.interactive()
+        if state == 1 { return .regular.tint(pal.ok.opacity(0.28)) }
+        if state == 2 { return .regular.tint(pal.bad.opacity(0.28)) }
+        if chosen { return .regular.tint(pal.primary.opacity(0.28)) }
+        return .regular
     }
 
     var body: some View {
