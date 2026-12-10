@@ -11,7 +11,7 @@ on:
 jobs:
   build:
     name: 打包未签名 IPA（原生版）
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - name: 检出代码
