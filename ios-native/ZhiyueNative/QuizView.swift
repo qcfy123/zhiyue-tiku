@@ -52,7 +52,11 @@ struct QuizView: View {
                     }
             }
         }
-        .onAppear(perform: prepare)
+        .onAppear {
+            // 练习/考试页要整屏：把根视图的标签栏收起来，底部只留自己的「上一题/下一题」
+            store.tabBarHidden = true
+            prepare()
+        }
         .onReceive(tick) { _ in onTick() }
         .sheet(isPresented: $showNav) { navSheet }
         .alert("确认交卷？", isPresented: $showSubmitAlert) {
@@ -79,6 +83,7 @@ struct QuizView: View {
             Text("这套卷子上次保存过作答进度：可以继续作答，或清除进度重新开始。")
         }
         .onDisappear {
+            store.tabBarHidden = false
             if result == nil && !submitting && !session.isEmpty { saveProgress(quiet: true) }
         }
     }
@@ -105,8 +110,6 @@ struct QuizView: View {
             footer
         }
         .pageBG()
-        // 练习/考试页要整屏：让根视图把标签栏收起来，底部只留自己的「上一题/下一题」
-        .preference(key: TabBarHiddenKey.self, value: true)
         .navigationTitle(isPractice ? "练习模式" : "考试模式")
         .navigationBarTitleDisplayMode(.inline)
     }
