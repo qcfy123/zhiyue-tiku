@@ -242,7 +242,7 @@ WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`，原生版
 三点必须知道：
 
 - **免费 Apple ID 签名**：7 天有效、最多 3 个自签 App、**不支持 iCloud 能力**（要 iCloud 需 99 美元/年的付费开发者账号）；
-- **运行器标签会退役**：`macos-13` 已于 2025-12-04 退役、`macos-14` 已于 2026-11-02 退役，工作流当前用 `macos-15`。用退役标签的典型表现是任务永远停在「Waiting for a runner」，或报 `The configuration ... is not supported`；
+- **运行器标签会退役**：`macos-13` 已于 2025-12-04 退役、`macos-14` 已于 2026-11-02 退役，工作流当前用 `macos-26`（Xcode 26.6 / iOS 26 SDK）。用退役标签的典型表现是任务永远停在「Waiting for a runner」，或报 `The configuration ... is not supported`；
 - **覆盖安装不丢数据**：数据在 App 自己 Documents 下的 `data.json`，重装新包不动它。
 
 ## iOS 原生版（SwiftUI）
@@ -274,13 +274,13 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.8-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.3.1-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
 
-已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 17.0（1.2.0 起为了 Metal 着色器折射从 16.0 提到 17.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
+已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 26.0（1.3.0 起界面全部改用苹果官方 Liquid Glass API，从 17.0 提到 26.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
 
 ## 目录结构
 
@@ -297,29 +297,14 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 │   ├── project.yml              xcodegen 描述，生成工程用
 │   ├── Support/Info.plist
 │   └── ZhiyueNative/
-│       ├── App.swift            @main + 启动页 + 四页 TabView
-│       ├── Models.swift         题目 / 试卷 / 错题 / 记录模型（含科目）
-│       ├── Settings.swift       设置项与默认值
-│       ├── Grader.swift         判分引擎（与网页版逐条对齐）
-│       ├── Store.swift          本地存储 + 导入 + 交卷 + 进度存档 + WebDAV 同步
-│       ├── WebDAV.swift         WebDAV 客户端（含中转地址拼接）
-│       ├── HomeView.swift       题库列表 / 试卷详情 / 科目筛选 / AI 入口
-│       ├── ImportView.swift     导入（文件 / 粘贴 / 示例）
-│       ├── QuizView.swift       练习与考试答题 / 保存进度 / iPad 手写区
-│       ├── ResultView.swift     成绩单
-│       ├── WrongBookView.swift  错题集（科目筛选 / 多选重做 / 批量同类题）
-│       ├── RecordsView.swift    做题记录（科目筛选）
-│       ├── AIClient.swift       AI 客户端（三种接口格式 / SSE 流式 / 非流式批改）
-│       ├── AIGrade.swift        填空与大题的 AI 复核（判定解析 + 给分兜底）
-│       ├── AIGen.swift          AI 同类题生成（纯 JSON 协议）
-│       ├── AIHubView.swift      AI 会话中心（按题续聊 / 自由会话）
-│       ├── AITutorView.swift    AI 讲解面板（按题持久化对话 / 自由会话）
-│       ├── Markup.swift         题库 HTML 标记转纯文本（换行 / 上下标 / 实体 / 图片）
-│       ├── HandwritingView.swift PencilKit 双画布手写区（草稿 / 答题，平移缩放）
-│       ├── SplashView.swift     启动页（翻书动画）
-│       ├── Theme.swift          12 套配色 + 跟随系统 + 主题修饰符
+│       ├── App/                 ZhiyueApp（@main）+ RootView（四标签常驻 + 推入式滑动转场 + Toast 涟漪）+ GlassTabBar（玻璃标签栏与镜头）+ SplashView（翻书启动页）
+│       ├── Core/                Models（题目 / 试卷 / 错题 / 记录 / 进度 / AI 会话）、Settings（设置项与默认值）、Coding（宽容解码）
+│       ├── Data/                AppStore（@MainActor @Observable 全局数据源）+ Persistence（data.json 落盘）+ SecretStore（钥匙串）+ ImportService（JSON / CSV 导入）+ CloudSync（WebDAV 上传下载）
+│       ├── Services/            Grader 判分引擎、AIClient / AIGrade / AIGen、CRunner（picoc 封装）、Markup、SampleBank、WebDAV
+│       ├── DesignSystem/        Theme（12 套配色 + 环境值）、GlassKit（官方 glassEffect 表面）、GlassControls（玻璃控件层）、Backdrop（整屏垫底 + 流动背景）
+│       ├── Features/            Home / Import / Quiz / WrongBook / Records / AI / Settings / Code / Handwriting，每个页面一个 View + 一个 @Observable ViewModel
 │       ├── Assets.xcassets/     AppIcon（1024 单尺寸，翻开书本）
-│       └── SettingsView.swift   设置（主题二级菜单 / AI 批改 / 清空对话）
+│       └── CInterpreter/        内联 picoc C 解释器 + zyc_runner 桥
 └── .github/workflows/
     └── build-native-ipa.yml     原生版出包
 ```
@@ -367,8 +352,8 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 填空题全判错 | 空位用的是 `__` 或 `____`，统一改成三个下划线 `___` |
 | 云端同步按钮点不动 | 浏览器不支持文件夹授权（Safari）或不支持文件系统接口，改用「导出 / 导入数据包」 |
 | 换电脑后数据没了 | 本机存储不会跟着走，先在上一个设备点「⬆ 上传」，再到新设备「⬇ 下载」 |
-| Actions 卡在 Waiting for a runner | 运行器标签已退役，改成 `macos-15` 或 `macos-latest` |
-| 报 `The configuration ... is not supported` | 标签被映射成需要付费计划的更大规格运行器，同样改成 `macos-15` |
+| Actions 卡在 Waiting for a runner | 运行器标签已退役，改成 `macos-26` 或 `macos-latest` |
+| 报 `The configuration ... is not supported` | 标签被映射成需要付费计划的更大规格运行器，同样改成 `macos-26` |
 | 装上打不开 / 闪退 | 没在「设置 → 通用 → VPN 与设备管理」里信任证书 |
 | 7 天后打不开 | 免费签名到期，重新覆盖安装一次，数据不丢 |
 | 应用里白屏 | 网页没进包，看 Actions 日志里「包内网页字节」那一步 |
@@ -383,26 +368,19 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.1.0 | 功能大版本：科目分类（试卷 / 错题 / 记录三处筛选）；AI 同类题（单题与错题集批量）；错题重做；左上角 AI 会话中心（按题续聊 + 自由会话）；iPad 双画布手写区（草稿 / 答题独立、平移缩放）；练习与考试保存进度可续答；修练习模式 AI 复核不生效与结束时间差 8 小时；主题改二级菜单（一级为当前主题色圆点）；ComfyUI 翻开书本图标与翻书启动页 |
 | 1.1.1 | 进入有保存进度的试卷弹窗询问「继续 / 重新开始 / 返回」；试卷列表左滑清除已保存作答；记录列表左滑删除记录；手写区新增钢笔 / 橡皮切换与粗细滑杆；修手写区清空后不立即生效 |
 | 1.1.2 | 标签切换缩放转场（主内容区左右滑 + 标签栏长按滑动选择，界面先向锚点缩小再弹回放大）；全局「液态玻璃」UI 美化（玻璃卡片 / 悬浮工具条 / 渐变按钮 / AI 气泡 / 标签镜头滑块，参照 liquidglass 视觉语言）；新增**编程题**题型：导入 C 语言编程题后答题区变代码编辑器，右下角「测试运行」经内置 C 解释器（picoc）执行，报错定位到行列并显示输出 |
-| 1.1.3 | 四处缺陷修复：① 原生版 CSV 导入不再把选项当成一个（按分号拆选项、自动识别 `,` `;` Tab `\|` 分隔符、支持引号包裹与单元格内换行、按 `paper` 列分卷、认 `paper_title` / `duration` / 题号列）；② C 解释器超时后不再永久锁死，可直接再次运行（遗留线程数超上限时明确提示重启）；③ 交卷期间禁止重复交卷，AI 复核耗时久也不会重复记成绩 / 重复计错题；④ `data.json` 解析失败时改名留档为 `data.broken-<时间>.json` 并提示，不再静默清空覆盖 |
+| 1.1.3 | 四处缺陷修复：原生版 CSV 导入不再把选项当成一个（按分号拆选项、自动识别 `,` `;` Tab `\|` 分隔符、支持引号包裹与单元格内换行、按 `paper` 列分卷、认 `paper_title` / `duration` / 题号列）；C 解释器超时后不再永久锁死，可直接再次运行（遗留线程数超上限时明确提示重启）；交卷期间禁止重复交卷，AI 复核耗时久也不会重复记成绩 / 重复计错题；`data.json` 解析失败时改名留档为 `data.broken-<时间>.json` 并提示，不再静默清空覆盖 |
 | 1.1.4 | 正确性 / 隐私 / 性能一批修复：JSON 里的 `科目` 键现在能读进（科目筛选恢复）；`options` 支持 `"A.xx;B.xx"` 字符串与 `{"A":…}` 对象，非数组不再丢选项；成绩单与 AI 讲解改用交卷时的选项快照，选项乱序卷不再指错选项；错题「同卷同题只留一条」开关生效；题干里的 `a<b 且 b>c` 不再被当标签删掉；WebDAV 密码移入系统钥匙串，`data.json` / 导出备份 / 云同步都不再含明文；备份导出改为点按才生成，设置页不再每次刷新全量编码；选项超过 26 个不再越界崩溃；云端 `papers/index.json` 缺字段不再整份解析失败；交卷期间新增「跳过 AI」按钮，WebDAV 新增 `records/` 目录同步成绩记录；C 解释器运行中输出超 8 MB 自动停止；写盘移到后台串行队列，失败会提示而不是静默 |
-
 | 1.2.0 | 标签栏手势重做：按住约 0.2 秒镜头从按点长出 → 不松手左右拖，镜头连续跟手 → 镜头中心越过哪个标签主界面立刻切换（一次拖动可连切多个）→ 松手镜头弹回选中标签；单击标签用该标签位置做锚点，主内容区左右滑仍按滑动方向取中点锚点（之前的长按滑动实现完全不可用）；转场进行中把新目标排队，转场结束立刻接着切。全量液态玻璃美化：流动背景（三个漂移光斑，设置可关）、更通透的玻璃参数、Metal 着色器做真实折射（标签栏镜头弯折内容 + 卡片 / 玻璃条边缘高光与色散）、Toast 触发页面倾身与涟漪、首页统计卡 / 科目胶囊 / 得分环 / 渐变进度条 / 选项对错标色 / 玻璃气泡，设置页与导入页改成玻璃分组；设置页新增「流动背景」「减弱动画」开关（后者现在真的作用于转场与背景）。最低系统从 iOS 16.0 提到 17.0（SwiftUI Metal 着色器需要 17） |
-
-| 1.2.1 | 修 1.2.0 的两处回归：① 标签栏长按拖动仍然用不了（之前靠 SwiftUI `DragGesture` 的首次回调记按压起点，手指不动时不回调，0.2 秒判定永远等不到）——手势层改成 UIKit 的 `UILongPressGestureRecognizer`（0.2 秒 / 可移动 10pt）+ `UITapGestureRecognizer`，按住、拖动、单击三种情况行为确定；② 标签栏下方出现蓝色乱纹——镜头上的 `distortionEffect` 折射采样位置算错（`boundingRect` 的原点带父坐标偏移），这一版先摘掉镜头折射，镜头仍保留放大与裁切，Metal 只保留边缘高光与表面柔光两个 `colorEffect`（只改颜色、不会画花界面），着色器统一改成「位置按视图自身坐标、uv 夹在 0…1」 |
-
-| 1.2.2 | 修标签栏三处问题：① 镜头里放大的那份标签行没有按镜头位置往左挪，导致镜头停在哪个标签上都显示第一个「题库」——现在镜头内容与所在标签一致；② 单击标签不再做缩放转场（原先内容会朝标签所在的底部缩小再放大，看着像从底部弹出来），改为直接换内容，镜头照旧滑过去；③ 转场时长跟随拖动速度：长按拖动时按手指速度（点 / 秒）压缩两阶段转场的时长，滑得越快切得越快（系数 0.35…1），静止时保持原速；转场加了令牌，连续快速切换时过期的延时回调不会再把旧标签写回来 |
-
-| 1.2.3 | 玻璃下面不再垫白底：① 流动背景原先只铺在根视图，页面自己的底色把它盖住了，所以玻璃卡片下面一直是白的——现在每个页面自己铺流动背景（后台页用静止版本，不重复跑动画），内容容器改用安全区让位，页面背景能一路铺到屏幕底；② 玻璃卡片 / 玻璃条 / 胶囊 / 镜头 / 气泡不再叠 `.ultraThinMaterial`（那层材质在浅色下会垫一层发白的底），改成纯主题淡染 + 顶部高光 + Metal 边缘的透明玻璃，底下的流动颜色能透上来 |
-
+| 1.2.1 | 修 1.2.0 的两处回归：标签栏长按拖动仍然用不了（之前靠 SwiftUI `DragGesture` 的首次回调记按压起点，手指不动时不回调，0.2 秒判定永远等不到）——手势层改成 UIKit 的 `UILongPressGestureRecognizer`（0.2 秒 / 可移动 10pt）+ `UITapGestureRecognizer`，按住、拖动、单击三种情况行为确定；标签栏下方出现蓝色乱纹——镜头上的 `distortionEffect` 折射采样位置算错（`boundingRect` 的原点带父坐标偏移），这一版先摘掉镜头折射，镜头仍保留放大与裁切，Metal 只保留边缘高光与表面柔光两个 `colorEffect`（只改颜色、不会画花界面），着色器统一改成「位置按视图自身坐标、uv 夹在 0…1」 |
+| 1.2.2 | 修标签栏三处问题：镜头里放大的那份标签行没有按镜头位置往左挪，导致镜头停在哪个标签上都显示第一个「题库」——现在镜头内容与所在标签一致；单击标签不再做缩放转场（原先内容会朝标签所在的底部缩小再放大，看着像从底部弹出来），改为直接换内容，镜头照旧滑过去；转场时长跟随拖动速度：长按拖动时按手指速度（点 / 秒）压缩两阶段转场的时长，滑得越快切得越快（系数 0.35…1），静止时保持原速；转场加了令牌，连续快速切换时过期的延时回调不会再把旧标签写回来 |
+| 1.2.3 | 玻璃下面不再垫白底：流动背景原先只铺在根视图，页面自己的底色把它盖住了，所以玻璃卡片下面一直是白的——现在每个页面自己铺流动背景（后台页用静止版本，不重复跑动画），内容容器改用安全区让位，页面背景能一路铺到屏幕底；玻璃卡片 / 玻璃条 / 胶囊 / 镜头 / 气泡不再叠 `.ultraThinMaterial`（那层材质在浅色下会垫一层发白的底），改成纯主题淡染 + 顶部高光 + Metal 边缘的透明玻璃，底下的流动颜色能透上来 |
 | 1.2.4 | 顶端也改成液态玻璃：系统导航栏背景隐藏，换成自己画的玻璃条（状态栏 + 导航栏那一行），带材质模糊——内容滚到下面会被模糊、不会透出字——再叠主题淡染、顶部高光和底边高光线；所有页面统一由 `pageBG()` 注入，不用逐页改 |
-
-| 1.2.5 | 视觉基建层整体重写，彻底消除白条：① 顶端白带的真因不是导航栏背景没隐藏，而是页面背景只铺到「内容视图」那一块——内容视图被导航栏（iPad 竖屏实测 50pt，代码里写死的 44pt 偏小）＋大标题压到下面，上面那段露出 NavigationStack 的白底；现在背景改由 `ScreenBackdrop` 按窗口尺寸铺满整屏、左上角对到屏幕左上角并裁到呈现层范围内，位置尺寸全用屏幕坐标算，跟视图被压到哪儿无关；② 顶栏玻璃条高度不再写死，改成读系统实际的安全区高度（状态栏 + 导航栏 + 大标题），从呈现层顶边一直盖到内容顶边，中间不留缝，大标题收起时自动收短；同时启动时把导航栏外观设成透明背景、去掉玻璃条顶部的白色高光并把淡染加重到 18%，让它读作带色的玻璃而不是白条；③ 底部白带是根视图背景没铺进底部安全区——根背景同样改走 `ScreenBackdrop`，并把窗口底色设成主题底色兜底；④ 页面背景与根背景统一按窗口尺寸布局，两者完全重合，交界处不再有接缝；⑤ 摘掉 Metal 里已不再使用的 `liquidLens` |
-
+| 1.2.5 | 视觉基建层整体重写，彻底消除白条：顶端白带的真因不是导航栏背景没隐藏，而是页面背景只铺到「内容视图」那一块——内容视图被导航栏（iPad 竖屏实测 50pt，代码里写死的 44pt 偏小）＋大标题压到下面，上面那段露出 NavigationStack 的白底；现在背景改由 `ScreenBackdrop` 按窗口尺寸铺满整屏、左上角对到屏幕左上角并裁到呈现层范围内，位置尺寸全用屏幕坐标算，跟视图被压到哪儿无关；顶栏玻璃条高度不再写死，改成读系统实际的安全区高度（状态栏 + 导航栏 + 大标题），从呈现层顶边一直盖到内容顶边，中间不留缝，大标题收起时自动收短；同时启动时把导航栏外观设成透明背景、去掉玻璃条顶部的白色高光并把淡染加重到 18%，让它读作带色的玻璃而不是白条；底部白带是根视图背景没铺进底部安全区——根背景同样改走 `ScreenBackdrop`，并把窗口底色设成主题底色兜底；页面背景与根背景统一按窗口尺寸布局，两者完全重合，交界处不再有接缝；摘掉 Metal 里已不再使用的 `liquidLens` |
 | 1.2.6 | 修底部重叠：练习/考试页自己的「上一题/下一题」按钮条和标签栏叠在同一位置（页面内容一路铺到安全区底，给标签栏让位的安全区内边距没生效）——现在练习/考试页用偏好值通知根视图把标签栏收起来，拿到整屏，底部只有自己的按钮条；其余页面标签栏照旧常驻；标签栏收起时同时关掉左右滑切换，避免在看不到标签栏的状态下切到别的标签 |
-
 | 1.2.7 | 标签切换改「推入式滑动」：单击标签、长按拖动越界、主内容区左右滑三种入口统一走左右滑动——点右边标签时新页面从右侧滑入、旧页面向左滑出，点左边标签则反向。原先单击标签是直接换内容（无转场）、拖动与滑动走「缩到锚点再弹回」的缩放转场，现在都换成推入式滑动，转场方向与标签栏镜头的移动方向一致。四个标签页仍常驻保活（NavigationStack 状态不丢），滑动时长跟随拖动速度压缩；「减弱动画」开启时不做滑动直接换内容 |
-
 | 1.2.8 | 修标签栏与「上一题/下一题」重合：1.2.6 用偏好值（PreferenceKey）让练习/考试页通知根视图收起标签栏，但偏好值从 `navigationDestination` 推出来的页面往上传不可靠，根视图收不到，标签栏一直没被收起。现在改成显式状态——`Store.tabBarHidden` 由 QuizView 在 `onAppear`/`onDisappear` 里直接置位，根视图读它决定是否渲染标签栏。顺带修好交卷后成绩单页标签栏重新冒出来的问题（原先那条路径上没设偏好值）。标签栏收起时关掉左右滑改用手势掩码（`including: .none`）而不是 `if/else` 换分支：两个分支类型不同，切换时 SwiftUI 会销毁旧分支重建新分支，整棵标签页子树连同四个 NavigationStack 一起没了、导航栈清空，练习页一出现就被弹回首页 |
+| 1.3.0 | 源码整体重写：架构从「一个 `ObservableObject` 的 `Store` + 页面自带状态」换成 MVVM + `@Observable`——全局数据源改为 `@MainActor @Observable` 的 `AppStore`，每个页面各带一个 `@MainActor @Observable` ViewModel，视图只负责排版与绑定；视图用 `@Environment(AppStore.self)` 取数据、`@Environment(\.pal)` 取主题色。UI 100% 换成苹果官方 Liquid Glass：`glassEffect(_:in:)` 配 `Glass.regular` / `.clear` / `.tint(_:)` / `.interactive()`、`GlassEffectContainer(spacing:)`，按钮样式都建在 glassEffect 之上；自绘的 Metal 玻璃着色器、`GlassToken`、`Palette.glass`、`GlassSheen`、顶端自绘玻璃条全部删除，顶栏交给 iOS 26 的系统导航栏。源码按 App / Core / Data / Services / DesignSystem / Features 六层重排，共 49 个 Swift 文件约 9400 行。最低系统从 iOS 17.0 提到 iOS 26.0（官方 Liquid Glass API 需要），构建工作流改用 `macos-26`（Xcode 26.6 / iOS 26 SDK）。WebDAV 密码与 AI API Key 只存系统钥匙串（`SecretStore`），不进 `data.json`、不进导出备份。功能一项未删：导入、练习 / 考试双模式、五种题型判分与 AI 复核、错题集、成绩记录与成绩单、AI 讲解与同类题、双画布手写（每块画布配自己的 `PKToolPicker`）、C 代码编辑器、WebDAV 同步、备份导出 / 恢复、12 套主题、字号、流动背景、减弱动画、可拖镜头标签栏与推入式转场、左右滑切换、Toast 涟漪、翻书启动页全部保留；`data.json` 结构、题库 JSON / CSV 格式、WebDAV 云端目录、12 个主题 id 均未变，老数据与旧备份直接可用 |
+| 1.3.1 | 标签栏镜头改成透明玻璃块：不再染主题色，只折射背后的内容，边缘用渐变描边补出高光；手写板新增「仅用 Apple Pencil 书写」开关（设置 → 手写板，默认关），打开后手指不再落笔、改成滑动平移画布；修三处交互问题：自定义按钮样式里玻璃的 `.interactive()` 抢走点击导致「开始练习」点不动、工具条里自垫玻璃与系统玻璃叠成同心圆、长按标签栏镜头只左右跟手不放大；修滑块图标错位：镜头里只放离镜头最近那个标签的副本，图标和文字永远居中，整块镜头绕自己的中心放大、不再跑偏；「仅用 Apple Pencil 书写」开关改成即改即存（原先只写设置副本，要点「保存」才生效）；做题页题目卡片铺到屏幕最底，「上一题 / 下一题」浮在卡片上，按钮下面不再露出一条页面底色 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
@@ -414,7 +392,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 27 个 Swift 文件 + 1 个 Metal 着色器 + 内联 picoc C 解释器），唯一出包产物 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 49 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
 | `tools/` | 回归题库等辅助数据 |
 
