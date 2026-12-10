@@ -578,7 +578,7 @@ class AITutorViewController: ZYViewController {
 
     @objc private func onKeyboard(_ n: Notification) {
         guard let value = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue,
-              let dur = n.userInfo?[UIKeyboardAnimationDurationUserInfoKey] as? Double else { return }
+              let dur = n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double else { return }
         let frame = view.convert(value.cgRectValue, from: nil)
         let overlap = max(0, view.bounds.maxY - frame.minY)
         bottomConstraint?.constant = -max(0, overlap - view.safeAreaInsets.bottom)

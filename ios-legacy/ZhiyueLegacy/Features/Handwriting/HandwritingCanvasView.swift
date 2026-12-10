@@ -167,7 +167,7 @@ final class HandwritingCanvasView: UIView {
     fileprivate func inkEnded(_ touches: Set<UITouch>, with event: UIEvent?, in view: UIView) {
         guard let active = activeTouch, touches.contains(where: { $0 === active }) else { return }
         let end = active.location(in: view)
-        var s = current
+        let s = current
         current = nil
         activeTouch = nil
         setGesturesEnabled(true)
@@ -239,7 +239,7 @@ final class HandwritingCanvasView: UIView {
         }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        format.isOpaque = false
+        format.opaque = false
         let strokes = committed
         cache = UIGraphicsImageRenderer(size: HandwritingCanvasView.canvasSize, format: format).image { ctx in
             for s in strokes { HandwritingCanvasView.draw(s, in: ctx.cgContext) }
@@ -278,7 +278,7 @@ final class HandwritingCanvasView: UIView {
         if n >= 3 {
             for i in 1..<(n - 1) {
                 let a = at(i), b = at(i + 1)
-                p.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), controlPoint: a)
+                p.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
             }
         }
         p.addLine(to: at(n - 1))

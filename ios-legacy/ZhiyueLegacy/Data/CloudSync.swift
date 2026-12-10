@@ -95,7 +95,10 @@ extension AppStore {
 
     private func prettyJSON<T: Encodable>(_ v: T) -> String {
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var fmt: JSONEncoder.OutputFormatting = [.prettyPrinted, .sortedKeys]
+        // withoutEscapingSlashes 是 iOS 13+ 才有的
+        if #available(iOS 13.0, *) { fmt.insert(.withoutEscapingSlashes) }
+        e.outputFormatting = fmt
         guard let d = try? e.encode(v), let s = String(data: d, encoding: .utf8) else { return "" }
         return s
     }
