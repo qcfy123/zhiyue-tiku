@@ -80,6 +80,8 @@ struct RootView: View {
     @State private var lean = false
     @State private var rippleScale: CGFloat = 0.4
     @State private var rippleAlpha: Double = 0
+    /// 标签栏是否收起：练习/考试页用偏好值通知根视图（它们要整屏，底部只留自己的按钮条）。
+    @State private var hideTabBar = false
 
     private struct PendingSwitch {
         var to: Int
@@ -94,39 +96,52 @@ struct RootView: View {
                                reduceMotion: store.settings.reduceMotion)
             }
 
-            // 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢
-            ZStack {
-                tabView(0) { HomeView() }
-                tabView(1) { WrongBookView() }
-                tabView(2) { RecordsView() }
-                tabView(3) { SettingsView() }
-            }
-            // 用安全区而不是 padding：内容照旧让开标签栏，但页面自己的流动背景能铺到屏幕底
-            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 76) }
-            .scaleEffect(lean ? 0.988 : contentScale, anchor: anchor)
-            .offset(y: lean ? -6 : 0)
-            .opacity(contentOpacity)
-            .contentShape(Rectangle())
-            .gesture(contentSwipe)
+            tabContent
 
-            GlassTabBar(tabs: tabs,
-                        reduceMotion: store.settings.reduceMotion,
-                        onTap: { i in
-                            switchTab(to: i, origin: tabAnchor(i), duringDrag: false, animated: false)
-                        },
-                        onCross: { i in
-                            switchTab(to: i, origin: nil, duringDrag: true, animated: true)
-                        },
-                        onDragEnd: { flushPending() })
+            if !hideTabBar {
+                GlassTabBar(tabs: tabs,
+                            reduceMotion: store.settings.reduceMotion,
+                            onTap: { i in
+                                switchTab(to: i, origin: tabAnchor(i), duringDrag: false, animated: false)
+                            },
+                            onCross: { i in
+                                switchTab(to: i, origin: nil, duringDrag: true, animated: true)
+                            },
+                            onDragEnd: { flushPending() })
+            }
 
             ripple
             toast
         }
+        .onPreferenceChange(TabBarHiddenKey.self) { hideTabBar = $0 }
         .onChange(of: store.toastMsg) { _, msg in
             guard msg != nil, !store.settings.reduceMotion else { return }
             fireRipple()
             lean = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { lean = false }
+        }
+    }
+
+    /// 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢。
+    /// 标签栏收起时（练习/考试页）不再给底部留位，也不再响应左右滑切换：
+    /// 这时切到别的标签会看不到标签栏，反而更乱。
+    @ViewBuilder
+    private var tabContent: some View {
+        let base = ZStack {
+            tabView(0) { HomeView() }
+            tabView(1) { WrongBookView() }
+            tabView(2) { RecordsView() }
+            tabView(3) { SettingsView() }
+        }
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: hideTabBar ? 0 : 76) }
+        .scaleEffect(lean ? 0.988 : contentScale, anchor: anchor)
+        .offset(y: lean ? -6 : 0)
+        .opacity(contentOpacity)
+        .contentShape(Rectangle())
+        if hideTabBar {
+            base
+        } else {
+            base.gesture(contentSwipe)
         }
     }
 
@@ -237,7 +252,7 @@ struct RootView: View {
             .frame(width: 20, height: 20)
             .scaleEffect(rippleScale)
             .opacity(rippleAlpha)
-            .padding(.bottom, 108)
+            .padding(.bottom, hideTabBar ? 24 : 108)
             .allowsHitTesting(false)
     }
 
@@ -261,7 +276,7 @@ struct RootView: View {
                         }
                         .shadow(color: Color.black.opacity(store.pal.glass.shadow), radius: 14, x: 0, y: 6)
                     }
-                    .padding(.bottom, 108)
+                    .padding(.bottom, hideTabBar ? 24 : 108)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }

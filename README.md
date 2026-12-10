@@ -274,7 +274,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.5-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.2.6-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
@@ -397,6 +397,8 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.2.4 | 顶端也改成液态玻璃：系统导航栏背景隐藏，换成自己画的玻璃条（状态栏 + 导航栏那一行），带材质模糊——内容滚到下面会被模糊、不会透出字——再叠主题淡染、顶部高光和底边高光线；所有页面统一由 `pageBG()` 注入，不用逐页改 |
 
 | 1.2.5 | 视觉基建层整体重写，彻底消除白条：① 顶端白带的真因不是导航栏背景没隐藏，而是页面背景只铺到「内容视图」那一块——内容视图被导航栏（iPad 竖屏实测 50pt，代码里写死的 44pt 偏小）＋大标题压到下面，上面那段露出 NavigationStack 的白底；现在背景改由 `ScreenBackdrop` 按窗口尺寸铺满整屏、左上角对到屏幕左上角并裁到呈现层范围内，位置尺寸全用屏幕坐标算，跟视图被压到哪儿无关；② 顶栏玻璃条高度不再写死，改成读系统实际的安全区高度（状态栏 + 导航栏 + 大标题），从呈现层顶边一直盖到内容顶边，中间不留缝，大标题收起时自动收短；同时启动时把导航栏外观设成透明背景、去掉玻璃条顶部的白色高光并把淡染加重到 18%，让它读作带色的玻璃而不是白条；③ 底部白带是根视图背景没铺进底部安全区——根背景同样改走 `ScreenBackdrop`，并把窗口底色设成主题底色兜底；④ 页面背景与根背景统一按窗口尺寸布局，两者完全重合，交界处不再有接缝；⑤ 摘掉 Metal 里已不再使用的 `liquidLens` |
+
+| 1.2.6 | 修底部重叠：练习/考试页自己的「上一题/下一题」按钮条和标签栏叠在同一位置（页面内容一路铺到安全区底，给标签栏让位的安全区内边距没生效）——现在练习/考试页用偏好值通知根视图把标签栏收起来，拿到整屏，底部只有自己的按钮条；其余页面标签栏照旧常驻；标签栏收起时同时关掉左右滑切换，避免在看不到标签栏的状态下切到别的标签 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
