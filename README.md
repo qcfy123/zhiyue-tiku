@@ -242,7 +242,7 @@ WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`，原生版
 三点必须知道：
 
 - **免费 Apple ID 签名**：7 天有效、最多 3 个自签 App、**不支持 iCloud 能力**（要 iCloud 需 99 美元/年的付费开发者账号）；
-- **运行器标签会退役**：`macos-13` 已于 2025-12-04 退役、`macos-14` 已于 2026-11-02 退役，工作流当前用 `macos-15`。用退役标签的典型表现是任务永远停在「Waiting for a runner」，或报 `The configuration ... is not supported`；
+- **运行器标签会退役**：`macos-13` 已于 2025-12-04 退役、`macos-14` 已于 2026-11-02 退役，工作流当前用 `macos-26`（Xcode 26.6 / iOS 26 SDK）。用退役标签的典型表现是任务永远停在「Waiting for a runner」，或报 `The configuration ... is not supported`；
 - **覆盖安装不丢数据**：数据在 App 自己 Documents 下的 `data.json`，重装新包不动它。
 
 ## iOS 原生版（SwiftUI）
@@ -280,7 +280,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
 
-已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 17.0（1.2.0 起为了 Metal 着色器折射从 16.0 提到 17.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
+已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 26.0（1.3.0 起界面全部改用苹果官方 Liquid Glass API，从 17.0 提到 26.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
 
 ## 目录结构
 
@@ -297,29 +297,14 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 │   ├── project.yml              xcodegen 描述，生成工程用
 │   ├── Support/Info.plist
 │   └── ZhiyueNative/
-│       ├── App.swift            @main + 启动页 + 四页 TabView
-│       ├── Models.swift         题目 / 试卷 / 错题 / 记录模型（含科目）
-│       ├── Settings.swift       设置项与默认值
-│       ├── Grader.swift         判分引擎（与网页版逐条对齐）
-│       ├── Store.swift          本地存储 + 导入 + 交卷 + 进度存档 + WebDAV 同步
-│       ├── WebDAV.swift         WebDAV 客户端（含中转地址拼接）
-│       ├── HomeView.swift       题库列表 / 试卷详情 / 科目筛选 / AI 入口
-│       ├── ImportView.swift     导入（文件 / 粘贴 / 示例）
-│       ├── QuizView.swift       练习与考试答题 / 保存进度 / iPad 手写区
-│       ├── ResultView.swift     成绩单
-│       ├── WrongBookView.swift  错题集（科目筛选 / 多选重做 / 批量同类题）
-│       ├── RecordsView.swift    做题记录（科目筛选）
-│       ├── AIClient.swift       AI 客户端（三种接口格式 / SSE 流式 / 非流式批改）
-│       ├── AIGrade.swift        填空与大题的 AI 复核（判定解析 + 给分兜底）
-│       ├── AIGen.swift          AI 同类题生成（纯 JSON 协议）
-│       ├── AIHubView.swift      AI 会话中心（按题续聊 / 自由会话）
-│       ├── AITutorView.swift    AI 讲解面板（按题持久化对话 / 自由会话）
-│       ├── Markup.swift         题库 HTML 标记转纯文本（换行 / 上下标 / 实体 / 图片）
-│       ├── HandwritingView.swift PencilKit 双画布手写区（草稿 / 答题，平移缩放）
-│       ├── SplashView.swift     启动页（翻书动画）
-│       ├── Theme.swift          12 套配色 + 跟随系统 + 主题修饰符
+│       ├── App/                 ZhiyueApp（@main）+ RootView（四标签常驻 + 推入式滑动转场 + Toast 涟漪）+ GlassTabBar（玻璃标签栏与镜头）+ SplashView（翻书启动页）
+│       ├── Core/                Models（题目 / 试卷 / 错题 / 记录 / 进度 / AI 会话）、Settings（设置项与默认值）、Coding（宽容解码）
+│       ├── Data/                AppStore（@MainActor @Observable 全局数据源）+ Persistence（data.json 落盘）+ SecretStore（钥匙串）+ ImportService（JSON / CSV 导入）+ CloudSync（WebDAV 上传下载）
+│       ├── Services/            Grader 判分引擎、AIClient / AIGrade / AIGen、CRunner（picoc 封装）、Markup、SampleBank、WebDAV
+│       ├── DesignSystem/        Theme（12 套配色 + 环境值）、GlassKit（官方 glassEffect 表面）、GlassControls（玻璃控件层）、Backdrop（整屏垫底 + 流动背景）
+│       ├── Features/            Home / Import / Quiz / WrongBook / Records / AI / Settings / Code / Handwriting，每个页面一个 View + 一个 @Observable ViewModel
 │       ├── Assets.xcassets/     AppIcon（1024 单尺寸，翻开书本）
-│       └── SettingsView.swift   设置（主题二级菜单 / AI 批改 / 清空对话）
+│       └── CInterpreter/        内联 picoc C 解释器 + zyc_runner 桥
 └── .github/workflows/
     └── build-native-ipa.yml     原生版出包
 ```
@@ -367,8 +352,8 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 填空题全判错 | 空位用的是 `__` 或 `____`，统一改成三个下划线 `___` |
 | 云端同步按钮点不动 | 浏览器不支持文件夹授权（Safari）或不支持文件系统接口，改用「导出 / 导入数据包」 |
 | 换电脑后数据没了 | 本机存储不会跟着走，先在上一个设备点「⬆ 上传」，再到新设备「⬇ 下载」 |
-| Actions 卡在 Waiting for a runner | 运行器标签已退役，改成 `macos-15` 或 `macos-latest` |
-| 报 `The configuration ... is not supported` | 标签被映射成需要付费计划的更大规格运行器，同样改成 `macos-15` |
+| Actions 卡在 Waiting for a runner | 运行器标签已退役，改成 `macos-26` 或 `macos-latest` |
+| 报 `The configuration ... is not supported` | 标签被映射成需要付费计划的更大规格运行器，同样改成 `macos-26` |
 | 装上打不开 / 闪退 | 没在「设置 → 通用 → VPN 与设备管理」里信任证书 |
 | 7 天后打不开 | 免费签名到期，重新覆盖安装一次，数据不丢 |
 | 应用里白屏 | 网页没进包，看 Actions 日志里「包内网页字节」那一步 |
@@ -404,7 +389,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 
 | 1.2.8 | 修标签栏与「上一题/下一题」重合：1.2.6 用偏好值（PreferenceKey）让练习/考试页通知根视图收起标签栏，但偏好值从 `navigationDestination` 推出来的页面往上传不可靠，根视图收不到，标签栏一直没被收起。现在改成显式状态——`Store.tabBarHidden` 由 QuizView 在 `onAppear`/`onDisappear` 里直接置位，根视图读它决定是否渲染标签栏。顺带修好交卷后成绩单页标签栏重新冒出来的问题（原先那条路径上没设偏好值）。标签栏收起时关掉左右滑改用手势掩码（`including: .none`）而不是 `if/else` 换分支：两个分支类型不同，切换时 SwiftUI 会销毁旧分支重建新分支，整棵标签页子树连同四个 NavigationStack 一起没了、导航栈清空，练习页一出现就被弹回首页 |
 
-| 1.3.0 | 全量 UI 重写：新增控件层 `GlassControls.swift`（玻璃小按钮 / 圆形图标钮 / 分段控件 / 滑杆 / 步进行 / 菜单行 / 输入框块 / 选项行 / 空状态 / 统计格 / 科目胶囊 / 危险操作样式 / 列表行 / 导航栏胶囊），各页面里重复的按钮与表单样板全部收进控件层；系统 `.bordered` / `.borderedProminent` / `.borderless` 按钮、系统分段控件、滑杆、步进器一律换成玻璃件，语义色统一走主题的 ok / bad / warn；题库首页、试卷详情、练习 / 考试、成绩单、错题集、做题记录、导入、设置、AI 会话中心、AI 讲解、C 代码编辑器、Toast 全部玻璃化；手写画布纸面改跟主题走（原先固定系统白）。功能一项未删，1.2.8 修好的标签栏显隐逻辑原样保留。页面代码 4815 → 4273 行，控件层 476 行，合计净减 66 行 |
+| 1.3.0 | 源码整体重写：架构从「一个 `ObservableObject` 的 `Store` + 页面自带状态」换成 MVVM + `@Observable`——全局数据源改为 `@MainActor @Observable` 的 `AppStore`，每个页面各带一个 `@MainActor @Observable` ViewModel，视图只负责排版与绑定；视图用 `@Environment(AppStore.self)` 取数据、`@Environment(\.pal)` 取主题色。UI 100% 换成苹果官方 Liquid Glass：`glassEffect(_:in:)` 配 `Glass.regular` / `.clear` / `.tint(_:)` / `.interactive()`、`GlassEffectContainer(spacing:)`，按钮样式都建在 glassEffect 之上；自绘的 Metal 玻璃着色器、`GlassToken`、`Palette.glass`、`GlassSheen`、顶端自绘玻璃条全部删除，顶栏交给 iOS 26 的系统导航栏。源码按 App / Core / Data / Services / DesignSystem / Features 六层重排，共 49 个 Swift 文件约 9400 行。最低系统从 iOS 17.0 提到 iOS 26.0（官方 Liquid Glass API 需要），构建工作流改用 `macos-26`（Xcode 26.6 / iOS 26 SDK）。WebDAV 密码与 AI API Key 只存系统钥匙串（`SecretStore`），不进 `data.json`、不进导出备份。功能一项未删：导入、练习 / 考试双模式、五种题型判分与 AI 复核、错题集、成绩记录与成绩单、AI 讲解与同类题、双画布手写（每块画布配自己的 `PKToolPicker`）、C 代码编辑器、WebDAV 同步、备份导出 / 恢复、12 套主题、字号、流动背景、减弱动画、可拖镜头标签栏与推入式转场、左右滑切换、Toast 涟漪、翻书启动页全部保留；`data.json` 结构、题库 JSON / CSV 格式、WebDAV 云端目录、12 个主题 id 均未变，老数据与旧备份直接可用 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
@@ -416,7 +401,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 28 个 Swift 文件 + 1 个 Metal 着色器 + 内联 picoc C 解释器），唯一出包产物 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 49 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
 | `tools/` | 回归题库等辅助数据 |
 
