@@ -31,6 +31,8 @@ struct ZhiyueNativeApp: App {
                         .zIndex(1)
                 }
             }
+            // 窗口底色兜底：没被视图铺到的地方露出主题底色，而不是系统白底
+            .background { WindowBackground(color: UIColor(store.pal.bg)) }
             .animation(.easeOut(duration: 0.45), value: showSplash)
             .task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -78,8 +80,6 @@ struct RootView: View {
     @State private var lean = false
     @State private var rippleScale: CGFloat = 0.4
     @State private var rippleAlpha: Double = 0
-    /// 屏幕顶部安全区高度（状态栏），量出来给顶端玻璃条算高度。
-    @State private var topInset: CGFloat = 0
 
     private struct PendingSwitch {
         var to: Int
@@ -88,9 +88,11 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            FlowBackground(enabled: store.settings.flowBackground,
-                           reduceMotion: store.settings.reduceMotion)
-                .ignoresSafeArea()
+            // 根背景铺满整屏：页面转场缩小、标签栏底下露出的都是它
+            ScreenBackdrop {
+                FlowBackground(enabled: store.settings.flowBackground,
+                               reduceMotion: store.settings.reduceMotion)
+            }
 
             // 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢
             ZStack {
@@ -120,16 +122,6 @@ struct RootView: View {
             ripple
             toast
         }
-        .environment(\.topSafeInset, topInset)
-        .background {
-            GeometryReader { g in
-                Color.clear
-                    .onAppear { topInset = max(RootView.windowTopInset(), g.safeAreaInsets.top) }
-                    .onChange(of: g.safeAreaInsets.top) { _, v in
-                        topInset = max(RootView.windowTopInset(), v)
-                    }
-            }
-        }
         .onChange(of: store.toastMsg) { _, msg in
             guard msg != nil, !store.settings.reduceMotion else { return }
             fireRipple()
@@ -146,16 +138,6 @@ struct RootView: View {
             .opacity(tabs.tab == i ? 1 : 0)
             .allowsHitTesting(tabs.tab == i)
             .zIndex(tabs.tab == i ? 1 : 0)
-    }
-
-    /// 当前窗口的顶部安全区高度（状态栏）。在视图出现时读，此时窗口已经就绪。
-    static func windowTopInset() -> CGFloat {
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-            if let w = scene.keyWindow ?? scene.windows.first {
-                return w.safeAreaInsets.top
-            }
-        }
-        return 0
     }
 
     /// 两阶段转场：缩到锚点 → 换内容 → 从锚点弹回。iOS 无 withAnimation completion，用延时串联。
