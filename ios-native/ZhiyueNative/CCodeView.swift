@@ -191,12 +191,8 @@ struct CodeAnswerView: View {
                     .font(.caption.weight(.semibold))
                     .lineLimit(3)
                 Spacer()
-                Button {
+                GlassIconButton(system: showOutput ? "chevron.up" : "chevron.down") {
                     withAnimation { showOutput.toggle() }
-                } label: {
-                    Image(systemName: showOutput ? "chevron.up" : "chevron.down")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
                 }
             }
             errorSourceLine(o)
@@ -248,13 +244,9 @@ struct CodeAnswerView: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Button {
+                GlassSmallButton(title: "复制", icon: "doc.on.doc") {
                     UIPasteboard.general.string = o.output
-                } label: {
-                    Label("复制", systemImage: "doc.on.doc")
-                        .font(.caption2)
                 }
-                .foregroundColor(.secondary)
             }
             ScrollView {
                 Text(o.output.isEmpty ? "(无输出)" : o.output)
