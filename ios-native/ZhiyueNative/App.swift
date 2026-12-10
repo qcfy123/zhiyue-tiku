@@ -68,10 +68,11 @@ final class TabState: ObservableObject {
 struct RootView: View {
     @EnvironmentObject var store: Store
     @StateObject private var tabs = TabState()
-    // ── 两阶段缩放转场状态：内容先向锚点缩小，再从锚点放大 ──
-    @State private var contentScale: CGFloat = 1
-    @State private var contentOpacity: Double = 1
-    @State private var anchor: UnitPoint = .center
+    // ── 推入式滑动转场状态：旧页面向反方向滑出，新页面从标签所在方向滑入 ──
+    /// 每个标签页内容的水平偏移（点）。转场结束后全部归零，非当前页靠 opacity 隐藏。
+    @State private var offsets: [CGFloat] = [0, 0, 0, 0]
+    /// 正在滑出的那一页：转场期间保持可见，否则看不到它滑出去。
+    @State private var leaving: Int? = nil
     @State private var switching = false
     @State private var pending: PendingSwitch?
     /// 每发起一次转场就加一：延时回调里用它判断自己是不是已经被更新的切换顶掉。
@@ -85,7 +86,6 @@ struct RootView: View {
 
     private struct PendingSwitch {
         var to: Int
-        var origin: UnitPoint
     }
 
     var body: some View {
@@ -101,12 +101,8 @@ struct RootView: View {
             if !hideTabBar {
                 GlassTabBar(tabs: tabs,
                             reduceMotion: store.settings.reduceMotion,
-                            onTap: { i in
-                                switchTab(to: i, origin: tabAnchor(i), duringDrag: false, animated: false)
-                            },
-                            onCross: { i in
-                                switchTab(to: i, origin: nil, duringDrag: true, animated: true)
-                            },
+                            onTap: { i in switchTab(to: i, duringDrag: false) },
+                            onCross: { i in switchTab(to: i, duringDrag: true) },
                             onDragEnd: { flushPending() })
             }
 
@@ -134,9 +130,8 @@ struct RootView: View {
             tabView(3) { SettingsView() }
         }
         .safeAreaInset(edge: .bottom) { Color.clear.frame(height: hideTabBar ? 0 : 76) }
-        .scaleEffect(lean ? 0.988 : contentScale, anchor: anchor)
+        .scaleEffect(lean ? 0.988 : 1)
         .offset(y: lean ? -6 : 0)
-        .opacity(contentOpacity)
         .contentShape(Rectangle())
         if hideTabBar {
             base
@@ -150,63 +145,71 @@ struct RootView: View {
         v()
             .environment(\.flowBG, store.settings.flowBackground)
             .environment(\.flowPaused, tabs.tab != i || store.settings.reduceMotion)
-            .opacity(tabs.tab == i ? 1 : 0)
+            .offset(x: offsets[i])
+            // 正在滑出的那一页转场期间也要可见，否则看不到它滑出去
+            .opacity(tabs.tab == i || leaving == i ? 1 : 0)
             .allowsHitTesting(tabs.tab == i)
             .zIndex(tabs.tab == i ? 1 : 0)
     }
 
-    /// 两阶段转场：缩到锚点 → 换内容 → 从锚点弹回。iOS 无 withAnimation completion，用延时串联。
+    /// 推入式滑动：旧页面向反方向滑出，新页面从标签所在方向滑入。
+    /// 点右边标签 → 新页从右进、旧页往左出；点左边标签则反向。
     /// 拖动中一次可以连切多个：转场进行时把新目标存进 pending，结束后立刻接着切。
-    /// animated=false（单击标签）时直接换内容，不做缩放，避免内容从底部「弹出来」。
-    private func switchTab(to newTab: Int, origin: UnitPoint?, duringDrag: Bool, animated: Bool = true) {
+    private func switchTab(to newTab: Int, duringDrag: Bool) {
         guard (0...3).contains(newTab) else { return }
         let cur = tabs.tab
-        if newTab == cur && pending == nil { return }
-        let dir = newTab > cur ? 1 : -1
-        // 拖动 / 内容区滑动：朝滑动方向的中点缩（往右切 → 右中点，往左切 → 左中点）
-        let org = origin ?? (dir > 0 ? UnitPoint(x: 1, y: 0.5) : UnitPoint(x: 0, y: 0.5))
-        if !animated {
-            // 单击：作废正在进行的转场，立刻换内容
+        if newTab == cur { return }
+
+        if store.settings.reduceMotion {
+            // 减弱动画：直接换内容，不做滑动
             switchToken += 1
             pending = nil
             switching = false
-            contentScale = 1
-            contentOpacity = 1
+            leaving = nil
+            offsets = [0, 0, 0, 0]
             tabs.tab = newTab
             return
         }
+
         if switching {
-            pending = PendingSwitch(to: newTab, origin: org)
+            pending = PendingSwitch(to: newTab)
             return
         }
-        if store.settings.reduceMotion {
-            tabs.tab = newTab
-            return
-        }
+
         switching = true
         switchToken += 1
         let token = switchToken
-        anchor = org
+        let dir: CGFloat = newTab > cur ? 1 : -1
+        let w = WindowMetrics.size.width
         // 拖动时按滑动速度压缩转场时长：滑得越快，切得越快
         let f = duringDrag ? speedFactor(tabs.dragSpeed) : 1
-        withAnimation(.easeIn(duration: 0.22 * f)) {
-            contentScale = 0.05
-            contentOpacity = 0
+
+        // 先无动画把新页面摆到入口位置，并让旧页面保持可见（否则看不到它滑出去）
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            offsets[newTab] = dir * w
+            leaving = cur
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.225 * f) {
+        tabs.tab = newTab
+
+        DispatchQueue.main.async {
             guard switchToken == token else { return }
-            tabs.tab = newTab
-            DispatchQueue.main.async {
+            withAnimation(.spring(response: 0.42 * f, dampingFraction: 0.88)) {
+                offsets[cur] = -dir * w
+                offsets[newTab] = 0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 * f) {
                 guard switchToken == token else { return }
-                withAnimation(.spring(response: 0.44 * f, dampingFraction: 0.78)) {
-                    contentScale = 1
-                    contentOpacity = 1
+                // 旧页面已滑出屏幕：全部归零并隐藏，等它下次作为新页面进来时再摆位
+                var t2 = Transaction()
+                t2.disablesAnimations = true
+                withTransaction(t2) {
+                    offsets = [0, 0, 0, 0]
+                    leaving = nil
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.43 * f) {
-                    guard switchToken == token else { return }
-                    switching = false
-                    flushPending()
-                }
+                switching = false
+                flushPending()
             }
         }
     }
@@ -221,15 +224,10 @@ struct RootView: View {
     private func flushPending() {
         guard let p = pending else { return }
         pending = nil
-        if p.to != tabs.tab { switchTab(to: p.to, origin: p.origin, duringDrag: true, animated: true) }
+        if p.to != tabs.tab { switchTab(to: p.to, duringDrag: true) }
     }
 
-    /// 单击标签：锚点用该标签在屏幕上的位置（水平=标签中心，垂直=靠底部）。
-    private func tabAnchor(_ i: Int) -> UnitPoint {
-        UnitPoint(x: (CGFloat(i) + 0.5) / 4, y: 0.92)
-    }
-
-    /// 主内容区左右滑：右滑回上一 tab（锚=右侧中间），左滑去下一 tab（锚=左侧中间）
+    /// 主内容区左右滑：右滑回上一 tab，左滑去下一 tab
     private var contentSwipe: some Gesture {
         DragGesture(minimumDistance: 60)
             .onEnded { v in
@@ -237,9 +235,9 @@ struct RootView: View {
                 let h = v.translation.height
                 guard abs(w) >= 120, abs(w) > abs(h) * 1.5 else { return }
                 if w < 0 {
-                    switchTab(to: tabs.tab + 1, origin: UnitPoint(x: 0, y: 0.5), duringDrag: false)
+                    switchTab(to: tabs.tab + 1, duringDrag: false)
                 } else {
-                    switchTab(to: tabs.tab - 1, origin: UnitPoint(x: 1, y: 0.5), duringDrag: false)
+                    switchTab(to: tabs.tab - 1, duringDrag: false)
                 }
             }
     }
@@ -437,7 +435,7 @@ struct GlassTabBar: View {
         onDragEnd()
     }
 
-    /// 单击：镜头滑到被点的标签，主界面以该标签位置为锚点切换。
+    /// 单击：镜头滑到被点的标签，主界面朝对应方向推入滑动切换。
     private func tap(at p: CGPoint, itemW: CGFloat) {
         let idx = indexAt(x: p.x, itemW: itemW)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
