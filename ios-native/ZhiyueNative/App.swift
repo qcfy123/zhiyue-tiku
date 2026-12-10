@@ -81,8 +81,6 @@ struct RootView: View {
     @State private var lean = false
     @State private var rippleScale: CGFloat = 0.4
     @State private var rippleAlpha: Double = 0
-    /// 标签栏是否收起：练习/考试页用偏好值通知根视图（它们要整屏，底部只留自己的按钮条）。
-    @State private var hideTabBar = false
 
     private struct PendingSwitch {
         var to: Int
@@ -98,7 +96,7 @@ struct RootView: View {
 
             tabContent
 
-            if !hideTabBar {
+            if !store.tabBarHidden {
                 GlassTabBar(tabs: tabs,
                             reduceMotion: store.settings.reduceMotion,
                             onTap: { i in switchTab(to: i, duringDrag: false) },
@@ -109,7 +107,6 @@ struct RootView: View {
             ripple
             toast
         }
-        .onPreferenceChange(TabBarHiddenKey.self) { hideTabBar = $0 }
         .onChange(of: store.toastMsg) { _, msg in
             guard msg != nil, !store.settings.reduceMotion else { return }
             fireRipple()
@@ -129,11 +126,11 @@ struct RootView: View {
             tabView(2) { RecordsView() }
             tabView(3) { SettingsView() }
         }
-        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: hideTabBar ? 0 : 76) }
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: store.tabBarHidden ? 0 : 76) }
         .scaleEffect(lean ? 0.988 : 1)
         .offset(y: lean ? -6 : 0)
         .contentShape(Rectangle())
-        if hideTabBar {
+        if store.tabBarHidden {
             base
         } else {
             base.gesture(contentSwipe)
@@ -250,7 +247,7 @@ struct RootView: View {
             .frame(width: 20, height: 20)
             .scaleEffect(rippleScale)
             .opacity(rippleAlpha)
-            .padding(.bottom, hideTabBar ? 24 : 108)
+            .padding(.bottom, store.tabBarHidden ? 24 : 108)
             .allowsHitTesting(false)
     }
 
@@ -274,7 +271,7 @@ struct RootView: View {
                         }
                         .shadow(color: Color.black.opacity(store.pal.glass.shadow), radius: 14, x: 0, y: 6)
                     }
-                    .padding(.bottom, hideTabBar ? 24 : 108)
+                    .padding(.bottom, store.tabBarHidden ? 24 : 108)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }

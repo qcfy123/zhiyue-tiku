@@ -10,6 +10,10 @@ final class Store: ObservableObject {
     @Published var attempts: [String: Attempt] = [:]
     @Published var settings = Settings()
     @Published var toastMsg: String?
+    /// 标签栏是否收起（练习/考试页要整屏，底部只留自己的「上一题/下一题」）。
+    /// 由页面在 onAppear/onDisappear 里直接改：偏好值（PreferenceKey）从 navigationDestination
+    /// 推出来的页面往上传不可靠，实测收不到，所以不用它。
+    @Published var tabBarHidden = false
     @Published var busy = false
     @Published var syncReport = ""
     /// 启动时数据文件解析失败等需要用户知晓的提示（设置页常驻展示，避免 toast 一闪而过）。
