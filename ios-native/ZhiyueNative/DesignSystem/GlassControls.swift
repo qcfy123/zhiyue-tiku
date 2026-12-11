@@ -36,6 +36,8 @@ struct GlassDestructiveStyle: ButtonStyle {
             .padding(.horizontal, 20)
             .padding(.vertical, 11)
             .glassEffect(.regular.tint(pal.bad.opacity(0.16)), in: Capsule())
+            // 同 GlassCTAStyle：整块胶囊可点，别只认中间那段文字。
+            .contentShape(Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
     }

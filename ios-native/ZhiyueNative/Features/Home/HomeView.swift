@@ -244,6 +244,8 @@ private struct PaperDetailPage: View {
                     Label(vm.hasAttempt("practice") ? "继续练习（有已保存进度）" : "开始练习（即时判分 + 解析）",
                           systemImage: "pencil.and.outline")
                         .frame(maxWidth: .infinity)
+                        // 整行可点：只有文字那截响应的话，两端按了没反应。
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(GlassCTAStyle(prominent: true))
 
@@ -253,6 +255,7 @@ private struct PaperDetailPage: View {
                     Label(vm.hasAttempt("exam") ? "继续考试（有已保存进度）" : "开始考试（限时 + 交卷统一判分）",
                           systemImage: "timer")
                         .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(GlassCTAStyle(prominent: false))
 
@@ -283,10 +286,14 @@ private struct PaperDetailPage: View {
                 Button(role: .destructive) { confirmDelete = true } label: {
                     Label("删除这套试卷", systemImage: "trash")
                         .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(GlassDestructiveStyle())
             }
             .padding(16)
+            // 底部标签栏浮在内容上面：详情页是推入的，根视图给标签栏留的那段底部空位传不进来，
+            // 不垫这一段，最后的「删除这套试卷」会一直躲在玻璃标签栏底下滚不出来。
+            .padding(.bottom, 84)
         }
         .pageBG()
         .navigationTitle("试卷详情")

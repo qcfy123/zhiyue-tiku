@@ -101,6 +101,9 @@ struct GlassCTAStyle: ButtonStyle {
             .glassEffect(prominent ? .regular.tint(pal.primary)
                                    : .regular.tint(pal.primary.opacity(0.14)),
                          in: Capsule())
+            // 玻璃胶囊本身要整块可点：标签撑满整行时文字只占中间一段，
+            // 不声明点击形状的话两端落在文字外面，按了没反应（要按中间才进得去）。
+            .contentShape(Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .opacity(enabled ? 1 : 0.45)
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
