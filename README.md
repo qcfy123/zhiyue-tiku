@@ -274,7 +274,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.3.1-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.3.2-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
@@ -381,6 +381,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.2.8 | 修标签栏与「上一题/下一题」重合：1.2.6 用偏好值（PreferenceKey）让练习/考试页通知根视图收起标签栏，但偏好值从 `navigationDestination` 推出来的页面往上传不可靠，根视图收不到，标签栏一直没被收起。现在改成显式状态——`Store.tabBarHidden` 由 QuizView 在 `onAppear`/`onDisappear` 里直接置位，根视图读它决定是否渲染标签栏。顺带修好交卷后成绩单页标签栏重新冒出来的问题（原先那条路径上没设偏好值）。标签栏收起时关掉左右滑改用手势掩码（`including: .none`）而不是 `if/else` 换分支：两个分支类型不同，切换时 SwiftUI 会销毁旧分支重建新分支，整棵标签页子树连同四个 NavigationStack 一起没了、导航栈清空，练习页一出现就被弹回首页 |
 | 1.3.0 | 源码整体重写：架构从「一个 `ObservableObject` 的 `Store` + 页面自带状态」换成 MVVM + `@Observable`——全局数据源改为 `@MainActor @Observable` 的 `AppStore`，每个页面各带一个 `@MainActor @Observable` ViewModel，视图只负责排版与绑定；视图用 `@Environment(AppStore.self)` 取数据、`@Environment(\.pal)` 取主题色。UI 100% 换成苹果官方 Liquid Glass：`glassEffect(_:in:)` 配 `Glass.regular` / `.clear` / `.tint(_:)` / `.interactive()`、`GlassEffectContainer(spacing:)`，按钮样式都建在 glassEffect 之上；自绘的 Metal 玻璃着色器、`GlassToken`、`Palette.glass`、`GlassSheen`、顶端自绘玻璃条全部删除，顶栏交给 iOS 26 的系统导航栏。源码按 App / Core / Data / Services / DesignSystem / Features 六层重排，共 49 个 Swift 文件约 9400 行。最低系统从 iOS 17.0 提到 iOS 26.0（官方 Liquid Glass API 需要），构建工作流改用 `macos-26`（Xcode 26.6 / iOS 26 SDK）。WebDAV 密码与 AI API Key 只存系统钥匙串（`SecretStore`），不进 `data.json`、不进导出备份。功能一项未删：导入、练习 / 考试双模式、五种题型判分与 AI 复核、错题集、成绩记录与成绩单、AI 讲解与同类题、双画布手写（每块画布配自己的 `PKToolPicker`）、C 代码编辑器、WebDAV 同步、备份导出 / 恢复、12 套主题、字号、流动背景、减弱动画、可拖镜头标签栏与推入式转场、左右滑切换、Toast 涟漪、翻书启动页全部保留；`data.json` 结构、题库 JSON / CSV 格式、WebDAV 云端目录、12 个主题 id 均未变，老数据与旧备份直接可用 |
 | 1.3.1 | 标签栏镜头改成透明玻璃块：不再染主题色，只折射背后的内容，边缘用渐变描边补出高光；手写板新增「仅用 Apple Pencil 书写」开关（设置 → 手写板，默认关），打开后手指不再落笔、改成滑动平移画布；修三处交互问题：自定义按钮样式里玻璃的 `.interactive()` 抢走点击导致「开始练习」点不动、工具条里自垫玻璃与系统玻璃叠成同心圆、长按标签栏镜头只左右跟手不放大；修滑块图标错位：镜头里只放离镜头最近那个标签的副本，图标和文字永远居中，整块镜头绕自己的中心放大、不再跑偏；「仅用 Apple Pencil 书写」开关改成即改即存（原先只写设置副本，要点「保存」才生效）；做题页题目卡片铺到屏幕最底，「上一题 / 下一题」浮在卡片上，按钮下面不再露出一条页面底色 |
+| 1.3.2 | 修试卷详情页两处按钮问题：「删除这套试卷」被底部玻璃标签栏盖住——详情页底部垫出标签栏高度的空位，按钮能滚到标签栏上面，不再压在标签栏底下；「继续练习 / 继续考试 / 删除这套试卷」只有中间可点——按钮标签与玻璃胶囊都声明了点击形状，整块胶囊都能按 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
