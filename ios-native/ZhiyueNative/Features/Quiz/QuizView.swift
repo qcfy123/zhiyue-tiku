@@ -183,6 +183,14 @@ private struct QuizStage: View {
 
             MarkupImages(raw: q.question)
 
+            // 编程题的题干自带代码片段：给一个「复制题目」，要拿去别处跑或问 AI 时不用手敲。
+            if q.type == .programming {
+                HStack {
+                    Spacer()
+                    GlassSmallButton(title: "复制题目", icon: "doc.on.doc") { vm.copyQuestion(q) }
+                }
+            }
+
             switch q.type {
             case .single, .multi:
                 VStack(spacing: 8) {

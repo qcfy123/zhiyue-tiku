@@ -8,6 +8,7 @@
 
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -123,6 +124,15 @@ final class QuizViewModel {
 
     func toggleFlag(_ q: Question) {
         if flagged.contains(q.id) { flagged.remove(q.id) } else { flagged.insert(q.id) }
+    }
+
+    /// 复制题干到剪贴板：编程题的题干自带代码片段，要拿去别处跑或问 AI 时不用手敲。
+    /// 复制的是页面上看到的那份纯文本（题库里的 HTML 标记已洗掉）。
+    func copyQuestion(_ q: Question) {
+        let text = Markup.plain(q.question, imageHint: false)
+        guard !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+        store.toast("题目已复制")
     }
 
     // MARK: - 作答
