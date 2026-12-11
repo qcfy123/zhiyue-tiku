@@ -1,0 +1,234 @@
+import Foundation
+
+/// 题库导入：JSON（试卷数组 / 单份试卷）与 CSV（表头自动识别）。
+extension AppStore {
+
+    // MARK: - JSON
+
+    /// 导入 JSON 文本。返回给用户看的结果说明。
+    func importJSON(_ text: String, fallbackTitle: String) -> String {
+        checkMain()
+        guard let raw = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: raw, options: [.fragmentsAllowed]) else {
+            return "内容不是合法 JSON"
+        }
+        var buckets: [Any] = []
+        if let arr = obj as? [Any] {
+            buckets = arr
+        } else if let dict = obj as? [String: Any] {
+            if let arr = dict["papers"] as? [Any] {
+                buckets = arr
+            } else if dict["questions"] != nil {
+                buckets = [dict]
+            }
+        }
+        var added = 0
+        var count = 0
+        for item in buckets {
+            guard let d = try? JSONSerialization.data(withJSONObject: item),
+                  var p = try? JSONDecoder().decode(Paper.self, from: d),
+                  !p.questions.isEmpty else { continue }
+            if p.title == "未命名试卷" { p.title = fallbackTitle }
+            if papers.contains(where: { $0.id == p.id }) { p.id = UUID().uuidString }
+            papers.insert(p, at: 0)
+            added += 1
+            count += p.questions.count
+        }
+        if added == 0 { return "没解析出试卷：请确认包含 questions 数组" }
+        save()
+        return "已导入 " + String(added) + " 套试卷 / " + String(count) + " 题"
+    }
+
+    // MARK: - CSV 解析
+
+    /// 按表头自动识别分隔符（逗号 / 分号 / Tab / 竖线），与网页版同义。
+    static func csvDelimiter(_ header: String) -> Character {
+        var best: Character = ","
+        var bestCount = -1
+        let candidates: [Character] = [",", ";", "\t", "|"]
+        for d in candidates {
+            var count = 0
+            var inQuote = false
+            for ch in header {
+                if ch == "\"" { inQuote.toggle() }
+                else if ch == d && !inQuote { count += 1 }
+            }
+            if count > bestCount { bestCount = count; best = d }
+        }
+        return best
+    }
+
+    /// 完整 CSV 解析：支持引号包裹、转义引号 `""` 与单元格内换行；空行自动跳过。
+    static func parseCSVRows(_ text: String) -> [[String]] {
+        var t = text
+        if t.hasPrefix("\u{FEFF}") { t.removeFirst() }
+        t = t.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        // 用第一条非空行识别分隔符：开头有空行也不会认错。
+        let headLine = t.split(separator: "\n", omittingEmptySubsequences: true).first.map { String($0) } ?? ""
+        let delim = csvDelimiter(headLine)
+
+        var rows: [[String]] = []
+        var row: [String] = []
+        var cell = ""
+        var inQuote = false
+        var i = t.startIndex
+
+        func endCell() {
+            row.append(cell)
+            cell = ""
+        }
+        func endRow() {
+            endCell()
+            if row.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                rows.append(row)
+            }
+            row = []
+        }
+
+        while i < t.endIndex {
+            let ch = t[i]
+            if inQuote {
+                if ch == "\"" {
+                    let next = t.index(after: i)
+                    if next < t.endIndex && t[next] == "\"" {
+                        cell.append("\"")
+                        i = next
+                    } else {
+                        inQuote = false
+                    }
+                } else {
+                    cell.append(ch)
+                }
+            } else if ch == "\"" {
+                inQuote = true
+            } else if ch == delim {
+                endCell()
+            } else if ch == "\n" {
+                endRow()
+            } else {
+                cell.append(ch)
+            }
+            i = t.index(after: i)
+        }
+        if !cell.isEmpty || !row.isEmpty { endRow() }
+        return rows.map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
+    }
+
+    /// 单元格内多值拆分：分号优先（CSV 规范），其次竖线，最后换行。
+    static func splitCellList(_ raw: String) -> [String] {
+        for seps in [Set<Character>(";；"), Set<Character>("|｜"), Set<Character>("\n")] {
+            if raw.contains(where: { seps.contains($0) }) {
+                return raw.split(whereSeparator: { seps.contains($0) })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            }
+        }
+        let one = raw.trimmingCharacters(in: .whitespaces)
+        return one.isEmpty ? [] : [one]
+    }
+
+    /// 表头别名：规范字段 → 可接受的列名（英文 / 中文 / 常见变体）。
+    static let csvAlias: [String: [String]] = [
+        "paper": ["paper", "paperid", "试卷", "试卷编号", "分组", "类别"],
+        "paperTitle": ["paper_title", "papertitle", "title", "name", "试卷标题", "试卷名称", "试卷名", "标题"],
+        "duration": ["duration", "时长", "考试时长", "分钟"],
+        "id": ["id", "qid", "no", "编号", "题号", "序号"],
+        "type": ["type", "题型", "类型", "题目类型"],
+        "question": ["question", "题目", "题干", "问题"],
+        "options": ["options", "选项", "选择项"],
+        "answer": ["answer", "答案", "正确答案", "参考答案"],
+        "score": ["score", "分值", "分数", "得分"],
+        "explanation": ["explanation", "解析", "答案解析", "说明"],
+        "tags": ["tags", "标签", "知识点"],
+        "subject": ["subject", "科目", "学科"]
+    ]
+
+    static func cellValue(_ cells: [String], _ map: [String: Int], _ key: String) -> String {
+        guard let i = map[key], i < cells.count else { return "" }
+        return cells[i]
+    }
+
+    static func csvKey(_ head: String) -> String? {
+        let h = head.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for (key, names) in csvAlias where names.contains(h) { return key }
+        return nil
+    }
+
+    // MARK: - CSV 导入
+
+    /// 导入 CSV：paper 列相同的行归为一套卷，标题优先取 paper_title。
+    func importCSV(_ text: String, title: String) -> String {
+        checkMain()
+        let rows = AppStore.parseCSVRows(text)
+        guard rows.count >= 2 else { return "CSV 至少需要表头 + 一行数据" }
+        var map: [String: Int] = [:]
+        for (i, h) in rows[0].enumerated() {
+            guard let k = AppStore.csvKey(h), map[k] == nil else { continue }
+            map[k] = i
+        }
+        guard map["question"] != nil else { return "表头里找不到「题目 / question」列" }
+
+        struct Group {
+            var title: String
+            var subject = ""
+            var duration = 0
+            var questions: [Question] = []
+            var ids = Set<String>()
+        }
+        var groups: [String: Group] = [:]
+        var order: [String] = []
+
+        for cells in rows.dropFirst() {
+            let qText = AppStore.cellValue(cells, map, "question")
+            if qText.isEmpty { continue }
+            let paperKey = AppStore.cellValue(cells, map, "paper")
+            let paperTitle = AppStore.cellValue(cells, map, "paperTitle")
+            let gk = paperKey.isEmpty ? (paperTitle.isEmpty ? "_default" : "t:" + paperTitle) : "p:" + paperKey
+
+            var g: Group
+            if let existing = groups[gk] {
+                g = existing
+            } else {
+                let name = paperTitle.isEmpty ? (paperKey.isEmpty ? title : paperKey) : paperTitle
+                g = Group(title: name.isEmpty ? "未命名试卷" : name)
+                order.append(gk)
+            }
+
+            let type = QType.parse(AppStore.cellValue(cells, map, "type"))
+            let opts = AppStore.splitCellList(AppStore.cellValue(cells, map, "options")).map { raw -> String in
+                let chars = Array(raw)
+                if chars.count >= 2, chars[0].isLetter, chars[0].isASCII, ".、．)）:：".contains(chars[1]) {
+                    return String(chars.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                }
+                return raw
+            }.filter { !$0.isEmpty }
+            let scoreText = AppStore.cellValue(cells, map, "score")
+            let score = Double(scoreText) ?? ((type == .shortAnswer || type == .programming) ? 10 : (type == .multi ? 6 : 5))
+            let tags = AppStore.splitCellList(AppStore.cellValue(cells, map, "tags"))
+            var qid = AppStore.cellValue(cells, map, "id")
+            if qid.isEmpty || g.ids.contains(qid) { qid = UUID().uuidString }
+            g.ids.insert(qid)
+            g.questions.append(Question(id: qid, type: type, question: qText, options: opts,
+                                        answer: AppStore.cellValue(cells, map, "answer"), score: score,
+                                        explanation: AppStore.cellValue(cells, map, "explanation"), tags: tags))
+            if g.subject.isEmpty { g.subject = AppStore.cellValue(cells, map, "subject") }
+            if g.duration <= 0, let d = Double(AppStore.cellValue(cells, map, "duration")), d > 0 {
+                g.duration = Int(d)
+            }
+            groups[gk] = g
+        }
+
+        var added = 0
+        var count = 0
+        // addPaper 插入到最前面，这里倒序导入以保持 CSV 里的试卷顺序。
+        for k in order.reversed() {
+            guard let g = groups[k], !g.questions.isEmpty else { continue }
+            addPaper(Paper(title: g.title, subject: g.subject, duration: g.duration > 0 ? g.duration : 30,
+                           summary: "CSV 导入", questions: g.questions))
+            added += 1
+            count += g.questions.count
+        }
+        if added == 0 { return "没有解析出题目，检查是否有空行或分隔符不对" }
+        return "已导入 " + String(added) + " 套试卷 / " + String(count) + " 题"
+    }
+}
