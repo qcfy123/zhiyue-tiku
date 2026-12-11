@@ -1,0 +1,68 @@
+name: 构建 iOS 旧版安装包
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'ios-legacy/**'
+      - '.github/workflows/build-legacy-ipa.yml'
+  workflow_dispatch:
+
+# 同一分支上后一次推送会顶掉前一次还没跑起来的任务，避免排队堆积
+concurrency:
+  group: legacy-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 打包未签名 IPA（旧版 · iOS 12）
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示 Xcode 版本
+        run: |
+          xcodebuild -version
+          xcode-select -print-path
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          cd ios-legacy
+          xcodegen generate
+          ls -l ZhiyueTikuLegacy.xcodeproj
+
+      - name: 编译 Release（不签名）
+        run: |
+          xcodebuild -project ios-legacy/ZhiyueTikuLegacy.xcodeproj -scheme ZhiyueLegacy -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath build-legacy CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
+
+      - name: 校验产物存在
+        run: |
+          test -d build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app
+          ls -l build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app
+
+      - name: 校验最低系统版本
+        run: |
+          MIN=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app/Info.plist)
+          echo "MinimumOSVersion = $MIN"
+          test "$MIN" = "12.0"
+
+      - name: 组装未签名 IPA
+        run: |
+          mkdir -p out-legacy/Payload
+          cp -R build-legacy/Build/Products/Release-iphoneos/ZhiyueLegacy.app out-legacy/Payload/
+          cd out-legacy
+          zip -qry ZhiyueLegacy-unsigned.ipa Payload
+          ls -lh ZhiyueLegacy-unsigned.ipa
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZhiyueLegacy-ipa-r${{ github.run_number }}
+          path: out-legacy/ZhiyueLegacy-unsigned.ipa
+          retention-days: 90
+          if-no-files-found: error

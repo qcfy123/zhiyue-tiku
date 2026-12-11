@@ -1,0 +1,423 @@
+//
+//  QuizView.swift
+//  智阅题库 · 练习 / 考试页
+//
+//  视图只排版与绑定：会话、答案、计时、存档、AI 复核与交卷都在 QuizViewModel 里。
+//
+
+import SwiftUI
+import UIKit
+
+struct QuizView: View {
+    let paper: Paper
+    let mode: String
+
+    @Environment(AppStore.self) private var store
+    /// 视图模型要拿 store 才能建：环境值在 body 之后才有，只能进页时创建。
+    @State private var vm: QuizViewModel?
+
+    init(paper: Paper, mode: String) {
+        self.paper = paper
+        self.mode = mode
+    }
+
+    var body: some View {
+        Group {
+            if let vm {
+                QuizStage(vm: vm)
+            } else {
+                Color.clear.pageBG()
+            }
+        }
+        .onAppear {
+            if vm == nil { vm = QuizViewModel(paper: paper, mode: mode, store: store) }
+            vm?.onAppear()
+        }
+        .onDisappear {
+            vm?.onDisappear()
+        }
+    }
+}
+
+/// 答题主体：练习 / 考试两种模式共用一套版面，差别只在标题、计时与是否即时判分。
+private struct QuizStage: View {
+    @Bindable var vm: QuizViewModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.pal) private var pal
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    var body: some View {
+        Group {
+            if let rec = vm.result {
+                ResultView(record: rec, onDone: { dismiss() }, onRetry: { vm.restart() })
+            } else {
+                quizBody
+                    .sheet(item: $vm.aiCtx) { ctx in
+                        AITutorView(ctx: ctx, settings: vm.settings)
+                            .environment(\.flowBG, false)
+                    }
+            }
+        }
+        .sheet(isPresented: $vm.showNav) { navSheet }
+        .alert("确认交卷？", isPresented: $vm.showSubmitAlert) {
+            Button("交卷") { vm.submit() }
+            Button("继续作答", role: .cancel) {}
+        } message: {
+            Text("还有 " + String(vm.unansweredCount) + " 题未作答。")
+        }
+        .alert("发现未完成的作答", isPresented: $vm.showResumeAlert) {
+            Button("继续作答") { vm.resumeSaved() }
+            Button("重新开始", role: .destructive) { vm.restartFresh() }
+            Button("返回", role: .cancel) {
+                vm.cancelResume()
+                dismiss()
+            }
+        } message: {
+            Text("这套卷子上次保存过作答进度：可以继续作答，或清除进度重新开始。")
+        }
+    }
+
+    // MARK: - 主体
+
+    private var quizBody: some View {
+        GeometryReader { outer in
+            VStack(spacing: 0) {
+                header
+                if !vm.session.isEmpty {
+                    GlassProgressBar(value: Double(min(vm.index + 1, vm.session.count)),
+                                     total: Double(vm.session.count))
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
+                // 卡片一直铺到屏幕最底：滚动区自己吃掉底部安全区，「上一题 / 下一题」浮在卡片上，
+                // 按钮下面不再露出一条页面底色。
+                GeometryReader { g in
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            if let q = vm.currentQuestion { questionCard(q, minHeight: g.size.height) }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .overlay(alignment: .bottom) {
+                        footer.padding(.bottom, outer.safeAreaInsets.bottom)
+                    }
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
+        .pageBG()
+        .navigationTitle(vm.isPractice ? "练习模式" : "考试模式")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Label(vm.isPractice ? "即时判分" : "限时 " + String(max(1, vm.total / 60)) + " 分钟",
+                  systemImage: vm.isPractice ? "bolt" : "timer")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            // 考试只剩最后一分钟时倒计时转红，提醒该交卷了。
+            Text(vm.isPractice ? Clock.mmss(vm.elapsed) : Clock.mmss(vm.remaining))
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundColor(!vm.isPractice && vm.remaining <= 60 ? pal.bad : .primary)
+            if vm.showNavButton {
+                GlassIconButton(system: "square.grid.3x3") { vm.showNav = true }
+            }
+            GlassSmallButton(title: "保存", icon: "square.and.arrow.down") { vm.saveProgress() }
+            if vm.submitting {
+                GlassSmallButton(title: "跳过 AI", disabled: vm.skipAI) { vm.skipAIReview() }
+            }
+            GlassSmallButton(title: vm.submitting ? "交卷中…" : (vm.isPractice ? "完成" : "交卷"),
+                             prominent: true, disabled: vm.submitting) { vm.requestSubmit() }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassBar(16)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            Button { vm.goPrev() } label: {
+                Label("上一题", systemImage: "chevron.left")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(GlassCTAStyle(prominent: false))
+            .disabled(!vm.canGoPrev)
+
+            Button { vm.goNext() } label: {
+                Label("下一题", systemImage: "chevron.right")
+                    .labelStyle(.titleAndIcon)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(GlassCTAStyle(prominent: true))
+            .disabled(!vm.canGoNext)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+    }
+
+    // MARK: - 题卡
+
+    private func questionCard(_ q: Question, minHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text("第 " + String(vm.index + 1) + " 题")
+                    .font(.subheadline.bold())
+                    .foregroundColor(pal.primary)
+                GlassTag(text: q.type.short)
+                GlassTag(text: String(format: "%.0f 分", q.score > 0 ? q.score : 5))
+                Spacer(minLength: 4)
+                GlassChip(text: vm.flagged.contains(q.id) ? "已标记" : "标记",
+                          on: vm.flagged.contains(q.id)) { vm.toggleFlag(q) }
+            }
+
+            MarkupText(raw: q.question, size: vm.settings.fontSize, weight: .medium, imageHint: false)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            MarkupImages(raw: q.question)
+
+            switch q.type {
+            case .single, .multi:
+                VStack(spacing: 8) {
+                    ForEach(Array(q.options.enumerated()), id: \.offset) { pair in
+                        let letter = Grader.letters[min(pair.offset, Grader.letters.count - 1)]
+                        optionRow(q, letter: letter, text: pair.element,
+                                  chosen: vm.chosenLetters(q).contains(letter))
+                    }
+                }
+            case .judge:
+                VStack(spacing: 8) {
+                    optionRow(q, letter: "A", text: "正确", chosen: vm.answer(q) == "true")
+                    optionRow(q, letter: "B", text: "错误", chosen: vm.answer(q) == "false")
+                }
+            case .fill:
+                VStack(spacing: 8) {
+                    ForEach(0..<vm.blankCount(q), id: \.self) { i in
+                        HStack(spacing: 8) {
+                            Text("第 " + String(i + 1) + " 空")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .frame(width: 52, alignment: .leading)
+                            TextField("填空", text: vm.blankBinding(q, i))
+                                .glassField(10)
+                                .disabled(vm.revealed.contains(q.id))
+                        }
+                    }
+                }
+            case .shortAnswer:
+                TextEditor(text: vm.answerBinding(q))
+                    .frame(minHeight: 120)
+                    .scrollContentBackground(.hidden)
+                    .glassField(10)
+                    .disabled(vm.revealed.contains(q.id))
+            case .programming:
+                CodeAnswerView(code: vm.answerBinding(q), locked: vm.revealed.contains(q.id),
+                               stdinText: q.options.first ?? "")
+            }
+
+            if vm.isPractice, !vm.revealed.contains(q.id), vm.needsConfirm(q) { confirmButton(q) }
+
+            if vm.revealed.contains(q.id) {
+                if vm.aiBusy.contains(q.id) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("🤖 AI 正在复核本题…")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                feedbackCard(q)
+            }
+
+            if isPad { handwritingSection }
+        }
+        .padding(16)
+        // 底部多留一截：浮在卡片上的「上一题 / 下一题」不会压住最后一行内容
+        .padding(.bottom, 88)
+        // 卡片至少铺满滚动可视区：底部一直顶到屏幕边，不再露出页面底色
+        .frame(minHeight: minHeight, alignment: .top)
+        .glassCard(14)
+    }
+
+    private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
+        GlassOptionRow(letter: String(letter), text: text,
+                       state: vm.optionState(q, letter: letter, chosen: chosen),
+                       chosen: chosen, fontSize: vm.settings.fontSize) { vm.choose(q, letter) }
+            .disabled(vm.revealed.contains(q.id) || vm.result != nil)
+    }
+
+    private func confirmButton(_ q: Question) -> some View {
+        Button { vm.confirm(q) } label: {
+            Label("确认本题并看解析", systemImage: "checkmark.circle")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(GlassCTAStyle(prominent: false))
+        .disabled(vm.aiBusy.contains(q.id))
+    }
+
+    private func feedbackCard(_ q: Question) -> some View {
+        let r = vm.effectResult(q)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: r.needManual ? "person.crop.circle.badge.questionmark"
+                                              : (r.correct == true ? "checkmark.circle.fill" : "xmark.circle.fill"))
+                    .foregroundColor(r.needManual ? pal.warn : (r.correct == true ? pal.ok : pal.bad))
+                Text(r.needManual ? "待人工批阅"
+                                  : (r.correct == true ? "回答正确" : (r.partial ? "部分得分" : "回答错误")))
+                    .font(.subheadline.bold())
+                Spacer()
+                if !r.needManual {
+                    Text(String(format: "%.1f / %.1f 分", r.got, r.full))
+                        .font(.footnote.bold())
+                        .foregroundColor(.secondary)
+                }
+            }
+            if !r.note.isEmpty {
+                Text(r.note).font(.footnote).foregroundColor(.secondary)
+            }
+            answerLine("正确答案", r.answerDisplay, bold: true)
+            answerLine("你的作答", r.userDisplay)
+            if vm.settings.practice.showExplanation, !q.explanation.isEmpty {
+                Divider()
+                Text("解析").font(.caption).foregroundColor(.secondary)
+                MarkupText(raw: q.explanation)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !r.matched.isEmpty {
+                Text("命中关键词：" + r.matched.joined(separator: "、"))
+                    .font(.caption2)
+                    .foregroundColor(pal.ok)
+            }
+            if let hint = vm.aiHint(q) {
+                Label(hint, systemImage: "lightbulb")
+                    .font(.caption2)
+                    .foregroundColor(pal.warn)
+            }
+            HStack(spacing: 8) {
+                GlassSmallButton(title: vm.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解",
+                                 icon: "sparkles") { vm.openAIExplain(q) }
+                GlassSmallButton(title: vm.genBusy ? "生成中…" : "AI 同类题",
+                                 icon: "wand.and.stars", disabled: vm.genBusy) { vm.genSimilar(q) }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.clear.tint(pal.surface2), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// 判分卡里的「标签 + 内容」一行。
+    private func answerLine(_ title: String, _ raw: String, bold: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(title).font(.caption).foregroundColor(.secondary)
+            MarkupText(raw: raw).font(bold ? .footnote.weight(.semibold) : .footnote)
+        }
+    }
+
+    // MARK: - 手写区（iPad）
+
+    private var handwritingSection: some View {
+        // 读一次 revision：模型侧清空 / 恢复 / 重置后画布要立刻回写，不能等翻页才生效。
+        let _ = vm.hand.revision
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                GlassSegmented(values: HandwritingModel.Page.allCases,
+                               label: { $0.rawValue }, selection: handPage)
+                    .frame(maxWidth: 170)
+                Text("双指拖动平移 · 捏合缩放")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                Spacer()
+                GlassSmallButton(title: "清空本页", icon: "trash") { vm.hand.clearCurrent() }
+            }
+            // 工具行：钢笔 / 橡皮切换 + 粗细滑杆。
+            HStack(spacing: 10) {
+                ForEach(HandwritingModel.Tool.allCases) { t in
+                    GlassChip(text: t.rawValue, on: vm.hand.tool == t) { vm.hand.tool = t }
+                }
+                GlassSlider(value: handWidth, range: 2...40)
+                    .frame(maxWidth: 200)
+                Text(String(format: "%.0f", handWidth.wrappedValue))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .frame(width: 26, alignment: .leading)
+                Spacer()
+            }
+            HandwritingCanvas(model: vm.hand, page: vm.hand.page,
+                              penOnly: vm.settings.handPenOnly)
+                .frame(minHeight: 320)
+                .background(pal.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(pal.line, lineWidth: 1)
+                }
+        }
+    }
+
+    private var handPage: Binding<HandwritingModel.Page> {
+        Binding(get: { vm.hand.page }, set: { v in vm.hand.page = v })
+    }
+
+    /// 粗细滑杆作用于当前工具：橡皮宽度或笔尖宽度。
+    private var handWidth: Binding<Double> {
+        Binding(get: { vm.hand.tool == .eraser ? vm.hand.eraserWidth : vm.hand.penWidth },
+                set: { v in
+                    if vm.hand.tool == .eraser { vm.hand.eraserWidth = v } else { vm.hand.penWidth = v }
+                })
+    }
+
+    // MARK: - 题号抽屉
+
+    private var navSheet: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
+                    ForEach(Array(vm.session.enumerated()), id: \.element.id) { pair in
+                        let current = pair.offset == vm.index
+                        Button {
+                            vm.jump(to: pair.offset)
+                            vm.showNav = false
+                        } label: {
+                            Text(String(pair.offset + 1))
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 48, height: 40)
+                                .glassEffect(cellGlass(pair.element, current: current),
+                                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(current ? Color.white.opacity(0.5) : Color.clear, lineWidth: 1)
+                                }
+                                .foregroundColor(current ? .white : .primary)
+                        }
+                        .buttonStyle(GlassPressStyle(scale: 0.92))
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("题号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    GlassIconButton(system: "xmark", inToolbar: true) { vm.showNav = false }
+                }
+            }
+            .environment(\.flowBG, false)
+        }
+    }
+
+    /// 题号格配色：当前题染主题色，标记 / 已答 / 未答各染一档。
+    private func cellGlass(_ q: Question, current: Bool) -> Glass {
+        if current { return .regular.tint(pal.primary) }
+        if vm.flagged.contains(q.id) { return .regular.tint(pal.warn.opacity(0.25)) }
+        if vm.answered(q) { return .regular.tint(pal.primary.opacity(0.16)) }
+        return .regular.tint(pal.fill)
+    }
+}

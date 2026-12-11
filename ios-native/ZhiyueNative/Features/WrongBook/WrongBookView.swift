@@ -1,0 +1,195 @@
+//
+//  WrongBookView.swift
+//  智阅题库 · 错题集
+//
+//  视图只做排版与绑定：筛选、多选、重做、批量出同类题都在 WrongBookViewModel 里。
+//
+
+import SwiftUI
+
+struct WrongBookView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        WrongBookContent(store: store)
+    }
+}
+
+/// 错题集主体。store 来自环境、只能在 body 里拿到，所以由这一层把 store 交给 ViewModel；
+/// @State 只认首次的初始值，之后视图结构体重建也不会丢掉 ViewModel 里的筛选与多选。
+private struct WrongBookContent: View {
+    @State private var vm: WrongBookViewModel
+    @Environment(\.pal) private var pal
+    /// 详情弹窗：纯呈现状态，留在视图里。
+    @State private var detail: WrongItem?
+
+    @MainActor
+    init(store: AppStore) {
+        _vm = State(initialValue: WrongBookViewModel(store: store))
+    }
+
+    var body: some View {
+        @Bindable var vm = vm
+        NavigationStack {
+            VStack(spacing: 0) {
+                GlassSegmented(values: [0, 1, 2], label: { vm.filterTitle($0) }, selection: $vm.filter)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+
+                if !vm.subjects.isEmpty {
+                    SubjectChips(subjects: vm.subjects, selected: $vm.subjectFilter, allTitle: "全部科目")
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                }
+
+                if vm.items.isEmpty {
+                    Spacer()
+                    GlassEmptyState(icon: "checkmark.seal",
+                                    title: "这里还是空的",
+                                    hint: "答错的题会自动进错题集，可在设置里关闭自动收集")
+                        .padding(.horizontal, 16)
+                    Spacer()
+                } else {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(vm.items) { item in
+                                Button {
+                                    if vm.selecting { vm.toggleSelection(item) } else { detail = item }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        if vm.selecting {
+                                            Image(systemName: vm.isSelected(item) ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 20))
+                                                .foregroundColor(vm.isSelected(item) ? pal.primary : .secondary.opacity(0.5))
+                                        }
+                                        row(item)
+                                    }
+                                }
+                                .buttonStyle(GlassPressStyle(scale: 0.985))
+                                .contextMenu {
+                                    Button {
+                                        vm.toggleMastered(item)
+                                    } label: {
+                                        Label(item.mastered ? "标为未掌握" : "标为已掌握",
+                                              systemImage: item.mastered ? "arrow.uturn.backward" : "checkmark")
+                                    }
+                                    Button(role: .destructive) {
+                                        vm.remove(item)
+                                    } label: {
+                                        Label("从错题集移除", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
+                    }
+                    if vm.selecting { selectBar }
+                }
+            }
+            .pageBG()
+            .navigationTitle("错题集")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if vm.hasWrong {
+                        Button(vm.selecting ? "取消" : "选择") { vm.toggleSelecting() }
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button {
+                            vm.redoFromMenu()
+                        } label: {
+                            Label(vm.redoMenuTitle, systemImage: "arrow.counterclockwise")
+                        }
+                        .disabled(!vm.canRedoFromMenu)
+                        Button {
+                            vm.clearMastered()
+                        } label: {
+                            Label("清理已掌握", systemImage: "sparkles")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
+            }
+            .sheet(item: $detail) { item in
+                WrongDetailView(item: item)
+                    .environment(\.flowBG, false)
+            }
+            .navigationDestination(item: $vm.redoPaper) { p in
+                QuizView(paper: p, mode: "practice")
+            }
+        }
+    }
+
+    /// 多选底栏：全选 / 批量 AI 同类题 / 重做。
+    private var selectBar: some View {
+        VStack(spacing: 8) {
+            if vm.genBusy {
+                GlassProgressBar(value: Double(vm.genDone), total: Double(vm.genTotal))
+            }
+            HStack(spacing: 10) {
+                GlassSmallButton(title: vm.selectAllTitle) { vm.toggleSelectAll() }
+                Spacer(minLength: 4)
+                Text("已选 " + String(vm.selected.count) + " 题")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                GlassSmallButton(title: vm.genBusy
+                                 ? "生成中 " + String(vm.genDone) + "/" + String(vm.genTotal)
+                                 : "AI 同类题",
+                                 icon: "wand.and.stars",
+                                 disabled: vm.selected.isEmpty || vm.genBusy) { vm.batchGenerate() }
+                GlassSmallButton(title: "重做", icon: "arrow.counterclockwise", prominent: true,
+                                 disabled: vm.selected.isEmpty) { vm.redoSelected() }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassBar(18)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+
+    private func row(_ item: WrongItem) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            GlassRing(pct: item.full > 0 ? item.got / item.full : 0)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    GlassTag(text: item.question.type.short, tone: .primary)
+                    GlassTag(text: "错 " + String(item.wrongCount) + " 次", tone: .bad)
+                    if !item.subject.isEmpty {
+                        GlassTag(text: item.subject)
+                    }
+                    if item.mastered {
+                        GlassTag(text: "已掌握", tone: .ok)
+                    }
+                    Spacer(minLength: 0)
+                }
+                MarkupText(raw: item.question.question)
+                    .font(.subheadline)
+                    .foregroundColor(.primary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 8) {
+                    Text(item.paperTitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(String(Clock.display(item.lastAt).prefix(16)))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
+    }
+}
