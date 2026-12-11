@@ -14,3 +14,6 @@ DerivedData/
 /一键推送到GitHub.ps1
 .github/workflows/build-ipa.yml
 智阅题库备份-*.json
+
+# 上传的图片，不进仓库
+.uploads/
