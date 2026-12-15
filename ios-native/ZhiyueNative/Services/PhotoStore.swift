@@ -24,17 +24,24 @@ enum PhotoStore {
         return d
     }
 
-    static func url(_ name: String) -> URL { directory.appendingPathComponent(name) }
+    /// 照片名 → 文件地址。名字来自 data.json（也可能是别人给的备份），只认纯文件名：
+    /// 带路径的名字（`../` 之类）一律不认，免得读写到 photos 目录外面去。
+    static func url(_ name: String) -> URL? {
+        guard !name.isEmpty, name != ".", name != "..",
+              !name.contains("/"), !name.contains("\\") else { return nil }
+        return directory.appendingPathComponent(name)
+    }
 
     /// 存一张照片，返回文件名；写盘失败返回 nil。
     @discardableResult
     static func save(_ image: UIImage) -> String? {
         let name = UUID().uuidString + ".jpg"
-        guard let data = redrawn(image, maxDimension: maxDimension).jpegData(compressionQuality: 0.82) else {
+        guard let target = url(name),
+              let data = redrawn(image, maxDimension: maxDimension).jpegData(compressionQuality: 0.82) else {
             return nil
         }
         do {
-            try data.write(to: url(name), options: .atomic)
+            try data.write(to: target, options: .atomic)
             return name
         } catch {
             return nil
@@ -43,13 +50,13 @@ enum PhotoStore {
 
     /// 原图（长边 2048）。全屏查看用。
     static func load(_ name: String) -> UIImage? {
-        guard let data = try? Data(contentsOf: url(name)) else { return nil }
+        guard let u = url(name), let data = try? Data(contentsOf: u) else { return nil }
         return UIImage(data: data)
     }
 
     /// 缩略图：按需降采样，不解码整张大图，列表里用。
     static func thumbnail(_ name: String, maxPixel: CGFloat) -> UIImage? {
-        guard let src = CGImageSourceCreateWithURL(url(name) as CFURL, nil) else { return nil }
+        guard let u = url(name), let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
@@ -60,7 +67,8 @@ enum PhotoStore {
     }
 
     static func delete(_ name: String) {
-        try? FileManager.default.removeItem(at: url(name))
+        guard let u = url(name) else { return }
+        try? FileManager.default.removeItem(at: u)
     }
 
     static func delete(_ names: [String]) {
