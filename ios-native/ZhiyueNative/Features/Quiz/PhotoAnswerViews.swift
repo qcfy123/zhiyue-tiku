@@ -126,6 +126,8 @@ struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pal) private var pal
     @State private var image: UIImage?
+    /// 读完了没有：读不到（照片不随备份 / 云同步走，换机或恢复备份后文件可能不在）要明说，不能一直转圈。
+    @State private var loaded = false
     /// 当前缩放倍数，以及这次捏合开始时的倍数。
     @State private var zoom: CGFloat = 1
     @State private var base: CGFloat = 1
@@ -146,6 +148,18 @@ struct PhotoViewer: View {
                                     .onEnded { _ in base = zoom }
                             )
                     }
+                } else if loaded {
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.system(size: 34))
+                            .foregroundColor(.secondary)
+                        Text("这张照片已不在本机")
+                            .font(.subheadline.weight(.semibold))
+                        Text("照片只存本机，不随备份导出和云同步走。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(24)
                 } else {
                     ProgressView()
                 }
@@ -163,6 +177,7 @@ struct PhotoViewer: View {
                     ImageBox(image: PhotoStore.load(n))
                 }.value
                 image = box.image
+                loaded = true
             }
         }
     }
