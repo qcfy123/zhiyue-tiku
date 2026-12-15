@@ -30,7 +30,7 @@ enum PhotoStore {
     @discardableResult
     static func save(_ image: UIImage) -> String? {
         let name = UUID().uuidString + ".jpg"
-        guard let data = downscaled(image, maxDimension: maxDimension).jpegData(compressionQuality: 0.82) else {
+        guard let data = redrawn(image, maxDimension: maxDimension).jpegData(compressionQuality: 0.82) else {
             return nil
         }
         do {
@@ -67,17 +67,17 @@ enum PhotoStore {
         for n in names { delete(n) }
     }
 
-    /// 缩小到长边不超过 maxDimension；原图更小就原样返回。
-    private static func downscaled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    /// 重画一遍再存：长边超过上限就等比缩小，并把方向摆正。
+    /// 相机 / 相册给的照片方向信息在 CGImage 之外，直接 jpegData 存下来可能躺着；
+    /// 重画后存盘的 JPEG 不带方向标记，缩略图与全屏查看都按正的方向来。
+    private static func redrawn(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let w = image.size.width
         let h = image.size.height
         let m = max(w, h)
-        guard m > maxDimension, m > 0 else { return image }
-        let k = maxDimension / m
+        let k = (m > maxDimension && m > 0) ? maxDimension / m : 1
         let size = CGSize(width: w * k, height: h * k)
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
-        // 重画一遍顺带把方向摆正：后面 Vision 直接拿这张图的 cgImage 认字，不用再管方向。
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
