@@ -18,6 +18,8 @@ final class QuizViewModel {
     private let store: AppStore
     private let paper: Paper
     private let mode: String
+    /// 向根视图申请收起标签栏的标识：每个会话一份，离开时只归还自己那一份。
+    private let tabBarOwner = "quiz-" + UUID().uuidString
 
     // MARK: - 会话状态
 
@@ -83,14 +85,14 @@ final class QuizViewModel {
 
     /// 进页：收起标签栏（底部只留自己的「上一题 / 下一题」），准备会话并开始计时。
     func onAppear() {
-        store.tabBarHidden = true
+        store.hideTabBar(tabBarOwner)
         prepare()
         startTimer()
     }
 
-    /// 离页：标签栏放回去；没交卷就把进度存下来，下次可以接着答。
+    /// 离页：归还自己那份标签栏申请；没交卷就把进度存下来，下次可以接着答。
     func onDisappear() {
-        store.tabBarHidden = false
+        store.showTabBar(tabBarOwner)
         stopTimer()
         if result == nil, !submitting, !session.isEmpty { saveProgress(quiet: true) }
     }
