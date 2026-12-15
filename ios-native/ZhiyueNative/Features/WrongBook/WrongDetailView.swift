@@ -63,6 +63,11 @@ private struct WrongDetailContent: View {
                         MarkupText(raw: vm.item.userAnswer.isEmpty ? "（未作答）" : vm.item.userAnswer)
                             .font(.subheadline)
                             .foregroundColor(pal.bad)
+                        // 拍照作答留下的照片。
+                        if !vm.item.photos.isEmpty {
+                            PhotoStrip(names: vm.item.photos)
+                                .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
@@ -80,7 +85,8 @@ private struct WrongDetailContent: View {
                         .glassCard(12)
                     }
 
-                    HStack(spacing: 8) {
+                    // 三个按钮在窄屏上一行放不下：换成可换行排布，不再被挤掉。
+                    FlowRow(spacing: 8, lineSpacing: 8) {
                         GlassSmallButton(title: vm.aiTitle, icon: "sparkles") {
                             aiCtx = vm.makeAIContext()
                         }

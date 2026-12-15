@@ -104,7 +104,7 @@ private struct RecordsContent: View {
             GlassRing(pct: rec.fullScore > 0 ? rec.gotScore / rec.fullScore : 0)
             VStack(alignment: .leading, spacing: 4) {
                 Text(rec.paperTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                HStack(spacing: 6) {
+                FlowRow(spacing: 6, lineSpacing: 6) {
                     GlassTag(text: rec.mode == "exam" ? "考试" : "练习", tone: .primary)
                     if !rec.subject.isEmpty {
                         GlassTag(text: rec.subject)

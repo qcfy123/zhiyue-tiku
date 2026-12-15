@@ -1,15 +1,22 @@
 import Foundation
 
 /// 题库导入：JSON（试卷数组 / 单份试卷）与 CSV（表头自动识别）。
-extension AppStore {
+///
+/// 解析全部是不碰 AppStore 的纯计算（Importer），放进后台线程跑，界面不会卡住；
+/// 入库回到主线程，一次把全部试卷插进去、只写一次盘。
+enum Importer {
+    /// 解析结果：试卷 + 出错时给用户看的说明。
+    struct Parsed: Sendable {
+        var papers: [Paper] = []
+        var error: String?
+    }
 
     // MARK: - JSON
 
-    /// 导入 JSON 文本。返回给用户看的结果说明。
-    func importJSON(_ text: String, fallbackTitle: String) -> String {
+    static func parseJSON(_ text: String, fallbackTitle: String) -> Parsed {
         guard let raw = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: raw, options: [.fragmentsAllowed]) else {
-            return "内容不是合法 JSON"
+            return Parsed(error: "内容不是合法 JSON")
         }
         var buckets: [Any] = []
         if let arr = obj as? [Any] {
@@ -21,21 +28,15 @@ extension AppStore {
                 buckets = [dict]
             }
         }
-        var added = 0
-        var count = 0
+        var out: [Paper] = []
         for item in buckets {
             guard let d = try? JSONSerialization.data(withJSONObject: item),
                   var p = try? JSONDecoder().decode(Paper.self, from: d),
                   !p.questions.isEmpty else { continue }
             if p.title == "未命名试卷" { p.title = fallbackTitle }
-            if papers.contains(where: { $0.id == p.id }) { p.id = UUID().uuidString }
-            papers.insert(p, at: 0)
-            added += 1
-            count += p.questions.count
+            out.append(p)
         }
-        if added == 0 { return "没解析出试卷：请确认包含 questions 数组" }
-        save()
-        return "已导入 " + String(added) + " 套试卷 / " + String(count) + " 题"
+        return Parsed(papers: out)
     }
 
     // MARK: - CSV 解析
@@ -155,16 +156,16 @@ extension AppStore {
 
     // MARK: - CSV 导入
 
-    /// 导入 CSV：paper 列相同的行归为一套卷，标题优先取 paper_title。
-    func importCSV(_ text: String, title: String) -> String {
-        let rows = AppStore.parseCSVRows(text)
-        guard rows.count >= 2 else { return "CSV 至少需要表头 + 一行数据" }
+    /// 导入 CSV：paper 列相同的行归为一套卷，标题优先取 paper_title。试卷顺序与 CSV 里的一致。
+    static func parseCSV(_ text: String, title: String) -> Parsed {
+        let rows = parseCSVRows(text)
+        guard rows.count >= 2 else { return Parsed(error: "CSV 至少需要表头 + 一行数据") }
         var map: [String: Int] = [:]
         for (i, h) in rows[0].enumerated() {
-            guard let k = AppStore.csvKey(h), map[k] == nil else { continue }
+            guard let k = csvKey(h), map[k] == nil else { continue }
             map[k] = i
         }
-        guard map["question"] != nil else { return "表头里找不到「题目 / question」列" }
+        guard map["question"] != nil else { return Parsed(error: "表头里找不到「题目 / question」列") }
 
         struct Group {
             var title: String
@@ -177,10 +178,10 @@ extension AppStore {
         var order: [String] = []
 
         for cells in rows.dropFirst() {
-            let qText = AppStore.cellValue(cells, map, "question")
+            let qText = cellValue(cells, map, "question")
             if qText.isEmpty { continue }
-            let paperKey = AppStore.cellValue(cells, map, "paper")
-            let paperTitle = AppStore.cellValue(cells, map, "paperTitle")
+            let paperKey = cellValue(cells, map, "paper")
+            let paperTitle = cellValue(cells, map, "paperTitle")
             let gk = paperKey.isEmpty ? (paperTitle.isEmpty ? "_default" : "t:" + paperTitle) : "p:" + paperKey
 
             var g: Group
@@ -192,41 +193,62 @@ extension AppStore {
                 order.append(gk)
             }
 
-            let type = QType.parse(AppStore.cellValue(cells, map, "type"))
-            let opts = AppStore.splitCellList(AppStore.cellValue(cells, map, "options")).map { raw -> String in
+            let type = QType.parse(cellValue(cells, map, "type"))
+            let opts = splitCellList(cellValue(cells, map, "options")).map { raw -> String in
                 let chars = Array(raw)
                 if chars.count >= 2, chars[0].isLetter, chars[0].isASCII, ".、．)）:：".contains(chars[1]) {
                     return String(chars.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 }
                 return raw
             }.filter { !$0.isEmpty }
-            let scoreText = AppStore.cellValue(cells, map, "score")
+            let scoreText = cellValue(cells, map, "score")
             let score = Double(scoreText) ?? ((type == .shortAnswer || type == .programming) ? 10 : (type == .multi ? 6 : 5))
-            let tags = AppStore.splitCellList(AppStore.cellValue(cells, map, "tags"))
-            var qid = AppStore.cellValue(cells, map, "id")
+            let tags = splitCellList(cellValue(cells, map, "tags"))
+            var qid = cellValue(cells, map, "id")
             if qid.isEmpty || g.ids.contains(qid) { qid = UUID().uuidString }
             g.ids.insert(qid)
             g.questions.append(Question(id: qid, type: type, question: qText, options: opts,
-                                        answer: AppStore.cellValue(cells, map, "answer"), score: score,
-                                        explanation: AppStore.cellValue(cells, map, "explanation"), tags: tags))
-            if g.subject.isEmpty { g.subject = AppStore.cellValue(cells, map, "subject") }
-            if g.duration <= 0, let d = Double(AppStore.cellValue(cells, map, "duration")), d > 0 {
+                                        answer: cellValue(cells, map, "answer"), score: score,
+                                        explanation: cellValue(cells, map, "explanation"), tags: tags))
+            if g.subject.isEmpty { g.subject = cellValue(cells, map, "subject") }
+            if g.duration <= 0, let d = Double(cellValue(cells, map, "duration")), d > 0 {
                 g.duration = Int(d)
             }
             groups[gk] = g
         }
 
-        var added = 0
-        var count = 0
-        // addPaper 插入到最前面，这里倒序导入以保持 CSV 里的试卷顺序。
-        for k in order.reversed() {
+        var out: [Paper] = []
+        for k in order {
             guard let g = groups[k], !g.questions.isEmpty else { continue }
-            addPaper(Paper(title: g.title, subject: g.subject, duration: g.duration > 0 ? g.duration : 30,
-                           summary: "CSV 导入", questions: g.questions))
-            added += 1
-            count += g.questions.count
+            out.append(Paper(title: g.title, subject: g.subject, duration: g.duration > 0 ? g.duration : 30,
+                             summary: "CSV 导入", questions: g.questions))
         }
-        if added == 0 { return "没有解析出题目，检查是否有空行或分隔符不对" }
-        return "已导入 " + String(added) + " 套试卷 / " + String(count) + " 题"
+        if out.isEmpty { return Parsed(error: "没有解析出题目，检查是否有空行或分隔符不对") }
+        return Parsed(papers: out)
+    }
+}
+
+extension AppStore {
+    /// 导入 JSON 文本：解析在后台线程，入库与写盘在主线程。返回给用户看的结果说明。
+    func importJSON(_ text: String, fallbackTitle: String) async -> String {
+        let r = await Task.detached(priority: .userInitiated) {
+            Importer.parseJSON(text, fallbackTitle: fallbackTitle)
+        }.value
+        return finishImport(r)
+    }
+
+    /// 导入 CSV 文本：同上。
+    func importCSV(_ text: String, title: String) async -> String {
+        let r = await Task.detached(priority: .userInitiated) {
+            Importer.parseCSV(text, title: title)
+        }.value
+        return finishImport(r)
+    }
+
+    private func finishImport(_ r: Importer.Parsed) -> String {
+        if let e = r.error { return e }
+        let added = addPapers(r.papers)
+        guard added.added > 0 else { return "没解析出试卷：请确认包含 questions 数组" }
+        return "已导入 " + String(added.added) + " 套试卷 / " + String(added.questions) + " 题"
     }
 }

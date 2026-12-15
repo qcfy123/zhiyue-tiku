@@ -12,6 +12,8 @@ final class ImportViewModel {
     var text = ""
     /// 导入结果说明；nil = 不弹提示。
     var message: String?
+    /// 正在解析 / 入库：期间按钮禁用；解析放在后台线程，大文件也不会卡住界面。
+    var working = false
 
     init(store: AppStore) {
         self.store = store
@@ -25,7 +27,12 @@ final class ImportViewModel {
             message = "先粘贴 JSON 内容"
             return
         }
-        message = store.importJSON(text, fallbackTitle: t)
+        let body = text
+        working = true
+        Task { @MainActor in
+            message = await store.importJSON(body, fallbackTitle: t)
+            working = false
+        }
     }
 
     func runCSV() {
@@ -34,7 +41,12 @@ final class ImportViewModel {
             message = "先粘贴 CSV 内容"
             return
         }
-        message = store.importCSV(text, title: t)
+        let body = text
+        working = true
+        Task { @MainActor in
+            message = await store.importCSV(body, title: t)
+            working = false
+        }
     }
 
     func clearText() {
@@ -44,29 +56,33 @@ final class ImportViewModel {
     // MARK: - 文件导入
 
     /// 读「文件」App 选中的文件：按扩展名决定走 CSV 还是 JSON。
+    /// 读文件与解析都在后台线程；沙箱外文件要显式申请访问权，用完立刻归还。
     func handlePick(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let e):
             message = "打开文件失败：" + e.localizedDescription
         case .success(let urls):
             guard let url = urls.first else { return }
-            // 沙箱外文件要显式申请访问权，用完立刻归还。
             let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                message = "读不到文件内容"
-                return
-            }
-            guard let body = String(data: data, encoding: .utf8) else {
-                message = "文件不是 UTF-8 文本，请另存为 UTF-8 再试"
-                return
-            }
-            let name = url.deletingPathExtension().lastPathComponent
-            let t = title.isEmpty ? name : title
-            if url.pathExtension.lowercased() == "csv" {
-                message = store.importCSV(body, title: t)
-            } else {
-                message = store.importJSON(body, fallbackTitle: t)
+            let isCSV = url.pathExtension.lowercased() == "csv"
+            let t = title.isEmpty ? url.deletingPathExtension().lastPathComponent : title
+            working = true
+            Task { @MainActor in
+                let loaded = await Task.detached(priority: .userInitiated) { () -> (String?, String?) in
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    guard let data = try? Data(contentsOf: url) else { return (nil, "读不到文件内容") }
+                    guard let body = String(data: data, encoding: .utf8) else {
+                        return (nil, "文件不是 UTF-8 文本，请另存为 UTF-8 再试")
+                    }
+                    return (body, nil)
+                }.value
+                if let err = loaded.1 {
+                    message = err
+                } else if let body = loaded.0 {
+                    message = isCSV ? await store.importCSV(body, title: t)
+                                    : await store.importJSON(body, fallbackTitle: t)
+                }
+                working = false
             }
         }
     }
@@ -75,7 +91,7 @@ final class ImportViewModel {
 
     func loadSamples() {
         let samples = SampleBank.papers()
-        for p in samples { store.addPaper(p) }
+        store.addPapers(samples)
         store.toast("已载入 " + String(samples.count) + " 套示例试卷")
     }
 

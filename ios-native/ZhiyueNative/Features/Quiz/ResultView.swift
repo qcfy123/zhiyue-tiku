@@ -110,8 +110,11 @@ private struct ResultContent: View {
     private var detailCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("逐题明细").font(.headline)
-            ForEach(Array(record.items.enumerated()), id: \.element.id) { pair in
-                itemRow(pair.offset, pair.element)
+            // 懒加载：一套卷几百道题时只渲染看得见的那些。
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(record.items.enumerated()), id: \.element.id) { pair in
+                    itemRow(pair.offset, pair.element)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,30 +123,37 @@ private struct ResultContent: View {
     }
 
     private func itemRow(_ i: Int, _ it: RecordItem) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(String(i + 1))
-                .font(.caption.bold())
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(pal.fill))
-            VStack(alignment: .leading, spacing: 3) {
-                MarkupText(raw: it.question).font(.subheadline).lineLimit(2)
-                HStack(spacing: 6) {
-                    Text(it.type.short).font(.caption2).foregroundColor(.secondary)
-                    Text(String(format: "%.1f/%.0f", it.got, it.full))
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    if !it.note.isEmpty {
-                        Text(it.note).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                Text(String(i + 1))
+                    .font(.caption.bold())
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(pal.fill))
+                VStack(alignment: .leading, spacing: 3) {
+                    MarkupText(raw: it.question).font(.subheadline).lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(it.type.short).font(.caption2).foregroundColor(.secondary)
+                        Text(String(format: "%.1f/%.0f", it.got, it.full))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        if !it.note.isEmpty {
+                            Text(it.note).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                        }
                     }
                 }
+                Spacer(minLength: 4)
+                Image(systemName: it.correct == true ? "checkmark.circle.fill"
+                                : (it.correct == false ? "xmark.circle.fill" : "questionmark.circle"))
+                    .foregroundColor(it.correct == true ? pal.ok
+                                     : (it.correct == false ? pal.bad : pal.warn))
+                    .font(.footnote)
+                aiButtons(i, it)
             }
-            Spacer(minLength: 4)
-            Image(systemName: it.correct == true ? "checkmark.circle.fill"
-                            : (it.correct == false ? "xmark.circle.fill" : "questionmark.circle"))
-                .foregroundColor(it.correct == true ? pal.ok
-                                 : (it.correct == false ? pal.bad : pal.warn))
-                .font(.footnote)
-            aiButtons(i, it)
+            // 拍照作答留下的照片。
+            if !it.photos.isEmpty {
+                PhotoStrip(names: it.photos)
+                    .padding(.leading, 32)
+            }
         }
         .padding(.vertical, 3)
     }

@@ -10,7 +10,23 @@ import SwiftUI
 final class AppStore {
     // MARK: - 数据
 
-    var papers: [Paper] = []
+    /// 试卷库本体。读写都走这个计算属性：每次写入自动给 papersRevision 加一，
+    /// 视图模型靠版本号判断缓存的派生数据（题型分布、科目列表、题目总数）是否过期。
+    @ObservationIgnored private var paperStore: [Paper] = []
+    /// 试卷库每变一次就 +1。
+    private(set) var papersRevision = 0
+
+    var papers: [Paper] {
+        get {
+            _ = papersRevision   // 读一下版本号：读 papers 的视图依赖它，库一变就刷新
+            return paperStore
+        }
+        set {
+            paperStore = newValue
+            papersRevision &+= 1
+        }
+    }
+
     var wrong: [WrongItem] = []
     var records: [ExamRecord] = []
     var chats: [String: ChatSession] = [:]
@@ -38,6 +54,16 @@ final class AppStore {
     @ObservationIgnored private var saveLocked = false
     /// 写盘走后台串行队列：主线程只做值快照，输入 / 交卷不再卡顿。
     @ObservationIgnored private let saveQueue = DispatchQueue(label: "com.zhiyue.tiku.save", qos: .utility)
+    /// 已有一次写盘在排队 / 进行中。
+    @ObservationIgnored private var saveRunning = false
+    /// 写盘期间又攒了新的改动：这一轮写完立刻再排一次。
+    @ObservationIgnored private var saveDirty = false
+
+    /// 派生数据缓存（科目列表 / 题目总数），按 papersRevision 判断是否过期。
+    @ObservationIgnored private var subjectsCache: [String] = []
+    @ObservationIgnored private var subjectsRevision = -1
+    @ObservationIgnored private var questionCountCache = 0
+    @ObservationIgnored private var questionCountRevision = -1
 
     // MARK: - 目录
 
@@ -89,27 +115,44 @@ final class AppStore {
         }
     }
 
-    /// 快照 + 后台串行写盘：编码与落盘都不占主线程，顺序天然保序，最后写入的才是最新状态。
+    /// 快照 + 后台串行写盘：编码与落盘都不占主线程。
+    ///
+    /// 合并写盘：同一时刻只允许一次编码在跑，这期间再来的改动只记一个「脏」，
+    /// 这一轮写完立刻再排一次。试卷多了以后整库编码很贵，导入几百套卷时每套都排一次，
+    /// 会把后台队列堆满、内存一路涨，界面跟着卡。
     func save() {
         guard !saveLocked else { return }
-        let payload = DataPayload(papers: papers, wrong: wrong, records: records, settings: settings,
+        if saveRunning {
+            saveDirty = true
+            return
+        }
+        saveRunning = true
+        saveDirty = false
+        let payload = DataPayload(papers: paperStore, wrong: wrong, records: records, settings: settings,
                                   chats: chats, attempts: attempts)
         let url = DataFile.dataURL
         saveQueue.async { [weak self] in
-            guard let data = try? JSONEncoder().encode(payload) else { return }
-            do {
-                try data.write(to: url, options: .atomic)
-                Task { @MainActor in
-                    if let me = self, me.saveError != nil { me.saveError = nil }
+            var failure: String?
+            if let data = try? JSONEncoder().encode(payload) {
+                do {
+                    try data.write(to: url, options: .atomic)
+                } catch {
+                    failure = error.localizedDescription
                 }
-            } catch {
-                let msg = error.localizedDescription
-                Task { @MainActor in
-                    guard let me = self else { return }
+            } else {
+                failure = "数据编码失败"
+            }
+            Task { @MainActor in
+                guard let me = self else { return }
+                me.saveRunning = false
+                if let failure {
                     let wasClean = me.saveError == nil
-                    me.saveError = "保存失败：" + msg
-                    if wasClean { me.toast("⚠️ 数据保存失败：" + msg) }
+                    me.saveError = "保存失败：" + failure
+                    if wasClean { me.toast("⚠️ 数据保存失败：" + failure) }
+                } else if me.saveError != nil {
+                    me.saveError = nil
                 }
+                if me.saveDirty { me.save() }
             }
         }
     }
@@ -125,7 +168,14 @@ final class AppStore {
 
     // MARK: - 统计与主题
 
-    var totalQuestions: Int { papers.reduce(0) { $0 + $1.questions.count } }
+    /// 题目总数：按试卷库版本号缓存，首页统计卡每次重绘都要用。
+    var totalQuestions: Int {
+        if questionCountRevision != papersRevision {
+            questionCountCache = paperStore.reduce(0) { $0 + $1.questions.count }
+            questionCountRevision = papersRevision
+        }
+        return questionCountCache
+    }
     var unmastered: Int { wrong.filter { !$0.mastered }.count }
 
     /// 全部记录里的题目正确率。
@@ -141,27 +191,47 @@ final class AppStore {
 
     // MARK: - 试卷
 
-    func addPaper(_ p: Paper) {
-        var copy = p
-        if papers.contains(where: { $0.id == copy.id }) { copy.id = UUID().uuidString }
-        papers.insert(copy, at: 0)
+    /// 一次塞进多套试卷（导入 / 载入示例用）：整体插到最前面，只触发一次写盘。
+    /// 逐套 addPaper 会每套都把整库重新编码一遍，试卷多了就是导入卡顿的来源。
+    @discardableResult
+    func addPapers(_ ps: [Paper]) -> (added: Int, questions: Int) {
+        var seen = Set(paperStore.map(\.id))
+        var fresh: [Paper] = []
+        var count = 0
+        for var p in ps {
+            guard !p.questions.isEmpty else { continue }
+            if seen.contains(p.id) { p.id = UUID().uuidString }
+            seen.insert(p.id)
+            fresh.append(p)
+            count += p.questions.count
+        }
+        guard !fresh.isEmpty else { return (0, 0) }
+        papers.insert(contentsOf: fresh, at: 0)
         save()
+        return (fresh.count, count)
     }
 
     func deletePaper(_ id: String) {
         papers.removeAll { $0.id == id }
+        let orphan = attempts.values.filter { $0.paperId == id }.flatMap { $0.photos.values.flatMap { $0 } }
         attempts = attempts.filter { $0.value.paperId != id }
+        prunePhotos(orphan)
         save()
     }
 
     /// 全部出现过的科目（来自试卷），用于筛选与归类菜单。
+    /// 按试卷库版本号缓存：首页和错题集每次重绘都要用，库没变就直接复用。
     var allSubjects: [String] {
-        var seen: [String] = []
-        for p in papers {
-            let s = p.subject.trimmingCharacters(in: .whitespaces)
-            if !s.isEmpty && !seen.contains(s) { seen.append(s) }
+        if subjectsRevision != papersRevision {
+            var seen: [String] = []
+            for p in paperStore {
+                let s = p.subject.trimmingCharacters(in: .whitespaces)
+                if !s.isEmpty && !seen.contains(s) { seen.append(s) }
+            }
+            subjectsCache = seen.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            subjectsRevision = papersRevision
         }
-        return seen.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return subjectsCache
     }
 
     /// 给试卷归类科目，并联动补全该卷下尚未归类的错题。
@@ -205,20 +275,39 @@ final class AppStore {
     }
 
     func deleteAttempt(_ id: String) {
+        let orphan: [String] = attempts[id]?.photos.values.flatMap { $0 } ?? []
         attempts.removeValue(forKey: id)
+        prunePhotos(orphan)
         save()
     }
 
     /// 题库界面左滑：清掉这套卷全部已保存进度（练习 + 考试一起）。
     func deleteAttempts(for paperId: String) {
+        let orphan = attempts.values.filter { $0.paperId == paperId }.flatMap { $0.photos.values.flatMap { $0 } }
         attempts = attempts.filter { $0.value.paperId != paperId }
+        prunePhotos(orphan)
         save()
     }
 
     /// 记录界面左滑：删除单条作答记录。
     func deleteRecord(_ id: String) {
+        let orphan: [String] = records.first(where: { $0.id == id })?.items.flatMap { $0.photos } ?? []
         records.removeAll { $0.id == id }
+        prunePhotos(orphan)
         save()
+    }
+
+    /// 清理已经没人引用的照片文件。
+    ///
+    /// 同一张照片既挂在成绩单上又挂在错题上，所以必须先删引用、再统一核对，
+    /// 只删彻底没人用的那份；否则删错题时会把成绩单里的照片一起删掉。
+    private func prunePhotos(_ names: [String]) {
+        guard !names.isEmpty else { return }
+        var used = Set<String>()
+        for r in records { for it in r.items { used.formUnion(it.photos) } }
+        for w in wrong { used.formUnion(w.photos) }
+        for a in attempts.values { for v in a.photos.values { used.formUnion(v) } }
+        PhotoStore.delete(names.filter { !used.contains($0) })
     }
 
     // MARK: - 交卷
@@ -233,7 +322,8 @@ final class AppStore {
     /// 收进错题集。返回 true = 新增，false = 合并到已有错题。
     @discardableResult
     func collectWrong(_ q: Question, _ userAnswer: String, _ r: GradeResult,
-                      paperId: String, paperTitle: String, subject: String = "") -> Bool {
+                      paperId: String, paperTitle: String, subject: String = "",
+                      photos: [String] = []) -> Bool {
         let key = wrongKey(paperId, q)
         if settings.wrong.dedupe, let i = wrong.firstIndex(where: { $0.key == key }) {
             wrong[i].wrongCount += 1
@@ -242,19 +332,22 @@ final class AppStore {
             wrong[i].full = r.full
             wrong[i].lastAt = Clock.iso()
             wrong[i].mastered = false
+            wrong[i].photos = photos
             if wrong[i].subject.isEmpty { wrong[i].subject = subject }
             return false
         }
         let item = WrongItem(key: key, paperId: paperId, paperTitle: paperTitle, question: q,
-                             userAnswer: userAnswer, got: r.got, full: r.full, subject: subject)
+                             userAnswer: userAnswer, got: r.got, full: r.full, subject: subject,
+                             photos: photos)
         wrong.insert(item, at: 0)
         if wrong.count > settings.wrong.maxItems { wrong.removeLast(wrong.count - settings.wrong.maxItems) }
         return true
     }
 
     /// 交卷：逐题判分（overrides 里是 AI 复核过的结果）、收错题、写记录、清进度。
+    /// photos：题目 id → 拍照作答的照片文件名，随记录与错题一起留档（照片文件本身只在本机）。
     func submit(paper: Paper, mode: String, answers: [String: String], startAt: Date, usedSec: Int,
-                overrides: [String: GradeResult] = [:]) -> ExamRecord {
+                overrides: [String: GradeResult] = [:], photos: [String: [String]] = [:]) -> ExamRecord {
         let grader = Grader(settings.grading)
         var items: [RecordItem] = []
         var got = 0.0
@@ -277,12 +370,15 @@ final class AppStore {
             }
             if r.correct == true { correctCount += 1 }
             if r.correct == false { wrongCount += 1 }
+            let shots = photos[q.id] ?? []
             items.append(RecordItem(id: q.id, question: q.question, type: q.type, userAnswer: ua,
                                     answerDisplay: r.answerDisplay, got: r.got, full: r.full,
                                     correct: r.correct, note: r.note,
-                                    options: q.options, answer: q.answer, explanation: q.explanation))
+                                    options: q.options, answer: q.answer, explanation: q.explanation,
+                                    photos: shots))
             if settings.wrong.autoCollect && r.correct == false {
-                collectWrong(q, ua, r, paperId: paper.id, paperTitle: paper.title, subject: paper.subject)
+                collectWrong(q, ua, r, paperId: paper.id, paperTitle: paper.title, subject: paper.subject,
+                             photos: shots)
             }
         }
         let rec = ExamRecord(id: UUID().uuidString, paperId: paper.id, paperTitle: paper.title,
@@ -379,16 +475,18 @@ final class AppStore {
 
     func removeWrong(_ item: WrongItem) {
         wrong.removeAll { $0.id == item.id }
+        prunePhotos(item.photos)
         save()
     }
 
     /// 清掉全部已掌握的错题，返回清掉的条数。
     @discardableResult
     func clearMastered() -> Int {
-        let n = wrong.filter { $0.mastered }.count
+        let done = wrong.filter { $0.mastered }
         wrong.removeAll { $0.mastered }
+        prunePhotos(done.flatMap { $0.photos })
         save()
-        return n
+        return done.count
     }
 
     // MARK: - 备份与恢复

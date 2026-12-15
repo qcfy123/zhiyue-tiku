@@ -235,6 +235,8 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
     /// auto = 交卷自动收集；manual = 手动加入。
     var source: String
     var subject: String
+    /// 拍照作答的照片文件名：照片本身只存本机 photos 目录，不进备份、不进云同步。
+    var photos: [String]
 
     init(id: String = UUID().uuidString,
          key: String,
@@ -249,7 +251,8 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
          lastAt: String = Clock.iso(),
          mastered: Bool = false,
          source: String = "auto",
-         subject: String = "") {
+         subject: String = "",
+         photos: [String] = []) {
         self.id = id
         self.key = key
         self.paperId = paperId
@@ -264,11 +267,12 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
         self.mastered = mastered
         self.source = source
         self.subject = subject
+        self.photos = photos
     }
 
     enum CodingKeys: String, CodingKey {
         case id, key, paperId, paperTitle, question, userAnswer, got, full
-        case wrongCount, firstAt, lastAt, mastered, source, subject
+        case wrongCount, firstAt, lastAt, mastered, source, subject, photos
     }
 
     init(from decoder: Decoder) throws {
@@ -290,6 +294,7 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
         mastered = c.lenient("mastered", false)
         source = c.lenient("source", "auto")
         subject = c.lenient("subject", "")
+        photos = c.lenient("photos", [String]())
     }
 }
 
@@ -311,12 +316,14 @@ struct RecordItem: Codable, Identifiable, Sendable {
     var options: [String] = []
     var answer: String = ""
     var explanation: String = ""
+    /// 拍照作答的照片文件名：照片本身只存本机 photos 目录，不进备份、不进云同步。
+    var photos: [String] = []
 }
 
 extension RecordItem {
     enum CodingKeys: String, CodingKey {
         case id, question, type, userAnswer, answerDisplay, got, full, correct, note
-        case options, answer, explanation
+        case options, answer, explanation, photos
     }
 
     /// 老记录没有快照字段：全部按缺省值容错，不影响老备份读取。
@@ -335,6 +342,7 @@ extension RecordItem {
         options = c.lenient("options", [String]())
         answer = c.lenient("answer", "")
         explanation = c.lenient("explanation", "")
+        photos = c.lenient("photos", [String]())
     }
 
     func encode(to encoder: Encoder) throws {
@@ -351,6 +359,7 @@ extension RecordItem {
         try c.encode(options, forKey: .options)
         try c.encode(answer, forKey: .answer)
         try c.encode(explanation, forKey: .explanation)
+        try c.encode(photos, forKey: .photos)
     }
 }
 
@@ -454,6 +463,8 @@ struct Attempt: Codable, Identifiable, Sendable {
     var draft: Data?
     /// 手写-答题（PKDrawing 数据）。
     var answerSheet: Data?
+    /// 拍照作答的照片：题目 id → 照片文件名（照片本身只存本机 photos 目录）。
+    var photos: [String: [String]]
     var savedAt: Date
 
     init(id: String, paperId: String, paperTitle: String, mode: String,
@@ -461,7 +472,7 @@ struct Attempt: Codable, Identifiable, Sendable {
          revealed: Set<String> = [], elapsed: Int = 0, total: Int = 0,
          startAt: Date = Date(), aiOverrides: [String: GradeResult] = [:],
          order: [String] = [], draft: Data? = nil, answerSheet: Data? = nil,
-         savedAt: Date = Date()) {
+         photos: [String: [String]] = [:], savedAt: Date = Date()) {
         self.id = id
         self.paperId = paperId
         self.paperTitle = paperTitle
@@ -477,7 +488,43 @@ struct Attempt: Codable, Identifiable, Sendable {
         self.order = order
         self.draft = draft
         self.answerSheet = answerSheet
+        self.photos = photos
         self.savedAt = savedAt
+    }
+}
+
+extension Attempt {
+    enum CodingKeys: String, CodingKey {
+        case id, paperId, paperTitle, mode, index, answers, flagged, revealed
+        case elapsed, total, startAt, aiOverrides, order, draft, answerSheet, photos, savedAt
+    }
+
+    /// 逐键宽容解码：老存档没有 photos 键，缺哪个补哪个。
+    /// 之前这里走系统合成解码，一条进度缺键就会让整份 attempts 字典解析失败、全部进度一起丢。
+    /// 只有连 id 都没有的坏条目才抛错，避免凭空造出一条空进度。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = c.lenient("id", "")
+        guard !rawId.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "进度缺少 id")
+        }
+        id = rawId
+        paperId = c.lenient("paperId", "")
+        paperTitle = c.lenient("paperTitle", "")
+        mode = c.lenient("mode", "practice")
+        index = c.lenientInt("index", 0)
+        answers = c.lenient("answers", [String: String]())
+        flagged = c.lenient("flagged", Set<String>())
+        revealed = c.lenient("revealed", Set<String>())
+        elapsed = c.lenientInt("elapsed", 0)
+        total = c.lenientInt("total", 0)
+        startAt = c.lenient("startAt", Date())
+        aiOverrides = c.lenient("aiOverrides", [String: GradeResult]())
+        order = c.lenient("order", [String]())
+        draft = (try? c.decodeIfPresent(Data.self, forKey: .draft)) ?? nil
+        answerSheet = (try? c.decodeIfPresent(Data.self, forKey: .answerSheet)) ?? nil
+        photos = c.lenient("photos", [String: [String]]())
+        savedAt = c.lenient("savedAt", Date())
     }
 }
 

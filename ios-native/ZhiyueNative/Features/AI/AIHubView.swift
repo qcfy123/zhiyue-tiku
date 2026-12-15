@@ -81,7 +81,7 @@ private struct AIHubContent: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(14)
     }
