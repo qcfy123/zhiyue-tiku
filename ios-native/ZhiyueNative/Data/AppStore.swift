@@ -332,7 +332,10 @@ final class AppStore {
             wrong[i].full = r.full
             wrong[i].lastAt = Clock.iso()
             wrong[i].mastered = false
+            // 照片换成这一次作答拍的：上一轮那份要是没别处引用（成绩单 / 进度），顺手清掉。
+            let old = wrong[i].photos
             wrong[i].photos = photos
+            if old != photos { prunePhotos(old) }
             if wrong[i].subject.isEmpty { wrong[i].subject = subject }
             return false
         }
@@ -340,7 +343,12 @@ final class AppStore {
                              userAnswer: userAnswer, got: r.got, full: r.full, subject: subject,
                              photos: photos)
         wrong.insert(item, at: 0)
-        if wrong.count > settings.wrong.maxItems { wrong.removeLast(wrong.count - settings.wrong.maxItems) }
+        if wrong.count > settings.wrong.maxItems {
+            let over = wrong.count - settings.wrong.maxItems
+            let dropped = wrong.suffix(over).flatMap { $0.photos }
+            wrong.removeLast(over)
+            prunePhotos(dropped)
+        }
         return true
     }
 
@@ -388,7 +396,12 @@ final class AppStore {
                              subject: paper.subject)
         attempts.removeValue(forKey: AppStore.attemptId(paper.id, mode))
         records.insert(rec, at: 0)
-        if records.count > 60 { records.removeLast(records.count - 60) }
+        if records.count > 60 {
+            let over = records.count - 60
+            let dropped = records.suffix(over).flatMap { $0.items.flatMap { $0.photos } }
+            records.removeLast(over)
+            prunePhotos(dropped)
+        }
         save()
         return rec
     }
