@@ -137,16 +137,20 @@ struct PhotoViewer: View {
             ZStack {
                 pal.bg.ignoresSafeArea()
                 if let image {
-                    ScrollView([.horizontal, .vertical]) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .scaleEffect(zoom)
-                            .gesture(
-                                MagnifyGesture()
-                                    .onChanged { zoom = min(4, max(1, base * $0.magnification)) }
-                                    .onEnded { _ in base = zoom }
-                            )
+                    GeometryReader { g in
+                        // 缩放改用「改尺寸」而不是 scaleEffect：scaleEffect 不改布局尺寸，
+                        // 放大后超出原框的那部分滚不到，等于只能看到中间一块。
+                        let fit = aspectFit(image.size, in: g.size)
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .frame(width: fit.width * zoom, height: fit.height * zoom)
+                        }
+                        .gesture(
+                            MagnifyGesture()
+                                .onChanged { zoom = min(4, max(1, base * $0.magnification)) }
+                                .onEnded { _ in base = zoom }
+                        )
                     }
                 } else if loaded {
                     VStack(spacing: 8) {
@@ -180,6 +184,13 @@ struct PhotoViewer: View {
                 loaded = true
             }
         }
+    }
+
+    /// 图片按比例放进给定范围后的尺寸。
+    private func aspectFit(_ image: CGSize, in box: CGSize) -> CGSize {
+        guard image.width > 0, image.height > 0, box.width > 0, box.height > 0 else { return box }
+        let k = min(box.width / image.width, box.height / image.height)
+        return CGSize(width: image.width * k, height: image.height * k)
     }
 }
 
