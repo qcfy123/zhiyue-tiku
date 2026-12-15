@@ -17,6 +17,8 @@ struct AITutorView: View {
     private let settings: Settings
 
     @Environment(AppStore.self) private var store
+    /// 进页收起标签栏的申请标识：对话页要整屏，标签栏会盖住底部的输入条与发送键。
+    @State private var tabBarOwner = "ai-" + UUID().uuidString
 
     init(ctx: AIContext, settings: Settings) {
         self.ctx = ctx
@@ -34,6 +36,8 @@ struct AITutorView: View {
         // store 只能从环境里取，视图的 init 拿不到，所以套一层把 ViewModel 交给 @State 托管。
         AITutorContent(vm: AITutorViewModel(store: store, ctx: ctx,
                                             freeSessionId: freeSessionId, settings: settings))
+            .onAppear { store.hideTabBar(tabBarOwner) }
+            .onDisappear { store.showTabBar(tabBarOwner) }
     }
 }
 

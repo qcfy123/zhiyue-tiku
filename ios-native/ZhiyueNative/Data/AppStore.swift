@@ -37,10 +37,18 @@ final class AppStore {
 
     /// 底部提示条的内容；nil = 不显示。
     var toastMsg: String?
-    /// 标签栏是否收起（练习 / 考试页要整屏，底部只留自己的「上一题 / 下一题」）。
-    /// 由页面在 onAppear / onDisappear 里直接改：偏好值（PreferenceKey）从 navigationDestination
+    /// 需要收起标签栏的页面（练习 / 考试 / AI 对话）各自持有一份标识。
+    /// 用集合而不是一个布尔：页面叠着进出时（练习页上再弹 AI 对话），后来那页离开时
+    /// 不会把标签栏提前放回来。
+    private var tabBarHiders = Set<String>()
+    /// 标签栏是否收起（练习 / 考试 / AI 对话页要整屏）：没有任何页面申请收起时才显示。
+    /// 由页面在 onAppear / onDisappear 里申请与归还：偏好值（PreferenceKey）从 navigationDestination
     /// 推出来的页面往上传不可靠，实测收不到，所以不用它。
-    var tabBarHidden = false
+    var tabBarHidden: Bool { !tabBarHiders.isEmpty }
+
+    func hideTabBar(_ owner: String) { tabBarHiders.insert(owner) }
+
+    func showTabBar(_ owner: String) { tabBarHiders.remove(owner) }
     /// 正在同步 / 测试连接。
     var busy = false
     /// 最近一次同步的明细（设置页展示）。
