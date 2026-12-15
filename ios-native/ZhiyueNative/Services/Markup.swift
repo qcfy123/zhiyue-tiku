@@ -16,22 +16,25 @@ enum Markup {
         s = s.replacingOccurrences(of: "\r\n", with: "\n")
         s = s.replacingOccurrences(of: "\r", with: "\n")
 
+        // 纯文本（既没有标签也没有实体）直接收尾：那几条正则一个也匹配不上，不必白跑。
+        guard s.contains("<") || s.contains("&") else { return tidy(s) }
+
         // 图片：正文里留 "[图片]" 占位，列表和 AI 提示词才看得出这里有图；
         // 页面自己会渲染图片时（imageHint = false）直接删掉，免得留一个没用的占位。
-        s = substituting(Pattern.imgTag, in: s, with: imageHint ? "[图片]" : "")
+        s = substituting(imgTagRE, in: s, with: imageHint ? "[图片]" : "")
 
         // 上下标：把标签里的字符逐个换成 Unicode 上下标，Text 才排得出 H₂O / x²。
-        s = remapping(Pattern.subTag, in: s, using: subMap)
-        s = remapping(Pattern.supTag, in: s, using: supMap)
+        s = remapping(subTagRE, in: s, using: subMap)
+        s = remapping(supTagRE, in: s, using: supMap)
 
         // 块级标签收尾换行；单元格收成制表符，表格退化成纯文本后仍能看出列。
-        s = substituting(Pattern.lineBreak, in: s, with: "\n")
-        s = substituting(Pattern.blockEnd, in: s, with: "\n")
-        s = substituting(Pattern.cellStart, in: s, with: "\t")
+        s = substituting(lineBreakRE, in: s, with: "\n")
+        s = substituting(blockEndRE, in: s, with: "\n")
+        s = substituting(cellStartRE, in: s, with: "\t")
 
         // 其余只清「已知标签」（题库里的 <b>、<span style> 之类）。
         // 不能用贪婪的 "<[^>]+>"：那样 "a<b 且 b>c" 这类数学式会被整段吃掉。
-        s = substituting(Pattern.knownTag, in: s, with: "")
+        s = substituting(knownTagRE, in: s, with: "")
 
         s = decodeEntities(s)
         return tidy(s)
@@ -50,7 +53,7 @@ enum Markup {
     static func imageURLs(_ raw: String) -> [String] {
         // 多数题干是纯文本，先用 contains 挡掉，省一次全文正则扫描。
         guard raw.contains("<img") else { return [] }
-        guard let re = regex(Pattern.imgSrc) else { return [] }
+        guard let re = imgSrcRE else { return [] }
         let ns = raw as NSString
         var found: [String] = []
         for m in re.matches(in: raw, options: [], range: NSRange(location: 0, length: ns.length)) {
@@ -78,6 +81,19 @@ enum Markup {
         static let hexEntity = #"&#[xX]([0-9A-Fa-f]{1,6});"#
     }
 
+    /// 编译好的正则各建一次。
+    /// 每渲染一行题干 / 选项 / 解析都要用八九条，每次现编很贵；列表一多就是卡顿。
+    private static let imgTagRE = regex(Pattern.imgTag)
+    private static let subTagRE = regex(Pattern.subTag)
+    private static let supTagRE = regex(Pattern.supTag)
+    private static let lineBreakRE = regex(Pattern.lineBreak)
+    private static let blockEndRE = regex(Pattern.blockEnd)
+    private static let cellStartRE = regex(Pattern.cellStart)
+    private static let knownTagRE = regex(Pattern.knownTag)
+    private static let imgSrcRE = regex(Pattern.imgSrc)
+    private static let decimalEntityRE = regex(Pattern.decimalEntity, options: [])
+    private static let hexEntityRE = regex(Pattern.hexEntity, options: [])
+
     /// 模式编译失败时返回 nil：调用处一律「原样返回」，宁可留着标签也不要吞掉正文。
     private static func regex(_ pattern: String,
                               options: NSRegularExpression.Options = [.caseInsensitive]) -> NSRegularExpression? {
@@ -85,16 +101,16 @@ enum Markup {
     }
 
     /// 整段替换（模板里没有 $ 引用，直接当字面量用）。
-    private static func substituting(_ pattern: String, in s: String, with template: String) -> String {
-        guard let re = regex(pattern) else { return s }
+    private static func substituting(_ re: NSRegularExpression?, in s: String, with template: String) -> String {
+        guard let re else { return s }
         return re.stringByReplacingMatches(in: s, options: [],
                                            range: NSRange(location: 0, length: (s as NSString).length),
                                            withTemplate: template)
     }
 
     /// 只改第 1 个捕获组：组内字符逐个查表替换，组外的原文原样保留。
-    private static func remapping(_ pattern: String, in s: String, using map: [Character: Character]) -> String {
-        guard let re = regex(pattern) else { return s }
+    private static func remapping(_ re: NSRegularExpression?, in s: String, using map: [Character: Character]) -> String {
+        guard let re else { return s }
         let ns = s as NSString
         var out = ""
         var cursor = 0
@@ -111,8 +127,8 @@ enum Markup {
     }
 
     /// 数字实体（十进制 / 十六进制）解码。
-    private static func decodingNumericEntities(_ s: String, pattern: String, radix: Int) -> String {
-        guard let re = regex(pattern, options: []) else { return s }
+    private static func decodingNumericEntities(_ s: String, re: NSRegularExpression?, radix: Int) -> String {
+        guard let re else { return s }
         let ns = s as NSString
         var out = ""
         var cursor = 0
@@ -139,8 +155,8 @@ enum Markup {
         for (entity, plainText) in namedEntities {
             t = t.replacingOccurrences(of: entity, with: plainText)
         }
-        t = decodingNumericEntities(t, pattern: Pattern.decimalEntity, radix: 10)
-        t = decodingNumericEntities(t, pattern: Pattern.hexEntity, radix: 16)
+        t = decodingNumericEntities(t, re: decimalEntityRE, radix: 10)
+        t = decodingNumericEntities(t, re: hexEntityRE, radix: 16)
         return t
     }
 

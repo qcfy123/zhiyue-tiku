@@ -56,6 +56,11 @@ final class QuizViewModel {
     /// iPad 手写区：草稿 / 答题两块独立画布，保存进度时一起落盘。
     let hand = HandwritingModel()
 
+    /// 拍照作答：题目 id → 照片文件名。照片本身只存本机 photos 目录，这里只记名字。
+    private(set) var photos: [String: [String]] = [:]
+    /// 正在识别文字的题目 id；空串 = 空闲。
+    private(set) var ocrBusyId = ""
+
     init(paper: Paper, mode: String, store: AppStore) {
         self.paper = paper
         self.mode = mode
@@ -133,6 +138,56 @@ final class QuizViewModel {
         guard !text.isEmpty else { return }
         UIPasteboard.general.string = text
         store.toast("题目已复制")
+    }
+
+    // MARK: - 拍照作答
+
+    func photos(of q: Question) -> [String] { photos[q.id] ?? [] }
+
+    /// 拍照 / 选图之后：按用户的选择存照片、识别文字，或两者都做。
+    func attachPhoto(_ image: UIImage, to q: Question, keepPhoto: Bool, recognize: Bool) {
+        var saved = false
+        if keepPhoto {
+            if let name = PhotoStore.save(image) {
+                photos[q.id, default: []].append(name)
+                saved = true
+            } else {
+                store.toast("照片保存失败，磁盘可能已满")
+            }
+        }
+        // 照片存失败也不耽误识别：选了「两者都留」的人至少还能拿到文字。
+        guard recognize else {
+            if saved { store.toast("照片已存到本题作答") }
+            return
+        }
+        ocrBusyId = q.id
+        Task { @MainActor in
+            let text = await PhotoOCR.recognize(image)
+            if self.ocrBusyId == q.id { self.ocrBusyId = "" }
+            guard !text.isEmpty else {
+                self.store.toast("没识别出文字，可以改选「只存照片」")
+                return
+            }
+            self.appendRecognized(text, to: q)
+            self.store.toast("已识别出 " + String(text.count) + " 个字符")
+        }
+    }
+
+    /// 识别结果接到原答案后面（原来有内容就换行隔开），不覆盖已经写好的内容。
+    private func appendRecognized(_ text: String, to q: Question) {
+        let old = answers[q.id] ?? ""
+        if old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            setAnswer(q, text)
+        } else {
+            setAnswer(q, old + "\n" + text)
+        }
+    }
+
+    /// 删掉一张照片：引用和本机文件一起删。
+    func removePhoto(_ name: String, from q: Question) {
+        photos[q.id]?.removeAll { $0 == name }
+        if photos[q.id]?.isEmpty == true { photos[q.id] = nil }
+        PhotoStore.delete(name)
     }
 
     // MARK: - 作答
@@ -313,6 +368,7 @@ final class QuizViewModel {
         p.questions = session
         let qs = session
         let ans = answers
+        let shots = photos
         let sec = elapsed
         let started = startAt
         Task { @MainActor in
@@ -342,7 +398,8 @@ final class QuizViewModel {
             }
             if let e = firstError { store.toast(e) }
             let rec = store.submit(paper: p, mode: mode, answers: ans,
-                                   startAt: started, usedSec: sec, overrides: overrides)
+                                   startAt: started, usedSec: sec, overrides: overrides,
+                                   photos: shots)
             aiOverrides.merge(overrides) { a, _ in a }
             result = rec
             store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")
@@ -360,7 +417,7 @@ final class QuizViewModel {
                         elapsed: elapsed, total: total, startAt: startAt, aiOverrides: aiOverrides,
                         order: session.map { $0.id },
                         draft: hand.draftData, answerSheet: hand.answerData,
-                        savedAt: Date())
+                        photos: photos, savedAt: Date())
         store.saveAttempt(a)
         if !quiet { store.toast("进度已保存，可从试卷列表继续作答") }
     }
@@ -418,6 +475,10 @@ final class QuizViewModel {
         total = a.total
         startAt = a.startAt
         aiOverrides = a.aiOverrides
+        // 题目对不上的照片（题库重新导入过、题号变了）直接清掉，免得留一堆没人看的文件。
+        let ids = Set(restored.map(\.id))
+        for (qid, names) in a.photos where !ids.contains(qid) { PhotoStore.delete(names) }
+        photos = a.photos.filter { ids.contains($0.key) }
         hand.restore(draft: a.draft, answer: a.answerSheet)
         store.toast("已恢复上次保存的进度，可继续作答")
     }
@@ -440,6 +501,8 @@ final class QuizViewModel {
         index = 0
         elapsed = 0
         aiOverrides = [:]
+        // 照片只清引用、不删文件：上一份成绩单和错题集还引用着它们。
+        photos = [:]
         hand.reset()
         store.deleteAttempt(AppStore.attemptId(paper.id, mode))
         startAt = Date()

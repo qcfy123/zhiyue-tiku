@@ -366,7 +366,7 @@ private struct SettingsPage: View {
             if let err = vm.saveError {
                 GlassNote(text: err, divider: true, tone: pal.bad)
             }
-            GlassValueRow(label: "版本", value: "原生 1.3.1 · 数据格式 v3", divider: false)
+            GlassValueRow(label: "版本", value: vm.versionText, divider: false)
         }
     }
 }

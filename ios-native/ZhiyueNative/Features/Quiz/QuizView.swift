@@ -5,6 +5,7 @@
 //  视图只排版与绑定：会话、答案、计时、存档、AI 复核与交卷都在 QuizViewModel 里。
 //
 
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -46,6 +47,13 @@ private struct QuizStage: View {
     @Environment(\.pal) private var pal
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// 拍照答题的呈现状态：相机、相册、待处理的那张照片与它对应的题目。
+    @State private var showCamera = false
+    @State private var showAlbum = false
+    @State private var albumItem: PhotosPickerItem?
+    @State private var pendingImage: UIImage?
+    @State private var pendingQuestion: Question?
 
     var body: some View {
         Group {
@@ -122,10 +130,14 @@ private struct QuizStage: View {
             Text(vm.isPractice ? Clock.mmss(vm.elapsed) : Clock.mmss(vm.remaining))
                 .font(.system(.footnote, design: .monospaced))
                 .foregroundColor(!vm.isPractice && vm.remaining <= 60 ? pal.bad : .primary)
+                .contentTransition(.numericText())
             if vm.showNavButton {
                 GlassIconButton(system: "square.grid.3x3") { vm.showNav = true }
             }
-            GlassSmallButton(title: "保存", icon: "square.and.arrow.down") { vm.saveProgress() }
+            // 交卷进行中再存进度没意义：藏起来给「跳过 AI」腾地方，窄屏上不挤。
+            if !vm.submitting {
+                GlassSmallButton(title: "保存", icon: "square.and.arrow.down") { vm.saveProgress() }
+            }
             if vm.submitting {
                 GlassSmallButton(title: "跳过 AI", disabled: vm.skipAI) { vm.skipAIReview() }
             }
@@ -220,11 +232,24 @@ private struct QuizStage: View {
                     }
                 }
             case .shortAnswer:
-                TextEditor(text: vm.answerBinding(q))
-                    .frame(minHeight: 120)
-                    .scrollContentBackground(.hidden)
-                    .glassField(10)
-                    .disabled(vm.revealed.contains(q.id))
+                VStack(alignment: .leading, spacing: 10) {
+                    TextEditor(text: vm.answerBinding(q))
+                        .frame(minHeight: 120)
+                        .scrollContentBackground(.hidden)
+                        .glassField(10)
+                        .disabled(vm.revealed.contains(q.id))
+
+                    // 看解析之后作答已锁定：拍照入口收起来，照片只读。
+                    if !vm.revealed.contains(q.id) { photoAnswerRow(q) }
+
+                    if !vm.photos(of: q).isEmpty {
+                        if vm.revealed.contains(q.id) {
+                            PhotoStrip(names: vm.photos(of: q))
+                        } else {
+                            PhotoStrip(names: vm.photos(of: q)) { vm.removePhoto($0, from: q) }
+                        }
+                    }
+                }
             case .programming:
                 CodeAnswerView(code: vm.answerBinding(q), locked: vm.revealed.contains(q.id),
                                stdinText: q.options.first ?? "")
@@ -327,6 +352,62 @@ private struct QuizStage: View {
             Text(title).font(.caption).foregroundColor(.secondary)
             MarkupText(raw: raw).font(bold ? .footnote.weight(.semibold) : .footnote)
         }
+    }
+
+    // MARK: - 拍照答题
+
+    /// 简答题的拍照入口：拍照 / 从相册选；拿到照片后弹窗决定「只存照片 / 只识别文字 / 两者都留」。
+    private func photoAnswerRow(_ q: Question) -> some View {
+        HStack(spacing: 8) {
+            if CameraPicker.isAvailable {
+                GlassSmallButton(title: "拍照答题", icon: "camera") { showCamera = true }
+            }
+            GlassSmallButton(title: "从相册选择", icon: "photo") { showAlbum = true }
+            if vm.ocrBusyId == q.id {
+                ProgressView().controlSize(.small)
+                Text("识别中…").font(.caption2).foregroundColor(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { img in
+                showCamera = false
+                if let img {
+                    pendingImage = img
+                    pendingQuestion = q
+                }
+            }
+        }
+        .photosPicker(isPresented: $showAlbum, selection: $albumItem, matching: .images)
+        .onChange(of: albumItem) { _, item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                albumItem = nil
+                if let data, let img = UIImage(data: data) {
+                    pendingImage = img
+                    pendingQuestion = q
+                }
+            }
+        }
+        .confirmationDialog("这张照片要怎么处理？",
+                            isPresented: Binding(get: { pendingImage != nil },
+                                                 set: { if !$0 { pendingImage = nil; pendingQuestion = nil } }),
+                            titleVisibility: .visible) {
+            Button("只存照片") { applyPending(keepPhoto: true, recognize: false) }
+            Button("只识别文字") { applyPending(keepPhoto: false, recognize: true) }
+            Button("照片和文字都留") { applyPending(keepPhoto: true, recognize: true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("识别在本机离线完成。公式里的根号、分式、上下标这类符号可能认不准，可以只存照片对照。")
+        }
+    }
+
+    private func applyPending(keepPhoto: Bool, recognize: Bool) {
+        guard let img = pendingImage, let q = pendingQuestion else { return }
+        pendingImage = nil
+        pendingQuestion = nil
+        vm.attachPhoto(img, to: q, keepPhoto: keepPhoto, recognize: recognize)
     }
 
     // MARK: - 手写区（iPad）

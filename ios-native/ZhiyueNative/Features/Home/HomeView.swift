@@ -1,15 +1,20 @@
 import SwiftUI
 
 /// 试卷属性小标签：科目 / 题数 / 满分 / 建议时长。首页卡片与详情页共用。
+/// 数值由调用处给：首页用缓存好的派生数据，不在这里现算整套卷。
 struct PaperTags: View {
-    let paper: Paper
+    let subject: String
+    let count: Int
+    let totalScore: Double
+    let duration: Int
 
     var body: some View {
-        HStack(spacing: 6) {
-            if !paper.subject.isEmpty { GlassTag(text: paper.subject, tone: .primary) }
-            GlassTag(text: String(paper.questions.count) + " 题")
-            GlassTag(text: "满分 " + String(format: "%.0f", paper.totalScore))
-            GlassTag(text: "建议 " + String(paper.duration) + " 分钟")
+        // 窄屏上一行放不下就换行，不再把标签挤掉。
+        FlowRow(spacing: 6, lineSpacing: 6) {
+            if !subject.isEmpty { GlassTag(text: subject, tone: .primary) }
+            GlassTag(text: String(count) + " 题")
+            GlassTag(text: "满分 " + String(format: "%.0f", totalScore))
+            GlassTag(text: "建议 " + String(duration) + " 分钟")
         }
     }
 }
@@ -158,13 +163,14 @@ private struct HomePage: View {
     }
 
     private func paperCard(_ paper: Paper) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let meta = vm.meta(for: paper)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 Text(paper.title)
                     .font(.system(size: 16, weight: .semibold))
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
             }
             if !paper.summary.isEmpty {
                 Text(paper.summary)
@@ -173,8 +179,9 @@ private struct HomePage: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            PaperTags(paper: paper)
-            typeBar(paper)
+            PaperTags(subject: paper.subject, count: meta.count, totalScore: meta.totalScore,
+                      duration: paper.duration)
+            typeBar(meta)
             if vm.hasAttempt(paper) {
                 Label("有已保存的作答进度，进入后可继续作答", systemImage: "clock.arrow.circlepath")
                     .font(.caption2)
@@ -186,16 +193,11 @@ private struct HomePage: View {
         .glassCard(14)
     }
 
-    private func typeBar(_ paper: Paper) -> some View {
-        var counts: [QType: Int] = [:]
-        for q in paper.questions { counts[q.type, default: 0] += 1 }
-        return HStack(spacing: 6) {
-            ForEach(QType.allCases) { t in
-                if let n = counts[t], n > 0 {
-                    GlassTag(text: t.short + " " + String(n))
-                }
+    private func typeBar(_ meta: HomeViewModel.PaperMeta) -> some View {
+        FlowRow(spacing: 6, lineSpacing: 6) {
+            ForEach(meta.types) { tc in
+                GlassTag(text: tc.type.short + " " + String(tc.count))
             }
-            Spacer(minLength: 0)
         }
     }
 }
@@ -230,7 +232,8 @@ private struct PaperDetailPage: View {
                     if !vm.paper.summary.isEmpty {
                         Text(vm.paper.summary).font(.subheadline).foregroundColor(.secondary)
                     }
-                    PaperTags(paper: vm.paper)
+                    PaperTags(subject: vm.paper.subject, count: vm.paper.questions.count,
+                              totalScore: vm.paper.totalScore, duration: vm.paper.duration)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
@@ -261,22 +264,30 @@ private struct PaperDetailPage: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("题目预览").font(.headline)
-                    ForEach(Array(vm.paper.questions.enumerated()), id: \.element.id) { pair in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(String(pair.offset + 1))
-                                .font(.caption.bold())
-                                .frame(width: 20, height: 20)
-                                .background(pal.fill)
-                                .clipShape(Circle())
-                            VStack(alignment: .leading, spacing: 3) {
-                                MarkupText(raw: pair.element.question).font(.subheadline).lineLimit(2)
-                                Text(pair.element.type.short + " · " + String(format: "%.0f", pair.element.score) + " 分")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
+                    // 懒加载：几百道题的卷子只渲染看得见的那些，题与题之间用一条淡线分开。
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(vm.paper.questions.enumerated()), id: \.element.id) { pair in
+                            if pair.offset > 0 {
+                                Rectangle()
+                                    .fill(pal.line.opacity(0.6))
+                                    .frame(height: 0.5)
                             }
-                            Spacer(minLength: 0)
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(String(pair.offset + 1))
+                                    .font(.caption.bold())
+                                    .frame(width: 20, height: 20)
+                                    .background(pal.fill)
+                                    .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 3) {
+                                    MarkupText(raw: pair.element.question).font(.subheadline).lineLimit(2)
+                                    Text(pair.element.type.short + " · " + String(format: "%.0f", pair.element.score) + " 分")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 6)
                         }
-                        .padding(.vertical, 4)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -458,3 +458,48 @@ func sortedSubjects(_ own: [String], extra: [String] = []) -> [String] {
     for s in extra where !s.isEmpty && seen.insert(s).inserted { out.append(s) }
     return out.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 }
+
+// MARK: - 可换行的标签行
+
+/// 一行放不下就换行的横向排布：标签、胶囊这类小件用它，窄屏上不会被挤掉或截断。
+struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var lineH: CGFloat = 0
+        var usedW: CGFloat = 0
+        for sv in subviews {
+            let s = sv.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxW {
+                x = 0
+                y += lineH + lineSpacing
+                lineH = 0
+            }
+            x += s.width + spacing
+            usedW = max(usedW, x - spacing)
+            lineH = max(lineH, s.height)
+        }
+        return CGSize(width: min(usedW, maxW), height: y + lineH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineH: CGFloat = 0
+        for sv in subviews {
+            let s = sv.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX {
+                x = bounds.minX
+                y += lineH + lineSpacing
+                lineH = 0
+            }
+            sv.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            lineH = max(lineH, s.height)
+        }
+    }
+}

@@ -35,6 +35,7 @@ private struct ImportPage: View {
 
                     GlassGroup(title: "从「文件」App 选择") {
                         GlassActionRow(icon: "folder", title: "选择 JSON 或 CSV 文件") { showFilePicker = true }
+                            .disabled(vm.working)
                         GlassNote(text: "支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
                     }
 
@@ -50,12 +51,27 @@ private struct ImportPage: View {
                             HStack(spacing: 10) {
                                 Button("按 JSON 导入") { vm.runJSON() }
                                     .buttonStyle(GlassCTAStyle(prominent: true))
+                                    .disabled(vm.working)
                                 Button("按 CSV 导入") { vm.runCSV() }
                                     .buttonStyle(GlassCTAStyle(prominent: false))
+                                    .disabled(vm.working)
                                 Spacer()
-                                GlassSmallButton(title: "清空") { vm.clearText() }
+                                GlassSmallButton(title: "清空", disabled: vm.working) { vm.clearText() }
                             }
                         }
+                    }
+
+                    // 解析在后台线程：导入期间给个进度，别让人以为界面卡死了。
+                    if vm.working {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在解析并导入…")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .glassCard(12)
                     }
 
                     GlassGroup(title: "示例") {

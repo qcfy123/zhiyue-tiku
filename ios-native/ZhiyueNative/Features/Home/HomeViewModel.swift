@@ -10,6 +10,26 @@ final class HomeViewModel {
     /// 试卷科目筛选；"" = 全部。
     var subjectFilter = ""
 
+    /// 一套卷的派生数据：题数、满分、题型分布。
+    /// 列表里每一行都要用，整套卷的题目只遍历一次，结果缓存到题库下次变动。
+    struct TypeCount: Identifiable {
+        let type: QType
+        let count: Int
+        var id: String { type.rawValue }
+    }
+
+    struct PaperMeta {
+        var count: Int
+        var totalScore: Double
+        var types: [TypeCount]
+    }
+
+    @ObservationIgnored private var metaRevision = -1
+    @ObservationIgnored private var metaCache: [String: PaperMeta] = [:]
+    @ObservationIgnored private var listRevision = -1
+    @ObservationIgnored private var listSubject = "\u{0}"
+    @ObservationIgnored private var listCache: [Paper] = []
+
     init(store: AppStore) {
         self.store = store
     }
@@ -22,8 +42,35 @@ final class HomeViewModel {
     var subjects: [String] { store.allSubjects }
 
     /// 当前筛选下的试卷：科目被删光后自然落空，界面给出「该科目下暂无试卷」。
+    /// 题库和筛选都没变就复用上一次的结果，列表每次重绘不用把几百套卷重新过滤一遍。
     var filteredPapers: [Paper] {
-        subjectFilter.isEmpty ? store.papers : store.papers.filter { $0.subject == subjectFilter }
+        if listRevision != store.papersRevision || listSubject != subjectFilter {
+            listRevision = store.papersRevision
+            listSubject = subjectFilter
+            listCache = subjectFilter.isEmpty ? store.papers : store.papers.filter { $0.subject == subjectFilter }
+        }
+        return listCache
+    }
+
+    /// 这套卷的题数 / 满分 / 题型分布。
+    func meta(for paper: Paper) -> PaperMeta {
+        if metaRevision != store.papersRevision {
+            metaRevision = store.papersRevision
+            metaCache = [:]
+        }
+        if let m = metaCache[paper.id] { return m }
+        var counts: [QType: Int] = [:]
+        var total = 0.0
+        for q in paper.questions {
+            counts[q.type, default: 0] += 1
+            total += q.score > 0 ? q.score : 5
+        }
+        let m = PaperMeta(count: paper.questions.count, totalScore: total,
+                          types: QType.allCases.compactMap { t in
+                              counts[t].map { TypeCount(type: t, count: $0) }
+                          })
+        metaCache[paper.id] = m
+        return m
     }
 
     var totalQuestions: Int { store.totalQuestions }
@@ -40,7 +87,7 @@ final class HomeViewModel {
 
     func loadSamples() {
         let samples = SampleBank.papers()
-        for p in samples { store.addPaper(p) }
+        store.addPapers(samples)
         store.toast("已载入 " + String(samples.count) + " 套示例试卷")
     }
 

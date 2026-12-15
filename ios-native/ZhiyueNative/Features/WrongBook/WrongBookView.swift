@@ -51,7 +51,8 @@ private struct WrongBookContent: View {
                     Spacer()
                 } else {
                     ScrollView {
-                        VStack(spacing: 10) {
+                        // 懒加载：错题集上限几千条，一次性全建出来会卡好几秒。
+                        LazyVStack(spacing: 10) {
                             ForEach(vm.items) { item in
                                 Button {
                                     if vm.selecting { vm.toggleSelection(item) } else { detail = item }
@@ -157,7 +158,7 @@ private struct WrongBookContent: View {
         HStack(alignment: .center, spacing: 12) {
             GlassRing(pct: item.full > 0 ? item.got / item.full : 0)
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
+                FlowRow(spacing: 6, lineSpacing: 6) {
                     GlassTag(text: item.question.type.short, tone: .primary)
                     GlassTag(text: "错 " + String(item.wrongCount) + " 次", tone: .bad)
                     if !item.subject.isEmpty {
@@ -166,7 +167,6 @@ private struct WrongBookContent: View {
                     if item.mastered {
                         GlassTag(text: "已掌握", tone: .ok)
                     }
-                    Spacer(minLength: 0)
                 }
                 MarkupText(raw: item.question.question)
                     .font(.subheadline)

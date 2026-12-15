@@ -270,6 +270,12 @@ final class SettingsViewModel {
 
     // MARK: - 只读透传
 
+    /// 版本行：读包里的实际版本号，不写死（以前写死过，升级后忘了改就显示旧版本）。
+    var versionText: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        return "原生 " + v + " · 数据格式 v3"
+    }
+
     var loadNotice: String { store.loadNotice }
     var saveError: String? { store.saveError }
 }
