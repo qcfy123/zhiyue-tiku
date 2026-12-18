@@ -46,7 +46,10 @@ private struct SettingsPage: View {
                     syncGroup
                     dataGroup
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                // 标签栏浮在页面上：末尾垫出空位，滚到底时「版本」一行不会被标签栏盖住。
+                .padding(.bottom, TabBarMetrics.scrollClearance)
             }
             .pageBG()
             .navigationTitle("设置")

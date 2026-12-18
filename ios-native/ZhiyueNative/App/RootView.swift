@@ -54,8 +54,12 @@ struct RootView: View {
     }
 
     /// 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢。
-    /// 标签栏收起时（练习 / 考试页）不再给底部留位，也不再响应左右滑切换：
+    /// 标签栏收起时（练习 / 考试页）不再响应左右滑切换：
     /// 这时切到别的标签会看不到标签栏，反而更乱。
+    ///
+    /// 底部空位不用 safeAreaInset 给：NavigationStack 里的滚动视图收不到祖先的 safeAreaInset
+    /// （实测设置页滚到底，版本行仍躲在标签栏底下），所以各页滚动内容自己按
+    /// `TabBarMetrics.scrollClearance` 垫空位。
     @ViewBuilder
     private var tabContent: some View {
         ZStack {
@@ -64,7 +68,6 @@ struct RootView: View {
             tabView(2) { RecordsView() }
             tabView(3) { SettingsView() }
         }
-        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: store.tabBarHidden ? 0 : 76) }
         .scaleEffect(lean ? 0.988 : 1)
         .offset(y: lean ? -6 : 0)
         .contentShape(Rectangle())

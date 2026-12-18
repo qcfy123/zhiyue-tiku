@@ -100,6 +100,8 @@ private struct HomePage: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            // 标签栏浮在页面上：末尾垫出空位，最后一张试卷卡能滚到标签栏上面。
+            .contentMargins(.bottom, TabBarMetrics.scrollClearance, for: .scrollContent)
             .pageBG()
             .navigationTitle("智阅题库")
             .navigationDestination(item: $navPaper) { p in
@@ -302,9 +304,9 @@ private struct PaperDetailPage: View {
                 .buttonStyle(GlassDestructiveStyle())
             }
             .padding(16)
-            // 底部标签栏浮在内容上面：详情页是推入的，根视图给标签栏留的那段底部空位传不进来，
+            // 底部标签栏浮在内容上面：详情页是推入的，NavigationStack 不传祖先的 safeAreaInset，
             // 不垫这一段，最后的「删除这套试卷」会一直躲在玻璃标签栏底下滚不出来。
-            .padding(.bottom, 84)
+            .padding(.bottom, TabBarMetrics.scrollClearance)
         }
         .pageBG()
         .navigationTitle("试卷详情")

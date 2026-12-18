@@ -83,7 +83,8 @@ private struct WrongBookContent: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
+                        // 标签栏浮在页面上：末尾垫出空位，最后一条错题能滚到标签栏上面。
+                        .padding(.bottom, TabBarMetrics.scrollClearance)
                     }
                     if vm.selecting { selectBar }
                 }
@@ -151,7 +152,8 @@ private struct WrongBookContent: View {
         .padding(.vertical, 9)
         .glassBar(18)
         .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        // 多选条在标签栏上方浮着：垫出标签栏高度 + 8 间隙，别叠到标签栏上。
+        .padding(.bottom, TabBarMetrics.height + 8)
     }
 
     private func row(_ item: WrongItem) -> some View {
