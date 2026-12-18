@@ -252,7 +252,9 @@ private struct QuizStage: View {
                 }
             case .programming:
                 CodeAnswerView(code: vm.answerBinding(q), locked: vm.revealed.contains(q.id),
-                               stdinText: q.options.first ?? "")
+                               stdin: vm.runInputBinding(q))
+                    // 换题时重建：上一题的运行结果与「运行输入」展开状态不该带过来。
+                    .id(q.id)
             }
 
             if vm.isPractice, !vm.revealed.contains(q.id), vm.needsConfirm(q) { confirmButton(q) }

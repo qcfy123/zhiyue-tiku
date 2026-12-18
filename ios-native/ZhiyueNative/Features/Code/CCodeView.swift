@@ -7,6 +7,10 @@
 //  编译 / 运行报错时在代码中定位到行（行号槽标红 + 顶部错误横幅带源码行与尖号），
 //  输出显示在下方面板，可一键复制。交卷 / 看解析后锁定编辑。
 //
+//  程序的标准输入走「运行输入」：解释器把 stdin 重定向到临时文件，运行前把这段文本写进去，
+//  scanf / gets / getchar / fgets 读的就是它。输入要运行前填好——解释器没法在程序跑一半时
+//  再接收键盘输入。源码里出现读输入的函数时，运行输入区自动展开，为空还会明确提示。
+//
 //  排版在这里，跑代码与结果归 CodeRunnerModel。
 //
 
@@ -17,21 +21,37 @@ struct CodeAnswerView: View {
     @Binding var code: String
     /// 交卷 / 看解析后锁定编辑。
     var locked: Bool = false
-    /// 题目 options[0] 作为程序 stdin（可为空）。
-    var stdinText: String = ""
+    /// 程序的标准输入：题目 options[0] 是默认值，用户可以在「运行输入」里改。
+    @Binding var stdin: String
 
     /// 运行状态与最近一次结果。
     @State private var runner: CodeRunnerModel
+    /// 「运行输入」是否展开。
+    @State private var showInput = false
 
     @MainActor
-    init(code: Binding<String>, locked: Bool = false, stdinText: String = "") {
+    init(code: Binding<String>, locked: Bool = false, stdin: Binding<String>) {
         _code = code
+        _stdin = stdin
         _runner = State(initialValue: CodeRunnerModel())
         self.locked = locked
-        self.stdinText = stdinText
     }
 
     private var lines: [String] { code.components(separatedBy: "\n") }
+
+    /// 源码里是否读标准输入：是的话把「运行输入」展开，并在为空时提醒。
+    private var readsInput: Bool {
+        guard let re = CodeAnswerView.inputRE else { return false }
+        let ns = code as NSString
+        return re.firstMatch(in: code, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    private static let inputRE = try? NSRegularExpression(
+        pattern: "\\b(scanf|gets|fgets|getchar|getc|fgetc|fread|getline)\\s*\\(")
+
+    private var stdinEmpty: Bool {
+        stdin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -48,6 +68,9 @@ struct CodeAnswerView: View {
                 .frame(minHeight: 220)
                 .glassCard(14, tinted: false)
 
+            // ── 运行输入（stdin）──
+            inputSection
+
             // ── 运行按钮（右下角）──
             HStack {
                 Spacer()
@@ -58,6 +81,13 @@ struct CodeAnswerView: View {
             if let o = runner.outcome, runner.showOutput {
                 outputPanel(o)
             }
+        }
+        .onAppear {
+            // 题目本来就要输入（options[0] 给了样例）或代码里已经在读输入：默认展开，省一次点击。
+            if readsInput || !stdinEmpty { showInput = true }
+        }
+        .onChange(of: readsInput) { _, need in
+            if need { showInput = true }
         }
     }
 
@@ -147,9 +177,61 @@ struct CodeAnswerView: View {
         return o.errorLine
     }
 
+    // MARK: - 运行输入
+
+    /// 「运行输入」折叠区：展开后是多行输入框，内容就是程序的标准输入。
+    /// 解释器读 stdin 读的是临时文件，没法在程序跑到一半时再敲键盘，
+    /// 所以输入要在点「测试运行」之前填好——这里就是那个入口。
+    private var inputSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { showInput.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.cursor")
+                        .font(.caption.bold())
+                        .foregroundColor(pal.primary)
+                    Text("运行输入")
+                        .font(.caption.weight(.semibold))
+                    // 代码里读输入、这里却是空的：直接点名，否则学生只会看到程序输出一团空。
+                    if readsInput && stdinEmpty {
+                        Text("程序要读输入，先填这里")
+                            .font(.caption2)
+                            .foregroundColor(pal.warn)
+                    } else if !stdin.isEmpty {
+                        Text(String(stdin.count) + " 字")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: showInput ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showInput {
+                TextEditor(text: $stdin)
+                    .font(.system(size: 13, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 64, maxHeight: 120)
+                    .glassField(10)
+                    .disabled(locked)
+                Text("程序里 scanf / gets / getchar / fgets 读的就是这里的内容：每行一条，相当于在终端里敲一行再回车。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .glassCard(12)
+    }
+
     private var runButton: some View {
         Button {
-            runner.run(code, stdin: stdinText)
+            runner.run(code, stdin: stdin)
         } label: {
             HStack(spacing: 7) {
                 if runner.running {
@@ -261,6 +343,14 @@ struct CodeAnswerView: View {
                 GlassSmallButton(title: "复制", icon: "doc.on.doc") {
                     runner.copyOutput()
                 }
+            }
+            // 这次运行没喂任何输入：程序里的 scanf 会立刻读到文件末尾（EOF），
+            // 输出看着像「没读进来」，这里把原因说清楚。
+            if readsInput && stdinEmpty {
+                Text("这次运行的「运行输入」是空的：程序里的 scanf / gets 会立刻读到末尾（EOF），拿到 0 或空串。需要输入时请在上面填好再运行。")
+                    .font(.caption2)
+                    .foregroundColor(pal.warn)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
                 Text(o.output.isEmpty ? "(无输出)" : o.output)
