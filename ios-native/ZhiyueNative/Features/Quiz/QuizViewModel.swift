@@ -142,6 +142,20 @@ final class QuizViewModel {
         store.toast("题目已复制")
     }
 
+    // MARK: - 编程题的运行输入
+
+    /// 编程题「测试运行」的标准输入：题目 id → 用户填的内容。
+    /// 只喂给解释器，不进成绩、不写数据文件；没填过时用题目 options[0] 当默认值。
+    private(set) var runInputs: [String: String] = [:]
+
+    /// 运行输入绑定：默认题目 options[0]，用户改过就用自己的。
+    func runInputBinding(_ q: Question) -> Binding<String> {
+        Binding(
+            get: { self.runInputs[q.id] ?? (q.options.first ?? "") },
+            set: { self.runInputs[q.id] = $0 }
+        )
+    }
+
     // MARK: - 拍照作答
 
     func photos(of q: Question) -> [String] { photos[q.id] ?? [] }
