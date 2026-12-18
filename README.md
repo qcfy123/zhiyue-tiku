@@ -249,7 +249,7 @@ WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`，原生版
 
 仓库里的 App 就是这套 SwiftUI 原生版，不加载网页：数据存在本机 Documents 下的 `tiku/data.json`，可被「文件」App 直接看到；同步以本机为主 + WebDAV（URLSession 直连，无需中转）；出包工作流是 `.github/workflows/build-native-ipa.yml`。
 
-原生版覆盖网页版的全部功能：题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、错题集（自动收集 / 掌握标记 / 按题型筛选）、成绩记录与逐题明细、设置项（主题、字号、乱序、判分规则、错题上限）、WebDAV 上传下载、AI 讲解。
+原生版覆盖网页版的全部功能：题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、简答题拍照答题（照片本机存，可选用系统 Vision 端侧识别文字与符号）、错题集（自动收集 / 掌握标记 / 按题型筛选）、成绩记录与逐题明细、设置项（主题、字号、乱序、判分规则、错题上限）、WebDAV 上传下载、AI 讲解。
 
 AI 讲解在原生版里是「设置 → AI 辅导」+ 三处入口（练习判分卡、成绩单逐题、错题详情）：
 
@@ -274,8 +274,8 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.3.3-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
-2. 体积参考：IPA 约 2.9 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 4.6 MB（内联了 picoc C 解释器）。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.4.0-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+2. 体积参考：IPA 约 3.0 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 5.6 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
@@ -300,7 +300,7 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 │       ├── App/                 ZhiyueApp（@main）+ RootView（四标签常驻 + 推入式滑动转场 + Toast 涟漪）+ GlassTabBar（玻璃标签栏与镜头）+ SplashView（翻书启动页）
 │       ├── Core/                Models（题目 / 试卷 / 错题 / 记录 / 进度 / AI 会话）、Settings（设置项与默认值）、Coding（宽容解码）
 │       ├── Data/                AppStore（@MainActor @Observable 全局数据源）+ Persistence（data.json 落盘）+ SecretStore（钥匙串）+ ImportService（JSON / CSV 导入）+ CloudSync（WebDAV 上传下载）
-│       ├── Services/            Grader 判分引擎、AIClient / AIGrade / AIGen、CRunner（picoc 封装）、Markup、SampleBank、WebDAV
+│       ├── Services/            Grader 判分引擎、AIClient / AIGrade / AIGen、CRunner（picoc 封装）、Markup、SampleBank、WebDAV、PhotoStore / PhotoOCR（拍照作答的照片存取与端侧识别）
 │       ├── DesignSystem/        Theme（12 套配色 + 环境值）、GlassKit（官方 glassEffect 表面）、GlassControls（玻璃控件层）、Backdrop（整屏垫底 + 流动背景）
 │       ├── Features/            Home / Import / Quiz / WrongBook / Records / AI / Settings / Code / Handwriting，每个页面一个 View + 一个 @Observable ViewModel
 │       ├── Assets.xcassets/     AppIcon（1024 单尺寸，翻开书本）
@@ -383,6 +383,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.3.1 | 标签栏镜头改成透明玻璃块：不再染主题色，只折射背后的内容，边缘用渐变描边补出高光；手写板新增「仅用 Apple Pencil 书写」开关（设置 → 手写板，默认关），打开后手指不再落笔、改成滑动平移画布；修三处交互问题：自定义按钮样式里玻璃的 `.interactive()` 抢走点击导致「开始练习」点不动、工具条里自垫玻璃与系统玻璃叠成同心圆、长按标签栏镜头只左右跟手不放大；修滑块图标错位：镜头里只放离镜头最近那个标签的副本，图标和文字永远居中，整块镜头绕自己的中心放大、不再跑偏；「仅用 Apple Pencil 书写」开关改成即改即存（原先只写设置副本，要点「保存」才生效）；做题页题目卡片铺到屏幕最底，「上一题 / 下一题」浮在卡片上，按钮下面不再露出一条页面底色 |
 | 1.3.2 | 修试卷详情页两处按钮问题：「删除这套试卷」被底部玻璃标签栏盖住——详情页底部垫出标签栏高度的空位，按钮能滚到标签栏上面，不再压在标签栏底下；「继续练习 / 继续考试 / 删除这套试卷」只有中间可点——按钮标签与玻璃胶囊都声明了点击形状，整块胶囊都能按 |
 | 1.3.3 | 编程题新增「复制题目」：题干下方加一个按钮，复制的是页面上看到的那份纯文本（题库里的 HTML 标记已洗掉），要拿去别处跑或问 AI 时不用手敲；复制后弹提示，其余题型不变 |
+| 1.4.0 | 简答题新增「拍照答题」：拍照或从相册选图后三选一——只存照片、只识别文字、照片和文字都留，练习与考试模式都能用；识别走系统 Vision 端侧（中英文、数字、常见标点符号），离线、不耗 AI Key，公式里的根号、分式、上下标可能认不准，可只存照片对照；照片只存本机（`Documents/tiku/photos`，长边压到 2048），不进备份导出与云同步，随作答进度、成绩单、错题一起留档，删除时清理没人再引用的文件。试卷过多变卡的三处优化：写盘合并（同一时刻只做一次整库编码，期间改动排队再写）、导入改后台解析并一次性入库、首页列表与统计按题库版本号缓存；错题集、试卷详情题目预览、成绩单逐题明细改懒加载；标记清洗的正则只编译一次。界面打磨：标签行放不下就换行；做题页交卷期间收起「保存」、倒计时数字滚动；设置页版本号改读包内实际版本。修 AI 对话页（AI 讲解 / 自由会话）底部的输入条与发送键被标签栏盖住：对话页进页收起标签栏，离页归还（多个页面叠着进出时按页面各自记账，不会提前放回） |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
@@ -394,7 +395,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 49 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 52 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
 | `tools/` | 回归题库等辅助数据 |
 
