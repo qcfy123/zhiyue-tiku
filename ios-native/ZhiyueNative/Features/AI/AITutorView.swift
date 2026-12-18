@@ -41,12 +41,24 @@ struct AITutorView: View {
     }
 }
 
+/// 输入条高度回传：对话内容末尾要垫出同样高度，滚到最底时最后一条不会被悬浮输入条盖住。
+private struct InputBarHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private struct AITutorContent: View {
     @State private var vm: AITutorViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pal) private var pal
     /// 清空确认弹窗：纯呈现状态，留在视图里。
     @State private var confirmClear = false
+    /// 悬浮输入条的高度（含外边距）：对话区末尾按它垫空位。
+    @State private var inputBarHeight: CGFloat = 64
+    /// 滚到底部的锚点。
+    private let bottomID = "ai-chat-bottom"
 
     init(vm: AITutorViewModel) {
         _vm = State(initialValue: vm)
@@ -55,11 +67,20 @@ private struct AITutorContent: View {
     var body: some View {
         @Bindable var vm = vm
         NavigationStack {
-            VStack(spacing: 0) {
-                chatList
+            ZStack(alignment: .bottom) {
+                chatList(clearance: inputBarHeight + 12)
+                // 输入条悬浮在对话上：底下垫出安全区与间距，内容从它下面滚过、玻璃会糊掉背后的字。
                 inputBar($vm.input)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                    .background {
+                        GeometryReader { g in
+                            Color.clear.preference(key: InputBarHeightKey.self, value: g.size.height)
+                        }
+                    }
             }
             .pageBG()
+            .onPreferenceChange(InputBarHeightKey.self) { inputBarHeight = $0 }
             .navigationTitle(vm.titleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -86,7 +107,7 @@ private struct AITutorContent: View {
 
     // MARK: - 对话区
 
-    private var chatList: some View {
+    private func chatList(clearance: CGFloat) -> some View {
         ScrollViewReader { sp in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -111,15 +132,34 @@ private struct AITutorContent: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    // 输入条是悬浮在对话上的：末尾垫出同样高度，最后一条能完整滚到输入条上方。
+                    Color.clear
+                        .frame(height: clearance)
+                        .id(bottomID)
                 }
                 .padding(14)
             }
+            .onAppear { scrollToBottom(sp, animated: false) }
             .onChange(of: vm.bubbles.count) { _, _ in
                 // 新气泡出现就滚到最新一条。
-                if let last = vm.bubbles.last {
-                    withAnimation { sp.scrollTo(last.id, anchor: .bottom) }
-                }
+                scrollToBottom(sp, animated: true)
             }
+            // 流式回复时文本会一段段变长：跟着滚到底，最新一行不会被输入条挡住。
+            .onChange(of: vm.bubbles.last?.text.count) { _, _ in
+                scrollToBottom(sp, animated: false)
+            }
+            .onChange(of: vm.busy) { _, _ in
+                scrollToBottom(sp, animated: true)
+            }
+        }
+    }
+
+    /// 滚到对话末尾（锚点是输入条上方垫出的那块空位）。
+    private func scrollToBottom(_ sp: ScrollViewProxy, animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) { sp.scrollTo(bottomID, anchor: .bottom) }
+        } else {
+            sp.scrollTo(bottomID, anchor: .bottom)
         }
     }
 

@@ -47,6 +47,8 @@ private struct AIHubContent: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                // 标签栏浮在页面上：末尾垫出空位，最后一条会话能滚到标签栏上面。
+                .contentMargins(.bottom, TabBarMetrics.scrollClearance, for: .scrollContent)
             }
         }
         .pageBG()

@@ -22,7 +22,10 @@ struct ThemePickerView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            // 标签栏浮在页面上：末尾垫出空位，最后一行色卡能滚到标签栏上面。
+            .padding(.bottom, TabBarMetrics.scrollClearance)
         }
         .pageBG()
         .navigationTitle("主题")

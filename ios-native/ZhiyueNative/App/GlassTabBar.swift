@@ -25,6 +25,14 @@ final class TabState {
     @ObservationIgnored var lastTime: TimeInterval = 0
 }
 
+/// 标签栏尺寸：48 高 + 上下 6 内边距 + 底部 8 留白 = 68。
+enum TabBarMetrics {
+    /// 标签栏本体高度（不含系统底部安全区）。
+    static let height: CGFloat = 68
+    /// 滚动内容末尾要垫的空位：标签栏高度 + 16 呼吸余量，最后一项能滚到标签栏上面。
+    static let scrollClearance: CGFloat = TabBarMetrics.height + 16
+}
+
 /// 玻璃标签栏：一块玻璃条 + 一枚可以长按拖动的「镜头」。
 struct GlassTabBar: View {
     @Environment(\.pal) private var pal

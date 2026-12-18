@@ -70,6 +70,8 @@ private struct RecordsContent: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    // 标签栏浮在页面上：末尾垫出空位，最后一条能滚到标签栏上面。
+                    .contentMargins(.bottom, TabBarMetrics.scrollClearance, for: .scrollContent)
                 }
             }
             .pageBG()
