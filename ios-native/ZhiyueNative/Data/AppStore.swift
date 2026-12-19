@@ -28,7 +28,10 @@ final class AppStore {
     }
 
     var wrong: [WrongItem] = []
-    var records: [ExamRecord] = []
+    /// 做题记录：一变就顺手重算平均正确率，首页统计卡重绘时不再遍历全部记录。
+    var records: [ExamRecord] = [] {
+        didSet { recomputeAccuracy() }
+    }
     var chats: [String: ChatSession] = [:]
     var attempts: [String: Attempt] = [:]
     var settings = Settings()
@@ -186,12 +189,14 @@ final class AppStore {
     }
     var unmastered: Int { wrong.filter { !$0.mastered }.count }
 
-    /// 全部记录里的题目正确率。
-    var accuracy: Double {
+    /// 全部记录里的题目正确率：records 变化时重算，读的时候直接取缓存。
+    private(set) var accuracy: Double = 0
+
+    private func recomputeAccuracy() {
         let total = records.reduce(0) { $0 + $1.items.count }
-        guard total > 0 else { return 0 }
+        guard total > 0 else { accuracy = 0; return }
         let correct = records.reduce(0) { $0 + $1.correctCount }
-        return Double(correct) / Double(total)
+        accuracy = Double(correct) / Double(total)
     }
 
     /// 当前主题配色（视图里也可以直接用 `@Environment(\.pal)`）。

@@ -10,11 +10,15 @@ struct PaperTags: View {
 
     var body: some View {
         // 窄屏上一行放不下就换行，不再把标签挤掉。
-        FlowRow(spacing: 6, lineSpacing: 6) {
-            if !subject.isEmpty { GlassTag(text: subject, tone: .primary) }
-            GlassTag(text: String(count) + " 题")
-            GlassTag(text: "满分 " + String(format: "%.0f", totalScore))
-            GlassTag(text: "建议 " + String(duration) + " 分钟")
+        // 一排小标签各自垫玻璃会各采一次背景：套进容器合成一次渲染，滚动才不掉帧。
+        // spacing 小于标签间距 6，相邻标签不会融成一块。
+        GlassEffectContainer(spacing: 4) {
+            FlowRow(spacing: 6, lineSpacing: 6) {
+                if !subject.isEmpty { GlassTag(text: subject, tone: .primary) }
+                GlassTag(text: String(count) + " 题")
+                GlassTag(text: "满分 " + String(format: "%.0f", totalScore))
+                GlassTag(text: "建议 " + String(duration) + " 分钟")
+            }
         }
     }
 }
@@ -196,9 +200,12 @@ private struct HomePage: View {
     }
 
     private func typeBar(_ meta: HomeViewModel.PaperMeta) -> some View {
-        FlowRow(spacing: 6, lineSpacing: 6) {
-            ForEach(meta.types) { tc in
-                GlassTag(text: tc.type.short + " " + String(tc.count))
+        // 同 PaperTags：题型标签一排最多 6 块玻璃，进容器合成一次渲染。
+        GlassEffectContainer(spacing: 4) {
+            FlowRow(spacing: 6, lineSpacing: 6) {
+                ForEach(meta.types) { tc in
+                    GlassTag(text: tc.type.short + " " + String(tc.count))
+                }
             }
         }
     }

@@ -77,7 +77,9 @@ struct FlowBackground: View {
                 if reduceMotion {
                     blobs(t: 0)
                 } else {
-                    TimelineView(.animation) { tl in
+                    // 光斑一个来回要 16~23 秒，30fps 足够顺滑；按屏幕满刷新率（ProMotion 120Hz）
+                    // 每帧重画会让页面上所有玻璃跟着每帧重新折射背景，列表滚动时直接掉帧。
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
                         blobs(t: tl.date.timeIntervalSinceReferenceDate)
                     }
                 }
