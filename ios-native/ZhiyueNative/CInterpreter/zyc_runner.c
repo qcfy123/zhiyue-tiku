@@ -1,42 +1,129 @@
 /* 智阅题库 · C 解释器运行桥实现
  * 原理：
- *  - freopen 把真实 stdin/stdout/stderr 指到 TMPDIR 下临时文件；
- *    picoc 的 BasicIOInit 会把 pc->CStdOut 设为（已被重定向的）stdout，
- *    解释程序的 printf 与 picoc 自身的报错（ProgramFail → pc->CStdOut）全部落入该文件。
- *  - 解释器在独立 pthread 上跑，主调线程每 20ms 轮询 done 标志；超时则 detach
- *    放弃该线程并返回超时（Job 结构故意泄漏，避免 use-after-free）。
- *  - 超时不会永久锁死：放弃的作业转入 gAbandoned，跑完后自动回收，后续运行照常进行；
- *    同时最多容忍 ZYC_MAX_ABANDONED 个遗留线程，超过就明确报错让用户重启。
+ *  - 每次运行创建独立的 stdin/stdout/stderr 临时文件；worker 在 PicocInitialize
+ *    之后把 pc->CStdIn/CStdOut/CStdErr 以及暴露给解释程序的 stdin/stdout/stderr
+ *    变量全部指向本任务私有文件。不再重定向进程级标准流，超时遗留的旧线程
+ *    只能写自己那份（已 unlink 的）文件，不会污染下一次运行。
+ *  - 输出文件用自定义写回调的 FILE（iOS funopen / Linux fopencookie）：
+ *    每个任务落盘总量硬上限 8 MB（stdout+stderr 合计），超限部分静默丢弃。
+ *    这样即使被放弃的线程还在死循环打印，也撑不爆磁盘；字节计数同时用于
+ *    运行期间的输出洪水检测。
+ *  - 解释器在独立 pthread 上跑，done 用 C11 原子变量（release/acquire）传递，
+ *    主调线程每 20ms 轮询；超时或输出洪水则 detach 放弃该线程并立即返回。
+ *  - iOS 上无法安全强杀线程：放弃的作业转入 gAbandoned，临时文件立刻 unlink，
+ *    线程自己跑完后由 zycReapAbandoned 回收；同时最多容忍 ZYC_MAX_ABANDONED
+ *    个遗留任务，超过就明确报错让用户重启 App。
  *  - gLastJob 只在单次运行的等待窗口内有效，用于防重入。 */
+#define _GNU_SOURCE
 #include "zyc_runner.h"
 #include "picoc/picoc.h"
 #include "picoc/interpreter.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <unistd.h>
-#include <sys/stat.h>
 
 #define ZYC_STACK_SIZE (128000 * 4)
 #define ZYC_MAX_OUT    (512 * 1024)
-/* 运行期间输出写入上限：死循环 printf 不拦就会一直写临时文件 */
+/* 每任务输出落盘硬上限（stdout+stderr 合计）：死循环 printf 也撑不爆磁盘 */
 #define ZYC_MAX_OUT_FILE (8 * 1024 * 1024)
 
 typedef struct ZycJobStruct {
-    char *src;            /* strdup 的源码副本（超时时随 Job 一起泄漏，worker 仍在读） */
-    volatile int done;    /* 0 运行中 / 1 结束 */
-    int exitCode;
+    char *src;            /* strdup 的源码副本（放弃时随 Job 保留，worker 仍在读） */
+    atomic_int done;      /* 0 运行中 / 1 结束；release 发布，acquire 读取 */
+    atomic_long outBytes; /* stdout+stderr 累计输出字节（含超限被丢弃的部分） */
+    int exitCode;         /* 只在 done=1 之后读取（release/acquire 保证可见性） */
+    FILE *fin, *fout, *ferr;   /* 本任务私有的三标准流，worker 结束时关闭 */
+    char inPath[1024], outPath[1024], errPath[1024];
 } ZycJob;
+
+/* 输出 Sink：包在真实 fd 外面的自定义 FILE，写满 8 MB 后丢弃后续输出。
+ * written 只被 worker 线程触碰；outBytes 是跨线程的原子计数。 */
+typedef struct ZycSinkStruct {
+    ZycJob *job;
+    int fd;
+    long written;
+} ZycSink;
+
+static long zycSinkPut(ZycSink *s, const char *buf, long n) {
+    long room, m, off = 0;
+    atomic_fetch_add_explicit(&s->job->outBytes, n, memory_order_relaxed);
+    room = ZYC_MAX_OUT_FILE - s->written;
+    if (room <= 0) return n;             /* 超限：丢弃，但对 libc 报告成功 */
+    m = (n > room) ? room : n;
+    while (off < m) {
+        ssize_t w = write(s->fd, buf + off, (size_t)(m - off));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        off += w;
+    }
+    s->written += off;
+    return n;
+}
+
+static int zycSinkClose(void *ctx) {
+    ZycSink *s = (ZycSink *)ctx;
+    close(s->fd);
+    free(s);
+    return 0;
+}
+
+#if defined(__APPLE__)
+static int zycSinkWrite(void *ctx, const char *buf, int n) {
+    return (int)zycSinkPut((ZycSink *)ctx, buf, n);
+}
+static fpos_t zycSinkSeek(void *ctx, fpos_t off, int whence) {
+    return lseek(((ZycSink *)ctx)->fd, off, whence);
+}
+static FILE *zycSinkOpen(ZycJob *job, int fd) {
+    ZycSink *s = (ZycSink *)calloc(1, sizeof(ZycSink));
+    FILE *f;
+    if (s == NULL) return NULL;
+    s->job = job;
+    s->fd = fd;
+    f = funopen(s, NULL, zycSinkWrite, zycSinkSeek, zycSinkClose);
+    if (f == NULL) free(s);
+    return f;
+}
+#else
+static ssize_t zycSinkWrite(void *ctx, const char *buf, size_t n) {
+    return (ssize_t)zycSinkPut((ZycSink *)ctx, buf, (long)n);
+}
+static int zycSinkSeek(void *ctx, off64_t *off, int whence) {
+    off64_t r = lseek(((ZycSink *)ctx)->fd, *off, whence);
+    if (r < 0) return -1;
+    *off = r;
+    return 0;
+}
+static FILE *zycSinkOpen(ZycJob *job, int fd) {
+    ZycSink *s = (ZycSink *)calloc(1, sizeof(ZycSink));
+    FILE *f;
+    cookie_io_functions_t io;
+    if (s == NULL) return NULL;
+    s->job = job;
+    s->fd = fd;
+    memset(&io, 0, sizeof(io));
+    io.write = zycSinkWrite;
+    io.seek = zycSinkSeek;
+    io.close = zycSinkClose;
+    f = fopencookie(s, "w", io);
+    if (f == NULL) free(s);
+    return f;
+}
+#endif
 
 static pthread_mutex_t gRunLock = PTHREAD_MUTEX_INITIALIZER;
 static ZycJob *gLastJob = NULL;         /* 当前作业（正常结束后清空） */
-static char gInPath[1024], gOutPath[1024], gErrPath[1024];
 
 /* 超时被放弃、但线程可能仍在跑的作业。只保留引用供事后回收，
- * 绝不 free 正在执行的作业（worker 还会写 job->done）。 */
+ * 绝不 free 正在执行的作业（worker 还会写 job->done / job->exitCode）。 */
 #define ZYC_MAX_ABANDONED 3
 static ZycJob *gAbandoned[ZYC_MAX_ABANDONED];
 static int gAbandonedCount = 0;
@@ -45,7 +132,7 @@ static int gAbandonedCount = 0;
 static void zycReapAbandoned(void) {
     int i = 0;
     while (i < gAbandonedCount) {
-        if (gAbandoned[i]->done) {
+        if (atomic_load_explicit(&gAbandoned[i]->done, memory_order_acquire)) {
             free(gAbandoned[i]->src);
             free(gAbandoned[i]);
             gAbandoned[i] = gAbandoned[gAbandonedCount - 1];
@@ -56,16 +143,22 @@ static void zycReapAbandoned(void) {
     }
 }
 
-static void zycPaths(void) {
+/* 在 TMPDIR 下建一个唯一命名的临时文件；路径写回 pathBuf，失败返回 NULL。 */
+static int zycTempFD(char *pathBuf, size_t cap, const char *tag) {
     const char *tmp = getenv("TMPDIR");
-    size_t n;
     if (tmp == NULL || *tmp == '\0') tmp = "/tmp";
-    n = strlen(tmp);
-    if (n > 0 && tmp[n - 1] == '/')
-        n--;
-    snprintf(gInPath,  sizeof(gInPath),  "%.*s/zyc_stdin.txt",  (int)n, tmp);
-    snprintf(gOutPath, sizeof(gOutPath), "%.*s/zyc_stdout.txt", (int)n, tmp);
-    snprintf(gErrPath, sizeof(gErrPath), "%.*s/zyc_stderr.txt", (int)n, tmp);
+    snprintf(pathBuf, cap, "%s/zyc_%s_XXXXXX", tmp, tag);
+    return mkstemp(pathBuf);
+}
+
+/* 建一个带 8 MB 落盘上限的输出流 */
+static FILE *zycOutFile(ZycJob *job, char *pathBuf, size_t cap, const char *tag) {
+    int fd = zycTempFD(pathBuf, cap, tag);
+    FILE *f;
+    if (fd < 0) { pathBuf[0] = '\0'; return NULL; }
+    f = zycSinkOpen(job, fd);
+    if (f == NULL) { close(fd); unlink(pathBuf); pathBuf[0] = '\0'; }
+    return f;
 }
 
 static char *zycReadFile(const char *path) {
@@ -97,8 +190,16 @@ static void *zycWorker(void *arg) {
     Picoc pc;
 
     PicocInitialize(&pc, ZYC_STACK_SIZE);
+    /* 把本实例的全部标准流指到本任务私有文件（含解释程序可见的 stdin/stdout/stderr）。
+       必须在 PicocParse 之前完成：库定义与用户代码的输出一律落入 job 文件。 */
+    pc.CStdIn = job->fin;
+    pc.CStdOut = job->fout;
+    pc.CStdErr = job->ferr;
+    pc.StdInValue = job->fin;
+    pc.StdOutValue = job->fout;
+    pc.StdErrValue = job->ferr;
     if (PicocPlatformSetExitPoint(&pc)) {
-        /* 解释器报错 / exit()：longjmp 回到这里，错误文本已写入 CStdOut（重定向文件） */
+        /* 解释器报错 / exit()：longjmp 回到这里，错误文本已写入 job->fout */
         job->exitCode = pc.PicocExitValue;
     } else {
         PicocParse(&pc, "main.c", job->src, (int)strlen(job->src),
@@ -112,22 +213,38 @@ static void *zycWorker(void *arg) {
         }
         job->exitCode = pc.PicocExitValue;
     }
-    fflush(stdout);
-    fflush(stderr);
+    fflush(job->fout);
+    fflush(job->ferr);
     PicocCleanup(&pc);
-    job->done = 1;
+    fclose(job->fin);
+    fclose(job->fout);
+    fclose(job->ferr);
+    atomic_store_explicit(&job->done, 1, memory_order_release);
     return NULL;
+}
+
+/* 放弃一个仍在运行的作业：detach + 记入遗留表 + 立即删掉三个临时文件。
+ * 文件被 unlink 后 worker 继续写的是无名 inode（且有 8 MB 落盘上限），
+ * 跑完 fclose 即彻底释放，不会影响下一次运行的新文件。
+ * job 本体等 worker 结束后由 zycReapAbandoned 回收。 */
+static void zycAbandon(ZycJob *job, pthread_t th) {
+    pthread_detach(th);
+    if (gAbandonedCount < ZYC_MAX_ABANDONED) gAbandoned[gAbandonedCount++] = job;
+    gLastJob = NULL;
+    if (job->inPath[0])  unlink(job->inPath);
+    if (job->outPath[0]) unlink(job->outPath);
+    if (job->errPath[0]) unlink(job->errPath);
 }
 
 ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
     ZycCResult r;
     ZycJob *job = NULL;
     pthread_t th;
-    FILE *fin;
     char *outText, *errText, *merged;
     size_t olen, elen;
     int waited = 0;
     int flooded = 0;
+    int inFD;
 
     memset(&r, 0, sizeof(r));
     if (source == NULL || *source == '\0') {
@@ -139,7 +256,7 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
 
     pthread_mutex_lock(&gRunLock);
     zycReapAbandoned();
-    if (gLastJob != NULL && !gLastJob->done) {
+    if (gLastJob != NULL && !atomic_load_explicit(&gLastJob->done, memory_order_acquire)) {
         pthread_mutex_unlock(&gRunLock);
         r.exitCode = -3;
         r.output = strdup("上一次运行仍未结束，请稍后再试。");
@@ -152,21 +269,6 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
         return r;
     }
 
-    zycPaths();
-    fin = fopen(gInPath, "w");
-    if (fin != NULL) {
-        if (stdinText != NULL && *stdinText != '\0')
-            fputs(stdinText, fin);
-        fclose(fin);
-    } else {
-        fin = fopen(gInPath, "w");
-        if (fin) fclose(fin);
-    }
-    /* 重定向三标准流；picoc 初始化时会抓取重定向后的 stdout 作为 CStdOut */
-    freopen(gInPath, "r", stdin);
-    freopen(gOutPath, "w+", stdout);
-    freopen(gErrPath, "w+", stderr);
-
     job = (ZycJob *)calloc(1, sizeof(ZycJob));
     if (job == NULL) {
         pthread_mutex_unlock(&gRunLock);
@@ -175,9 +277,38 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
         return r;
     }
     job->src = strdup(source);
+    atomic_init(&job->done, 0);
+    atomic_init(&job->outBytes, 0);
+
+    /* 本任务私有的三标准流文件；不碰进程级 stdin/stdout/stderr */
+    inFD = zycTempFD(job->inPath, sizeof(job->inPath), "in");
+    job->fin = (inFD >= 0) ? fdopen(inFD, "w+") : NULL;
+    if (job->fin == NULL) {
+        if (inFD >= 0) { close(inFD); unlink(job->inPath); }
+        job->inPath[0] = '\0';
+    }
+    job->fout = zycOutFile(job, job->outPath, sizeof(job->outPath), "out");
+    job->ferr = zycOutFile(job, job->errPath, sizeof(job->errPath), "err");
+    if (job->fin == NULL || job->fout == NULL || job->ferr == NULL) {
+        if (job->fin)  { fclose(job->fin);  unlink(job->inPath); }
+        if (job->fout) { fclose(job->fout); unlink(job->outPath); }
+        if (job->ferr) { fclose(job->ferr); unlink(job->errPath); }
+        free(job->src);
+        free(job);
+        pthread_mutex_unlock(&gRunLock);
+        r.exitCode = -2;
+        r.output = strdup("无法创建临时输入输出文件");
+        return r;
+    }
+    if (stdinText != NULL && *stdinText != '\0')
+        fputs(stdinText, job->fin);
+    rewind(job->fin);
     gLastJob = job;
 
     if (pthread_create(&th, NULL, zycWorker, job) != 0) {
+        fclose(job->fin);  unlink(job->inPath);
+        fclose(job->fout); unlink(job->outPath);
+        fclose(job->ferr); unlink(job->errPath);
         free(job->src);
         free(job);
         gLastJob = NULL;
@@ -187,24 +318,18 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
         return r;
     }
 
-    while (!job->done && waited < timeoutMs) {
-        struct stat st;
+    while (!atomic_load_explicit(&job->done, memory_order_acquire) && waited < timeoutMs) {
         usleep(20 * 1000);
         waited += 20;
-        /* 每 100ms 看一眼输出文件，涨到 8 MB 就判定输出洪水，立刻收手。 */
-        if (waited % 100 == 0 && stat(gOutPath, &st) == 0 && st.st_size > ZYC_MAX_OUT_FILE) {
+        /* stdout 与 stderr 合计输出超过 8 MB 就判定输出洪水，立刻收手 */
+        if (atomic_load_explicit(&job->outBytes, memory_order_relaxed) > ZYC_MAX_OUT_FILE) {
             flooded = 1;
             break;
         }
     }
 
     if (flooded) {
-        /* 与超时同样的放弃策略：detach + 遗留回收 + 屏蔽后续输出。 */
-        pthread_detach(th);
-        if (gAbandonedCount < ZYC_MAX_ABANDONED) gAbandoned[gAbandonedCount++] = job;
-        gLastJob = NULL;
-        freopen("/dev/null", "w", stdout);
-        freopen("/dev/null", "w", stderr);
+        zycAbandon(job, th);
         r.timedOut = 1;
         r.exitCode = -1;
         r.output = strdup("⏱ 运行已停止：程序输出超过 8 MB，疑似死循环或过量打印。\n"
@@ -213,15 +338,10 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
         return r;
     }
 
-    if (!job->done) {
+    if (!atomic_load_explicit(&job->done, memory_order_acquire)) {
         /* 超时：不做 pthread_cancel（可能打断 stdio 锁导致后续死锁），只 detach 并放弃。
-           job/src 故意泄漏——worker 稍后仍会写它们，由 zycReapAbandoned 在其跑完后回收。
-           把 stdout/stderr 指向 /dev/null，避免遗留线程的输出混进下一次运行。 */
-        pthread_detach(th);
-        if (gAbandonedCount < ZYC_MAX_ABANDONED) gAbandoned[gAbandonedCount++] = job;
-        gLastJob = NULL;
-        freopen("/dev/null", "w", stdout);
-        freopen("/dev/null", "w", stderr);
+           iOS 无法安全强杀线程；临时文件已 unlink，遗留线程的输出进不了任何新任务。 */
+        zycAbandon(job, th);
         r.timedOut = 1;
         r.exitCode = -1;
         r.output = strdup("⏱ 运行超时：程序可能存在死循环或计算量过大，已停止等待。\n"
@@ -232,12 +352,17 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
 
     pthread_join(th, NULL);
     r.exitCode = job->exitCode;
+
+    /* worker 已 fclose 三个文件；按路径读出内容后再删除 */
+    outText = zycReadFile(job->outPath);
+    errText = zycReadFile(job->errPath);
+    unlink(job->inPath);
+    unlink(job->outPath);
+    unlink(job->errPath);
     free(job->src);
     free(job);
     gLastJob = NULL;
 
-    outText = zycReadFile(gOutPath);
-    errText = zycReadFile(gErrPath);
     olen = strlen(outText);
     elen = strlen(errText);
     merged = (char *)malloc(olen + elen + 64);

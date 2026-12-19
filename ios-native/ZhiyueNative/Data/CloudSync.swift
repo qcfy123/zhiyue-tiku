@@ -10,6 +10,8 @@ private struct CloudMeta: Codable {
     var papers = 0
     var wrong = 0
     var records = 0
+    var chats = 0
+    var attempts = 0
 }
 
 /// papers/index.json 的目录项：缺字段不能让整份 index 解析失败（网页版 / 旧客户端可能少写字段）。
@@ -72,12 +74,16 @@ extension AppStore {
         meta.papers = papers.count
         meta.wrong = wrong.count
         meta.records = records.count
+        meta.chats = chats.count
+        meta.attempts = attempts.count
         out.append(("meta.json", prettyJSON(meta)))
-        for p in papers {
+        // ID 会拼进云端路径：非法 ID 的试卷不上云（addPapers 已重生成，这里是兜底）。
+        let safePapers = papers.filter { Paper.isValidID($0.id) }
+        for p in safePapers {
             out.append(("papers/" + p.id + ".json", prettyJSON(p)))
         }
-        let idx = papers.map {
-            CloudPaperIndexItem(id: $0.id, title: $0.title, questions: $0.questions.count, updatedAt: $0.createdAt)
+        let idx = safePapers.map {
+            CloudPaperIndexItem(id: $0.id, title: $0.title, questions: $0.questions.count, updatedAt: $0.updatedAt)
         }
         out.append(("papers/index.json", prettyJSON(idx)))
         out.append(("wrong/wrong-book.json", prettyJSON(CloudWrongBookOut(updatedAt: Clock.iso(), items: wrong))))
@@ -89,6 +95,8 @@ extension AppStore {
             out.append(("wrong/by-type/" + t + ".json", prettyJSON(CloudWrongByType(type: t, items: items))))
         }
         out.append(("records/records.json", prettyJSON(records)))
+        out.append(("chats/chats.json", prettyJSON(chats)))
+        out.append(("attempts/attempts.json", prettyJSON(attempts)))
         return out
     }
 
@@ -120,10 +128,10 @@ extension AppStore {
             lines.append("✓ 目录已就绪：" + cfg.davRoot + "/")
             let probe = try await dav.probe()
             lines.append("✓ " + probe)
-            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json")
+            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json / chats/chats.json / attempts/attempts.json")
         } catch {
             lines.append("✗ " + error.localizedDescription)
-            lines.append("排查：服务器地址带不带 /dav 尾；坚果云要用「应用密码」；http 明文需 App 允许（已允许）")
+            lines.append("排查：服务器地址带不带 /dav 尾；坚果云要用「应用密码」；http 明文仅支持局域网地址（IP / .local），公网请用 https")
         }
         return lines.joined(separator: "\n")
     }
@@ -142,13 +150,16 @@ extension AppStore {
             settings.sync.lastUpload = Clock.iso()
             save()
             return "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
-                + String(wrong.count) + " 条错题 / " + String(records.count) + " 条记录"
+                + String(wrong.count) + " 条错题 / " + String(records.count) + " 条记录 / "
+                + String(chats.count) + " 个会话 / " + String(attempts.count) + " 份进度"
         } catch {
             return "上传失败：" + error.localizedDescription
         }
     }
 
-    /// 下载并合并：试卷按 id 去重追加，错题按 key 合并（掌握状态与错误次数取更「重」的一边），记录按 id 去重。
+    /// 下载并合并：试卷按 id 去重、云端 updatedAt 更晚才覆盖本机旧版；错题按 key 完整合并；
+    /// 记录按 id 去重；AI 会话按 updatedAt、作答进度按 savedAt 取更新的一边。
+    /// 局限：删除不传播（没有墓碑记录），本机多出的数据不会被云端删掉。
     func syncDownload() async -> String {
         busy = true
         defer { busy = false }
@@ -156,17 +167,28 @@ extension AppStore {
         do {
             let client = dav
             var addedP = 0
+            var updatedP = 0
             var addedW = 0
             if let idxText = try await client.get("papers/index.json"),
                let d = idxText.data(using: .utf8),
                let list = try? JSONDecoder().decode([CloudPaperIndexItem].self, from: d) {
-                for it in list {
-                    if papers.contains(where: { $0.id == it.id }) { continue }
+                // 远端 index 同样不可信：非法 ID 一律跳过，绝不拼进请求路径。
+                for it in list where Paper.isValidID(it.id) {
                     guard let pt = try await client.get("papers/" + it.id + ".json"),
                           let pd = pt.data(using: .utf8),
-                          let p = try? JSONDecoder().decode(Paper.self, from: pd) else { continue }
-                    papers.insert(p, at: 0)
-                    addedP += 1
+                          let p = try? JSONDecoder().decode(Paper.self, from: pd),
+                          p.id == it.id else { continue }
+                    if let i = papers.firstIndex(where: { $0.id == p.id }) {
+                        let local = Clock.date(papers[i].updatedAt) ?? .distantPast
+                        let remote = Clock.date(p.updatedAt) ?? .distantPast
+                        if remote > local {
+                            papers[i] = p
+                            updatedP += 1
+                        }
+                    } else {
+                        papers.insert(p, at: 0)
+                        addedP += 1
+                    }
                 }
             }
             if let wt = try await client.get("wrong/wrong-book.json"),
@@ -174,8 +196,7 @@ extension AppStore {
                let book = try? JSONDecoder().decode(CloudWrongBookIn.self, from: wd) {
                 for w in book.items {
                     if let i = wrong.firstIndex(where: { $0.key == w.key }) {
-                        if w.mastered && !wrong[i].mastered { wrong[i].mastered = true }
-                        if w.wrongCount > wrong[i].wrongCount { wrong[i].wrongCount = w.wrongCount }
+                        wrong[i] = Self.mergeWrong(wrong[i], w)
                     } else {
                         wrong.insert(w, at: 0)
                         addedW += 1
@@ -193,11 +214,55 @@ extension AppStore {
                 records.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
                 if records.count > 60 { records.removeLast(records.count - 60) }
             }
+            var addedC = 0
+            if let ct = try await client.get("chats/chats.json"),
+               let cd = ct.data(using: .utf8),
+               let dict = try? JSONDecoder().decode([String: ChatSession].self, from: cd) {
+                for (k, v) in dict {
+                    if let old = chats[k] {
+                        if (Clock.date(v.updatedAt) ?? .distantPast) > (Clock.date(old.updatedAt) ?? .distantPast) {
+                            chats[k] = v
+                        }
+                    } else {
+                        chats[k] = v
+                        addedC += 1
+                    }
+                }
+            }
+            var addedA = 0
+            if let at = try await client.get("attempts/attempts.json"),
+               let ad = at.data(using: .utf8),
+               let dict = try? JSONDecoder().decode([String: Attempt].self, from: ad) {
+                // 只恢复本机还有对应试卷的进度，避免落下一堆孤儿进度。
+                for (k, v) in dict where papers.contains(where: { $0.id == v.paperId }) {
+                    if let old = attempts[k] {
+                        if v.savedAt > old.savedAt { attempts[k] = v }
+                    } else {
+                        attempts[k] = v
+                        addedA += 1
+                    }
+                }
+            }
             save()
-            return "合并完成：新增 " + String(addedP) + " 套试卷 / " + String(addedW) + " 条错题 / "
-                + String(addedR) + " 条记录"
+            return "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
+                + String(addedW) + " 条错题 / " + String(addedR) + " 条记录 / "
+                + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
         } catch {
             return "下载失败：" + error.localizedDescription
         }
+    }
+
+    /// 错题完整合并：错误次数取大、首次时间取早，其余字段跟 lastAt 更晚的一边；照片文件名取并集。
+    private static func mergeWrong(_ a: WrongItem, _ b: WrongItem) -> WrongItem {
+        let aNew = (Clock.date(a.lastAt) ?? .distantPast) >= (Clock.date(b.lastAt) ?? .distantPast)
+        var m = aNew ? a : b
+        m.wrongCount = max(a.wrongCount, b.wrongCount)
+        let fa = Clock.date(a.firstAt) ?? .distantFuture
+        let fb = Clock.date(b.firstAt) ?? .distantFuture
+        m.firstAt = fa <= fb ? a.firstAt : b.firstAt
+        if m.subject.isEmpty { m.subject = aNew ? b.subject : a.subject }
+        if m.paperTitle.isEmpty { m.paperTitle = aNew ? b.paperTitle : a.paperTitle }
+        m.photos = Array(Set(a.photos + b.photos)).sorted()
+        return m
     }
 }

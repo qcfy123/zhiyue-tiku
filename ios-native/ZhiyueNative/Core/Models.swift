@@ -38,9 +38,13 @@ enum QType: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     /// 题库里的题型写法五花八门（中英文、别名），统一归一到六个标准值。
-    static func parse(_ raw: String?) -> QType {
+    /// 空值按单选处理；无法识别的题型返回 nil，导入侧必须显式跳过并警告，
+    /// 不能把未知题型静默当成单选判分。
+    static func parse(_ raw: String?) -> QType? {
         let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch s {
+        case "":
+            return .single
         case "single", "单选", "单选题", "radio":
             return .single
         case "multi", "multiple", "多选", "多选题", "checkbox":
@@ -54,7 +58,7 @@ enum QType: String, Codable, CaseIterable, Identifiable, Sendable {
         case "programming", "program", "code", "coding", "c", "c语言", "编程", "编程题", "程序设计":
             return .programming
         default:
-            return .single
+            return nil
         }
     }
 }
@@ -89,7 +93,7 @@ struct Question: Codable, Identifiable, Hashable, Sendable {
         self.tags = tags
     }
 
-    enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey {
         case id, type, question, answer, score, tags
         case options, choices
         case explanation, analysis
@@ -99,7 +103,12 @@ struct Question: Codable, Identifiable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let rawId = c.lenient("id", "")
         id = rawId.isEmpty ? UUID().uuidString : rawId
-        type = QType.parse(c.lenient("type", ""))
+        let rawType = c.lenient("type", "")
+        guard let t = QType.parse(rawType) else {
+            throw DecodingError.dataCorruptedError(forKey: .type, in: c,
+                                                   debugDescription: "无法识别的题型：" + rawType)
+        }
+        type = t
         question = c.lenient("question", "")
 
         // 选项三套写法都收：数组 / "A.甲;B.乙" 字符串 / {"A":"甲"} 对象。
@@ -158,7 +167,18 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
     var duration: Int
     var summary: String
     var createdAt: String
+    /// 最近一次内容修改时间：云同步按它决定要不要覆盖本机旧版本。
+    var updatedAt: String
     var questions: [Question]
+    /// 导入时被跳过的题（题型无法识别等）的题干摘要：仅供导入报告，不参与编解码。
+    var skippedQuestions: [String] = []
+
+    /// 试卷 ID 会拼进 WebDAV 云端路径（papers/<id>.json）：只允许 ASCII 字母数字与 -_，
+    /// 拒绝 / \ . % 等一切路径特殊内容，杜绝 ../ 路径穿越。空串也视为非法。
+    static func isValidID(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 64 else { return false }
+        return s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
 
     init(id: String = UUID().uuidString,
          title: String = "未命名试卷",
@@ -166,6 +186,7 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
          duration: Int = 30,
          summary: String = "",
          createdAt: String = Clock.iso(),
+         updatedAt: String = "",
          questions: [Question] = []) {
         self.id = id
         self.title = title
@@ -173,11 +194,12 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
         self.duration = duration
         self.summary = summary
         self.createdAt = createdAt
+        self.updatedAt = updatedAt.isEmpty ? createdAt : updatedAt
         self.questions = questions
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, duration, questions, createdAt
+        case id, title, duration, questions, createdAt, updatedAt
         case subject
         case subjectCN = "科目"
         case summary = "description"
@@ -186,14 +208,19 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let rawId = c.lenient("id", "")
-        id = rawId.isEmpty ? UUID().uuidString : rawId
+        // 导入的 id 不可信：非法（含路径特殊字符）一律重新生成，绝不带进云端路径。
+        id = Paper.isValidID(rawId) ? rawId : UUID().uuidString
         let t = c.lenient("title", "")
         title = t.isEmpty ? "未命名试卷" : t
         duration = max(1, c.lenientInt("duration", 30))
         let s = c.lenient("summary", "")
         summary = s.isEmpty ? c.lenient("description", "") : s
         createdAt = c.lenient("createdAt", Clock.iso())
-        questions = c.lenient("questions", [Question]())
+        updatedAt = c.lenient("updatedAt", createdAt)
+        // 逐题容错：单题解码失败（如题型无法识别）只跳过该题并记录，不拖垮整卷。
+        let lossy = c.lenient("questions", [LossyQuestion]())
+        questions = lossy.compactMap { $0.q }
+        skippedQuestions = lossy.filter { $0.q == nil }.map { $0.desc }
         var subj = c.lenient("subject", "")
         if subj.isEmpty { subj = c.lenient("科目", "") }
         subject = subj
@@ -207,12 +234,31 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
         try c.encode(duration, forKey: .duration)
         try c.encode(summary, forKey: .summary)
         try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(questions, forKey: .questions)
     }
 
     /// 满分：题目没写分值的按 5 分计（与判分口径一致）。
     var totalScore: Double {
         questions.reduce(0) { $0 + ($1.score > 0 ? $1.score : 5) }
+    }
+}
+
+/// 导入逐题容错包装：单题解码失败时记一条题干摘要，而不是让整卷失败。
+private struct LossyQuestion: Decodable {
+    let q: Question?
+    let desc: String
+
+    init(from decoder: Decoder) throws {
+        do {
+            q = try Question(from: decoder)
+            desc = ""
+        } catch {
+            q = nil
+            let c = try? decoder.container(keyedBy: Question.CodingKeys.self)
+            let stem = c?.lenient("question", "") ?? ""
+            desc = stem.isEmpty ? "（题干无法读取）" : String(stem.prefix(30))
+        }
     }
 }
 
@@ -331,7 +377,7 @@ extension RecordItem {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.lenient("id", UUID().uuidString)
         question = c.lenient("question", "")
-        type = QType.parse(c.lenient("type", ""))
+        type = QType.parse(c.lenient("type", "")) ?? .single
         userAnswer = c.lenientAnswer("userAnswer")
         answerDisplay = c.lenient("answerDisplay", "")
         got = c.lenientNumber("got", 0)

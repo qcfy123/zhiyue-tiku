@@ -22,6 +22,37 @@ enum DavError: LocalizedError {
     }
 }
 
+/// 网络安全底线：默认只走 HTTPS；http 明文仅放行局域网地址（IP / .local / 无点主机名）。
+/// AI 接口与 WebDAV 共用，避免 API Key / Basic 密码经公网明文传输。
+enum NetSafety {
+    /// 是否局域网主机：localhost、*.local、无点主机名、IPv4 / IPv6 字面量。
+    static func isLocalHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || h.hasSuffix(".local") { return true }
+        if !h.contains(".") && !h.contains(":") { return true }
+        let parts = h.split(separator: ".")
+        if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) { return true }
+        if h.contains(":") && h.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." }) { return true }
+        return false
+    }
+
+    /// http 且非局域网 → 返回阻止原因；其余（https / 局域网 http）放行。
+    static func plaintextBlockReason(_ url: URL, label: String = "服务器地址") -> String? {
+        guard url.scheme?.lowercased() == "http", let host = url.host, !isLocalHost(host) else { return nil }
+        return label + "是公网 http 明文地址，账号密码会不加密传输，已阻止请求。请改用 https；局域网 IP 或 .local 地址可继续用 http。"
+    }
+
+    /// 设置页实时警示：局域网 http 提示风险，公网 http 提示会被阻止。
+    static func httpWarning(_ base: String) -> String? {
+        let s = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let u = URL(string: s), u.scheme?.lowercased() == "http", let host = u.host else { return nil }
+        if isLocalHost(host) {
+            return "当前为局域网 http 明文连接：密码不加密传输，请仅在可信局域网内使用。"
+        }
+        return "公网地址必须使用 https：http 明文会泄露账号密码，请求将被阻止。"
+    }
+}
+
 /// WebDAV 客户端：把同步配置翻译成 HTTP 请求，自身不存任何状态。
 ///
 /// 密码由调用方从 SecretStore 取出后传进来——这里不碰钥匙串，
@@ -52,17 +83,33 @@ struct WebDAVClient {
         s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? s
     }
 
-    func url(path: String) -> URL? {
+    /// 路径段安全校验：拒绝 .、..、反斜杠、百分号（防编码后的分隔符）与控制字符。
+    /// 不能只靠 URL 编码——服务端解码后 ".." 照样穿越目录，必须在拼接前拒绝。
+    static func safeSegment(_ s: String) -> Bool {
+        if s.isEmpty || s == "." || s == ".." { return false }
+        if s.contains("\\") || s.contains("%") { return false }
+        return !s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    /// 目标服务器地址（不含代理包装），供明文检查用。
+    private func directURL(path: String) -> URL? {
         // 根地址尾部斜杠全部去掉，后面统一用 "/" 拼段，避免出现 "//"。
         var host = base
         while host.hasSuffix("/") { host.removeLast() }
         guard !host.isEmpty else { return nil }
 
         // root 在前、调用方给的路径在后；空段丢掉，"a//b" 与 "a/b" 落到同一个地址。
+        // 任何一段不安全（.. / \ / % 等）整体拒绝，宁可同步失败也不越出根目录。
         var target = host
         for seg in (root.split(separator: "/") + path.split(separator: "/")) where !seg.isEmpty {
+            guard WebDAVClient.safeSegment(String(seg)) else { return nil }
             target += "/" + WebDAVClient.enc(String(seg))
         }
+        return URL(string: target)
+    }
+
+    func url(path: String) -> URL? {
+        guard var target = directURL(path: path)?.absoluteString else { return nil }
 
         if !proxy.isEmpty {
             // 目标地址整体按 query 规则再转一次，否则代理会把其中的 & ? 当成自己的参数。
@@ -94,6 +141,13 @@ struct WebDAVClient {
     private func send(_ method: String, _ path: String, body: Data?,
                       contentType: String?, timeout: TimeInterval) async throws -> (Int, Data) {
         guard let target = url(path: path) else { throw DavError.badURL }
+        // 明文阻止：目标地址与代理地址都要查——Basic 认证头会原样发给代理。
+        if let direct = directURL(path: path), let why = NetSafety.plaintextBlockReason(direct) {
+            throw DavError.network(why)
+        }
+        if let why = NetSafety.plaintextBlockReason(target, label: proxy.isEmpty ? "服务器地址" : "代理地址") {
+            throw DavError.network(why)
+        }
 
         var req = URLRequest(url: target, timeoutInterval: timeout)
         req.httpMethod = method
@@ -123,13 +177,20 @@ struct WebDAVClient {
         return (http.statusCode, data)
     }
 
-    /// 建目录。201 = 新建成功；405 / 301 = 目录已存在；200 / 204 / 409 也都放过——
-    /// 各家服务端对「已存在」和「父目录还没建」的返回码并不统一，一律当成功处理。
+    /// 建目录（RFC 4918）：201 新建成功；405 = 该地址已有资源，须 PROPFIND 确认确实是目录；
+    /// 409 = 上级目录不存在，必须立刻报错——假装成功会把真正的失败拖到后面 PUT 才暴露。
     func mkcol(_ path: String) async throws {
         let (code, body) = try await send("MKCOL", path, body: nil, contentType: nil, timeout: 25)
         switch code {
-        case 200, 201, 204, 301, 405, 409:
+        case 200, 201, 204, 301:
             return
+        case 405:
+            let (pcode, pbody) = try await send("PROPFIND", path, body: nil, contentType: nil, timeout: 25)
+            let xml = String(data: pbody, encoding: .utf8)?.lowercased() ?? ""
+            if pcode == 207 && xml.contains("collection") { return }
+            throw DavError.http(code, path + "（该地址已存在且不是目录，请更换根目录名）")
+        case 409:
+            throw DavError.http(code, path + "（上级目录不存在，请检查服务器地址与根目录设置）")
         default:
             throw DavError.http(code, WebDAVClient.text(body))
         }
@@ -155,10 +216,18 @@ struct WebDAVClient {
         return String(data: body, encoding: .utf8)
     }
 
-    /// 逐层建目录：root、root/papers、root/wrong、root/wrong/by-type、root/records。
-    /// 必须自上而下：父目录不存在时 MKCOL 子目录会被服务端拒绝。
+    /// 逐层建目录：root（可能多级）、papers、wrong、wrong/by-type、records、chats、attempts。
+    /// 必须自上而下逐级创建并验证：父目录不存在时 MKCOL 子目录会被服务端 409 拒绝。
     func ensureDirs() async throws {
-        for dir in ["", "papers", "wrong", "wrong/by-type", "records"] {
+        // root 可能是 "a/b" 这样的多级路径：用空 root 的副本从第一级开始建。
+        var up = self
+        up.root = ""
+        var prefix = ""
+        for seg in root.split(separator: "/") where !seg.isEmpty {
+            prefix += (prefix.isEmpty ? "" : "/") + seg
+            try await up.mkcol(prefix)
+        }
+        for dir in ["papers", "wrong", "wrong/by-type", "records", "chats", "attempts"] {
             try await mkcol(dir)
         }
     }

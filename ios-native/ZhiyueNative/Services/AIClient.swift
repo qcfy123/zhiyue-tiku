@@ -4,6 +4,7 @@ enum AIError: LocalizedError {
     case noKey
     case noModel
     case badURL
+    case insecure(String)
     case http(Int, String)
     case empty
 
@@ -15,6 +16,8 @@ enum AIError: LocalizedError {
             return "还没有填模型名（设置 → AI 辅导）"
         case .badURL:
             return "Base URL 不合法，检查一下有没有写错"
+        case .insecure(let why):
+            return why
         case .http(let code, let body):
             return "接口返回 HTTP " + String(code) + "：" + body
         case .empty:
@@ -65,6 +68,9 @@ struct AIClient {
 
     private func request(_ path: String, timeout: TimeInterval) throws -> URLRequest {
         guard let u = url(path) else { throw AIError.badURL }
+        if let why = NetSafety.plaintextBlockReason(u, label: "AI 接口地址") {
+            throw AIError.insecure(why)
+        }
         var req = URLRequest(url: u)
         req.timeoutInterval = timeout
         req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")

@@ -70,7 +70,8 @@ enum AIGen {
             throw GenError.badJSON(String(text.prefix(120)))
         }
         let typeStr = (obj["type"] as? String) ?? "single"
-        let qtype = QType.parse(typeStr)
+        // AI 输出受提示词约束只会给标准题型；万一给了别名之外的值，兜底按单选。
+        let qtype = QType.parse(typeStr) ?? .single
         let question = (obj["question"] as? String) ?? ""
         guard !question.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw GenError.badJSON("缺少题干 question")

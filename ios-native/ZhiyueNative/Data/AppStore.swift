@@ -213,7 +213,8 @@ final class AppStore {
         var count = 0
         for var p in ps {
             guard !p.questions.isEmpty else { continue }
-            if seen.contains(p.id) { p.id = UUID().uuidString }
+            // ID 会拼进 WebDAV 云端路径：非法（含 / .. 等）或与现有试卷重复的一律重生成。
+            if !Paper.isValidID(p.id) || seen.contains(p.id) { p.id = UUID().uuidString }
             seen.insert(p.id)
             fresh.append(p)
             count += p.questions.count
@@ -251,6 +252,7 @@ final class AppStore {
     func setPaperSubject(_ paperId: String, _ subject: String) {
         guard let i = papers.firstIndex(where: { $0.id == paperId }) else { return }
         papers[i].subject = subject
+        papers[i].updatedAt = Clock.iso()
         for j in wrong.indices where wrong[j].paperId == paperId && wrong[j].subject.isEmpty {
             wrong[j].subject = subject
         }
@@ -264,6 +266,7 @@ final class AppStore {
         if let i = papers.firstIndex(where: { $0.title == title }) {
             papers[i].questions.append(contentsOf: qs)
             if papers[i].subject.isEmpty { papers[i].subject = subject }
+            papers[i].updatedAt = Clock.iso()
             save()
             return papers[i]
         }

@@ -245,6 +245,9 @@ private struct SettingsPage: View {
                 GlassFieldBlock(label: "Base URL（留空用默认）", placeholder: "https://…",
                                 text: $vm.draft.ai.base, keyboard: .URL, note: "实际请求：" + vm.aiBaseShown)
             }
+            if let warn = NetSafety.httpWarning(vm.draft.ai.base) {
+                GlassNote(text: warn, tone: pal.warn)
+            }
             GlassBlock {
                 VStack(alignment: .leading, spacing: 6) {
                     GlassFieldBlock(label: "模型名", placeholder: "如 gpt-4o-mini", text: $vm.draft.ai.model)
@@ -306,6 +309,9 @@ private struct SettingsPage: View {
                     VStack(alignment: .leading, spacing: 10) {
                         GlassFieldBlock(label: "服务器地址", placeholder: "如 https://dav.jianguoyun.com/dav",
                                         text: $vm.draft.sync.davBase, keyboard: .URL)
+                        if let warn = NetSafety.httpWarning(vm.draft.sync.davBase) {
+                            GlassNote(text: warn, tone: pal.warn)
+                        }
                         GlassFieldBlock(label: "账号", placeholder: "账号", text: $vm.draft.sync.davUser)
                         GlassFieldBlock(label: "密码 / 应用密码（已保存可留空）", placeholder: "密码",
                                         text: $vm.davPassInput, secure: true)

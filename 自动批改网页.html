@@ -739,9 +739,12 @@ function download(name, content, mime){
 const ALLOWED_TAGS = ["br","b","strong","i","em","u","s","sub","sup","small","span","p","div","img","code","pre","hr","ul","ol","li","table","thead","tbody","tr","td","th","math","mi","mn","mo","msup","msub","mfrac","msqrt","mrow","annotation","semantics","mtext"];
 function rich(text){
   let s = String(text ?? "");
+  /* 超长富文本直接截断，防止恶意题库用大体积内容拖垮渲染 */
+  if(s.length > 200000) s = s.slice(0, 200000);
   if(!/<[a-z][\s\S]*>/i.test(s)) return esc(s).replace(/\n/g,"<br>");
   const tmp = document.createElement("div");
   tmp.innerHTML = s;
+  let imgCount = 0;
   (function walk(node){
     const kids = Array.from(node.childNodes);
     for(const el of kids){
@@ -755,15 +758,31 @@ function rich(text){
         el.replaceWith(frag);
         continue;
       }
+      /* 图片只收有限类型的内联 base64（≤400KB、全篇 ≤8 张）：
+         外链图片会向第三方服务器暴露访问者 IP，一律降级为 alt 文本 */
+      if(tag === "img"){
+        const src = el.getAttribute("src") || "";
+        const okSrc = /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src) && src.length <= 400000;
+        if(!okSrc || imgCount >= 8){
+          el.replaceWith(document.createTextNode(el.getAttribute("alt") || "[图片]"));
+          continue;
+        }
+        imgCount++;
+      }
       for(const at of Array.from(el.attributes)){
         const n = at.name.toLowerCase();
         if(n.startsWith("on")) el.removeAttribute(at.name);
         else if(n === "href" || n === "src" || n === "xlink:href"){
-          if(/^\s*(javascript|data|vbscript):/i.test(at.value) && !(tag==="img" && /^\s*data:image\//i.test(at.value))) el.removeAttribute(at.name);
-        } else if(!["class","style","width","height","alt","title","colspan","rowspan","src","href","target","rel","id"].includes(n)){
+          if(/^\s*(javascript|data|vbscript):/i.test(at.value) && !(tag==="img" && /^\s*data:image\/(png|jpe?g|gif|webp);base64,/i.test(at.value))) el.removeAttribute(at.name);
+        } else if(n === "width" || n === "height"){
+          /* 尺寸只收纯数字/百分比且不超过 1200，防止超大值撑爆布局 */
+          if(!/^\d{1,4}%?$/.test(at.value) || parseInt(at.value, 10) > 1200) el.removeAttribute(at.name);
+        } else if(!["class","alt","title","colspan","rowspan","src","href","target","rel"].includes(n)){
+          /* style / id 等一律删除：任意 CSS 可干扰整页布局甚至覆盖点击区域 */
           el.removeAttribute(at.name);
         }
       }
+      if(tag === "a" && el.getAttribute("target")) el.setAttribute("rel", "noopener noreferrer");
       walk(el);
     }
   })(tmp);
@@ -3806,8 +3825,9 @@ function batchPasteQuestions(p){
 }
 
 /* ========== 17.5 本地保险库 / iCloud 云同步 / AI 讲解 ========== */
-const VAULT = { key:null, warned:false, hasSubtle:!!(typeof crypto !== "undefined" && crypto.subtle) };
-function vaultWarnOnce(){ if(!VAULT.warned){ VAULT.warned = true; toast("当前浏览器不支持 Web Crypto 加密接口，密钥改用本地混淆存储（安全性降低）","warn",4200); } }
+const VAULT = { key:null, warned:false, fails:0, lockedUntil:0, hasSubtle:!!(typeof crypto !== "undefined" && crypto.subtle) };
+/* 没有 Web Crypto 就直接拒绝创建/保存：Base64 只是编码不是加密，不能当安全降级方案 */
+function vaultWarnOnce(){ if(!VAULT.warned){ VAULT.warned = true; toast("当前环境不支持 Web Crypto（crypto.subtle），无法加密存储，已禁用保险库。请改用 HTTPS 访问或更换现代浏览器","warn",5200); } }
 function b64buf(buf){ const u = new Uint8Array(buf); let s = ""; for(let i=0;i<u.length;i++) s += String.fromCharCode(u[i]); return btoa(s); }
 function unb64(str){ const bin = atob(str); const u = new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i] = bin.charCodeAt(i); return u; }
 async function vaultDerive(pw, salt, iter){
@@ -3817,23 +3837,42 @@ async function vaultDerive(pw, salt, iter){
 function vaultHas(){ return !!store.get(KEY.vault); }
 function vaultMeta(){ try{ return JSON.parse(store.get(KEY.vault) || "{}"); }catch(e){ return {} } }
 async function vaultCreate(pw){
+  if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  if(VAULT.hasSubtle) VAULT.key = await vaultDerive(pw, salt, 120000);
-  else { vaultWarnOnce(); VAULT.key = { fake:pw }; }
+  VAULT.key = await vaultDerive(pw, salt, 120000);
   store.set(KEY.vault, JSON.stringify({ v:1, iter:120000, salt:b64buf(salt), ct:null, iv:null }));
   await vaultPersist({});
+  VAULT.fails = 0; VAULT.lockedUntil = 0;
+  return true;
 }
 async function vaultUnlock(pw){
+  if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
+  if(Date.now() < VAULT.lockedUntil){
+    toast("错误次数过多，请 " + Math.ceil((VAULT.lockedUntil - Date.now())/1000) + " 秒后再试","warn");
+    return false;
+  }
   const meta = vaultMeta(); if(!meta.salt) return false;
-  if(!VAULT.hasSubtle){ vaultWarnOnce(); VAULT.key = { fake:pw }; return true; }
+  /* 旧版无 Web Crypto 时留下的是 Base64 明文库（有 ct 没 iv）：直接清除，要求重建 */
+  if(meta.ct && !meta.iv){
+    toast("检测到旧版未加密的保险库，已清除；请重新创建并重新保存密钥","warn",5200);
+    store.del(KEY.vault); VAULT.key = null;
+    return false;
+  }
   let key; try{ key = await vaultDerive(pw, unb64(meta.salt), meta.iter || 120000); }catch(e){ return false }
-  if(meta.ct){ try{ await crypto.subtle.decrypt({ name:"AES-GCM", iv:unb64(meta.iv) }, key, unb64(meta.ct)); }catch(e){ return false } }
-  VAULT.key = key; return true;
+  if(meta.ct){
+    try{ await crypto.subtle.decrypt({ name:"AES-GCM", iv:unb64(meta.iv) }, key, unb64(meta.ct)); }
+    catch(e){
+      VAULT.fails++;
+      if(VAULT.fails >= 5){ VAULT.lockedUntil = Date.now() + 30000; VAULT.fails = 0; toast("连续输错 5 次，保险库锁定 30 秒","warn",4200); }
+      return false;
+    }
+  }
+  VAULT.fails = 0; VAULT.key = key; return true;
 }
 function vaultLock(){ VAULT.key = null; }
 async function vaultPersist(secrets){
+  if(!VAULT.hasSubtle){ vaultWarnOnce(); throw new Error("当前环境不支持 Web Crypto，无法加密保存"); }
   const meta = vaultMeta();
-  if(!VAULT.hasSubtle){ vaultWarnOnce(); meta.ct = btoa(unescape(encodeURIComponent(JSON.stringify(secrets)))); meta.iv = null; store.set(KEY.vault, JSON.stringify(meta)); return; }
   if(!VAULT.key) throw new Error("保险库未解锁");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name:"AES-GCM", iv:iv }, VAULT.key, new TextEncoder().encode(JSON.stringify(secrets)));
@@ -3844,7 +3883,6 @@ async function vaultSecrets(){
   if(!VAULT.key) return null;
   const meta = vaultMeta();
   if(!meta.ct) return {};
-  if(!VAULT.hasSubtle){ try{ return JSON.parse(decodeURIComponent(escape(atob(meta.ct))) || "{}"); }catch(e){ return {} } }
   const pt = await crypto.subtle.decrypt({ name:"AES-GCM", iv:unb64(meta.iv) }, VAULT.key, unb64(meta.ct));
   return JSON.parse(new TextDecoder().decode(pt) || "{}");
 }
@@ -3855,25 +3893,33 @@ async function vaultGetSecret(name){
   const s = await vaultSecrets(); return s ? (s[name] || null) : null;
 }
 async function vaultRekey(pw, secrets){
+  if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  if(VAULT.hasSubtle) VAULT.key = await vaultDerive(pw, salt, 120000); else VAULT.key = { fake:pw };
+  VAULT.key = await vaultDerive(pw, salt, 120000);
   store.set(KEY.vault, JSON.stringify({ v:1, iter:120000, salt:b64buf(salt), ct:null, iv:null }));
   await vaultPersist(secrets);
+  return true;
 }
 async function ensureUnlocked(){
   if(VAULT.key) return true;
+  if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
+  if(Date.now() < VAULT.lockedUntil){
+    toast("错误次数过多，请 " + Math.ceil((VAULT.lockedUntil - Date.now())/1000) + " 秒后再试","warn");
+    return false;
+  }
   if(!vaultHas()){
-    const pw = await promptBox({ title:"创建本地保险库", label:"设置主密码（至少 4 位）", hint:"用于 AES-GCM 加密 API Key 等本机敏感项，仅存本机；遗忘无法找回", password:true });
+    const pw = await promptBox({ title:"创建本地保险库", label:"设置主密码（至少 8 位）", hint:"用于 AES-GCM 加密 API Key 等本机敏感项，仅存本机；遗忘无法找回", password:true });
     if(pw == null || pw === "") return false;
-    if(String(pw).length < 4){ toast("主密码至少 4 位","warn"); return false; }
+    if(String(pw).length < 8){ toast("主密码至少 8 位","warn"); return false; }
     const pw2 = await promptBox({ title:"创建本地保险库", label:"再次输入主密码确认", password:true });
     if(pw2 !== pw){ toast("两次输入不一致","bad"); return false; }
-    await vaultCreate(pw); return true;
+    return await vaultCreate(pw);
   }
   const pw = await promptBox({ title:"解锁保险库", label:"输入主密码以解锁本机加密的密钥", password:true });
   if(pw == null) return false;
   if(await vaultUnlock(pw)) return true;
-  toast("主密码错误","bad"); return false;
+  if(Date.now() >= VAULT.lockedUntil) toast("主密码错误","bad");
+  return false;
 }
 /* ---------- iCloud 云盘读写层 ----------
    三种运行形态，对外统一接口：
@@ -4632,7 +4678,9 @@ function bindSyncCard(){
 function vaultCardHTML(){
   const has = vaultHas();
   return '<div class="card pad" style="margin-bottom:1rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">🔑 密钥与保险库（本地加密）</h3>' +
-    '<div class="alert info"><span class="ai">🔒</span><div>AI API Key 等本机敏感项经 <b>AES-GCM + PBKDF2（12 万次迭代）</b> 加密后存于本机 localStorage；主密码仅用于本机解锁，不上传、不导出。</div></div>' +
+    (VAULT.hasSubtle
+      ? '<div class="alert info"><span class="ai">🔒</span><div>AI API Key 等本机敏感项经 <b>AES-GCM + PBKDF2（12 万次迭代）</b> 加密后存于本机 localStorage；主密码仅用于本机解锁，不上传、不导出。连续输错 5 次将锁定 30 秒。</div></div>'
+      : '<div class="alert warn"><span class="ai">⚠️</span><div>当前环境不支持 Web Crypto（crypto.subtle），<b>无法提供真正的加密存储</b>，保险库的创建与保存已禁用。请通过 HTTPS 访问本页面，或更换现代浏览器后再保存密钥。</div></div>') +
     '<div class="kv-row"><span id="v-status" class="badge ' + (VAULT.key ? "ok" : "gray") + '">' + (VAULT.key ? "🔓 本会话已解锁" : (has ? "🔒 保险库已锁定" : "未创建保险库")) + '</span>' +
       (VAULT.key ? '<button class="btn s" id="v-lock">🔒 锁定</button>' : '<button class="btn s p" id="v-unlock">🔓 解锁 / 创建保险库</button>') +
       (has ? '<button class="btn s" id="v-chpw">✎ 修改主密码</button>' : "") + '</div>' +
@@ -4651,10 +4699,11 @@ function bindVaultCard(){
   const cb = gid("v-chpw"); if(cb) cb.onclick = async () => {
     const old = await promptBox({ title:"修改主密码", label:"输入当前主密码", password:true }); if(old == null) return;
     if(!await vaultUnlock(old)){ toast("当前主密码错误","bad"); return; }
-    const nw = await promptBox({ title:"修改主密码", label:"新主密码（至少 4 位）", password:true }); if(nw == null) return;
-    if(String(nw).length < 4){ toast("主密码至少 4 位","warn"); return; }
+    const nw = await promptBox({ title:"修改主密码", label:"新主密码（至少 8 位）", password:true }); if(nw == null) return;
+    if(String(nw).length < 8){ toast("主密码至少 8 位","warn"); return; }
     const secrets = (await vaultSecrets()) || {};
-    await vaultRekey(nw, secrets); toast("主密码已修改","ok"); refresh();
+    if(!await vaultRekey(nw, secrets)){ toast("当前环境不支持加密，主密码未修改","warn"); return; }
+    toast("主密码已修改","ok"); refresh();
   };
   const kas = gid("v-aikey-save"); if(kas) kas.onclick = async () => {
     const v = gid("v-aikey").value.trim(); if(!v){ toast("请先粘贴 API Key","warn"); return; }

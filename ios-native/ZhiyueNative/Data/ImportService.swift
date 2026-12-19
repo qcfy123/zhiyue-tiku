@@ -5,10 +5,23 @@ import Foundation
 /// 解析全部是不碰 AppStore 的纯计算（Importer），放进后台线程跑，界面不会卡住；
 /// 入库回到主线程，一次把全部试卷插进去、只写一次盘。
 enum Importer {
-    /// 解析结果：试卷 + 出错时给用户看的说明。
+    /// 解析结果：试卷 + 出错时给用户看的说明 + 不致命但需要告知的警告（跳题、列数不齐等）。
     struct Parsed: Sendable {
         var papers: [Paper] = []
         var error: String?
+        var warnings: [String] = []
+    }
+
+    /// CSV 结构性错误：目前只有未闭合引号一种，直接拒绝整个文件而不是错位吞行。
+    enum CSVError: LocalizedError {
+        case unclosedQuote
+
+        var errorDescription: String? {
+            switch self {
+            case .unclosedQuote:
+                return "CSV 存在未闭合的双引号：文件末尾仍在引号内，后续行会被并进同一单元格。请补全引号后重新导入"
+            }
+        }
     }
 
     // MARK: - JSON
@@ -29,14 +42,22 @@ enum Importer {
             }
         }
         var out: [Paper] = []
+        var warnings: [String] = []
         for item in buckets {
             guard let d = try? JSONSerialization.data(withJSONObject: item),
                   var p = try? JSONDecoder().decode(Paper.self, from: d),
                   !p.questions.isEmpty else { continue }
             if p.title == "未命名试卷" { p.title = fallbackTitle }
+            // 未知题型等解码失败的题被逐题跳过：必须告知用户，不能静默丢题。
+            if !p.skippedQuestions.isEmpty {
+                let stems = p.skippedQuestions.prefix(3).joined(separator: "、")
+                let more = p.skippedQuestions.count > 3 ? " 等" : ""
+                warnings.append("《" + p.title + "》跳过 " + String(p.skippedQuestions.count)
+                                + " 题（题型无法识别等）：" + stems + more)
+            }
             out.append(p)
         }
-        return Parsed(papers: out)
+        return Parsed(papers: out, warnings: warnings)
     }
 
     // MARK: - CSV 解析
@@ -59,7 +80,8 @@ enum Importer {
     }
 
     /// 完整 CSV 解析：支持引号包裹、转义引号 `""` 与单元格内换行；空行自动跳过。
-    static func parseCSVRows(_ text: String) -> [[String]] {
+    /// 文件结束时引号仍未闭合属于格式错误，抛 CSVError.unclosedQuote。
+    static func parseCSVRows(_ text: String) throws -> [[String]] {
         var t = text
         if t.hasPrefix("\u{FEFF}") { t.removeFirst() }
         t = t.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -110,6 +132,7 @@ enum Importer {
             }
             i = t.index(after: i)
         }
+        if inQuote { throw CSVError.unclosedQuote }
         if !cell.isEmpty || !row.isEmpty { endRow() }
         return rows.map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
     }
@@ -158,7 +181,9 @@ enum Importer {
 
     /// 导入 CSV：paper 列相同的行归为一套卷，标题优先取 paper_title。试卷顺序与 CSV 里的一致。
     static func parseCSV(_ text: String, title: String) -> Parsed {
-        let rows = parseCSVRows(text)
+        let rows: [[String]]
+        do { rows = try parseCSVRows(text) }
+        catch { return Parsed(error: error.localizedDescription) }
         guard rows.count >= 2 else { return Parsed(error: "CSV 至少需要表头 + 一行数据") }
         var map: [String: Int] = [:]
         for (i, h) in rows[0].enumerated() {
@@ -176,10 +201,23 @@ enum Importer {
         }
         var groups: [String: Group] = [:]
         var order: [String] = []
+        var warnings: [String] = []
+        var skipped: [String] = []
+        // 列数与表头不一致的行照常按列名取值，但要提醒用户可能有错位。
+        let headCount = rows[0].count
+        let ragged = rows.dropFirst().filter { $0.count != headCount }.count
+        if ragged > 0 {
+            warnings.append("有 " + String(ragged) + " 行列数与表头（" + String(headCount) + " 列）不一致，请核对是否错位")
+        }
 
         for cells in rows.dropFirst() {
             let qText = cellValue(cells, map, "question")
             if qText.isEmpty { continue }
+            // 未知题型显式跳过并记录，绝不静默按单选判分。
+            guard let type = QType.parse(cellValue(cells, map, "type")) else {
+                skipped.append(String(qText.prefix(30)))
+                continue
+            }
             let paperKey = cellValue(cells, map, "paper")
             let paperTitle = cellValue(cells, map, "paperTitle")
             let gk = paperKey.isEmpty ? (paperTitle.isEmpty ? "_default" : "t:" + paperTitle) : "p:" + paperKey
@@ -193,7 +231,6 @@ enum Importer {
                 order.append(gk)
             }
 
-            let type = QType.parse(cellValue(cells, map, "type"))
             let opts = splitCellList(cellValue(cells, map, "options")).map { raw -> String in
                 let chars = Array(raw)
                 if chars.count >= 2, chars[0].isLetter, chars[0].isASCII, ".、．)）:：".contains(chars[1]) {
@@ -223,8 +260,13 @@ enum Importer {
             out.append(Paper(title: g.title, subject: g.subject, duration: g.duration > 0 ? g.duration : 30,
                              summary: "CSV 导入", questions: g.questions))
         }
+        if !skipped.isEmpty {
+            let stems = skipped.prefix(3).joined(separator: "、")
+            let more = skipped.count > 3 ? " 等" : ""
+            warnings.append("跳过 " + String(skipped.count) + " 题（题型无法识别）：" + stems + more)
+        }
         if out.isEmpty { return Parsed(error: "没有解析出题目，检查是否有空行或分隔符不对") }
-        return Parsed(papers: out)
+        return Parsed(papers: out, warnings: warnings)
     }
 }
 
@@ -249,6 +291,10 @@ extension AppStore {
         if let e = r.error { return e }
         let added = addPapers(r.papers)
         guard added.added > 0 else { return "没解析出试卷：请确认包含 questions 数组" }
-        return "已导入 " + String(added.added) + " 套试卷 / " + String(added.questions) + " 题"
+        var msg = "已导入 " + String(added.added) + " 套试卷 / " + String(added.questions) + " 题"
+        if !r.warnings.isEmpty {
+            msg += "\n⚠️ " + r.warnings.joined(separator: "\n⚠️ ")
+        }
+        return msg
     }
 }
