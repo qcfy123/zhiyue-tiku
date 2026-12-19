@@ -224,7 +224,7 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 | 服务 | 服务器地址写法 | 密码 |
 | --- | --- | --- |
 | 坚果云 | `https://dav.jianguoyun.com/dav` | 「安全选项 → 添加应用密码」生成的应用密码，登录密码无效 |
-| 群晖 | `http://域名:5005` | WebDAV Server 套件里建的账号密码 |
+| 群晖 | `https://域名:5006`（局域网内可用 `http://内网IP:5005`；1.4.4 起公网明文 http 会被拦下） | WebDAV Server 套件里建的账号密码 |
 | Nextcloud | `https://域名/remote.php/dav/files/用户名` | 同上 |
 
 WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`，原生版另加 `records/` 同步成绩记录），随时切换不丢数据；云端根目录默认 `zhiyue-tiku`，可改。
@@ -274,13 +274,13 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.4.3-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.4.4-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
 2. 体积参考：IPA 约 3.0 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 5.7 MB（内联了 picoc C 解释器）。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
 
-已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 26.0（1.3.0 起界面全部改用苹果官方 Liquid Glass API，从 17.0 提到 26.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 允许明文（WebDAV 走 http 的群晖也能连）。
+已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 26.0（1.3.0 起界面全部改用苹果官方 Liquid Glass API，从 17.0 提到 26.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 仅放行局域网明文（1.4.4 起收紧：局域网 http 的群晖仍能连，公网地址必须 HTTPS，AI / WebDAV 填公网 http 会被拦下并提示）。
 
 ## 目录结构
 
@@ -387,6 +387,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.4.1 | AI 讲解 / 自由会话的提问框改成悬浮在对话上：底部留出安全区与间距，输入框与发送键融成一块玻璃；对话末尾按输入条实际高度垫出空位，流式回复随文字变长自动滚到底，最新一行不再被输入条挡住；标签栏浮在页面上，各页滚动内容（题库 / 错题集 / 记录 / 设置 / 主题 / AI 会话 / 试卷详情）末尾按标签栏高度垫出空位，设置页「版本」等最后一项滚到底时完整露出；错题集多选底栏上移，不再叠到标签栏上 |
 | 1.4.2 | 修编程题（C 语言）读不到输入：代码里用 scanf / gets / getchar / fgets 时，作答区新增「运行输入」可填，内容就是程序的标准输入（每行一条，等于在终端里敲一行再回车）；之前 stdin 只取题目 `options[0]`，题目没给就是空文件，程序一读就遇到文件末尾（EOF），看着就是「没办法输入」。运行输入默认值取题目 `options[0]`（可改、按题目分别记住），源码里出现读输入的函数时自动展开；输入为空而代码又在读输入时，运行输入区与输出面板都明确提示先填输入；切换题目时作答区重建，上一题的运行结果不会带过来 |
 | 1.4.3 | 修题库页滚动掉帧：流动背景的光斑动画从屏幕满刷新率（ProMotion 机型 120Hz）限到 30fps——光斑一个来回要 16~23 秒，30fps 看不出差别，但页面上每块玻璃不用再跟着每帧重新折射背景；试卷卡上的属性 / 题型小标签（一排最多 10 块独立玻璃）套进 `GlassEffectContainer` 合成一次渲染，标签外观不变；首页统计卡的平均正确率改做缓存，做题记录变化时才重算，列表重绘不再遍历全部记录 |
+| 1.4.4 | 安全与数据质量修复版（9 项）：试卷 ID 只收字母数字 `-_`，非法导入 ID 重新生成，WebDAV 路径逐段校验拒绝 `..` 等穿越内容，下载索引逐 ID 校验；C 解释器完成标志改 C11 原子，每任务私有 stdin/stdout/stderr 临时文件（不再重开进程级标准流），输出写回调落盘、每任务 8MB 硬上限，超时立即删临时文件（iOS 无法强杀线程，超时线程可能后台跑完，但输出与文件已完全隔离）；ATS 从全局放宽收紧为仅本地网络例外，公网 http 的 AI / WebDAV 请求代码层拦截并在设置页明文告警；WebDAV mkcol 不再把 409 当成功（405 走 PROPFIND 验证、409 报父目录缺失），逐级建目录逐级验证；同步补上 AI 对话与作答进度，试卷按更新时间更新本机旧版，错题完整字段合并；网页富文本删任意 style/id、图片仅收 ≤400KB 内联 data URL 且全篇 ≤8 张、总长截断 20 万字符；网页保险库无 Web Crypto 时禁止创建保存（移除 Base64 假加密），主密码最短 8 位、连错 5 次锁 30 秒；未知题型不再静默按单选导入，逐题跳过并汇总警告；CSV 未闭合引号报错拒绝导入，列数不齐给警告 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
