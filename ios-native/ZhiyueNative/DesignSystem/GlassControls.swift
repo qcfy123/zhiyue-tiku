@@ -28,17 +28,21 @@ extension View {
 /// 手感和 GlassCTAStyle 的次要档一致，只是换成 bad 色。
 struct GlassDestructiveStyle: ButtonStyle {
     @Environment(\.pal) private var pal
+    @Environment(\.isEnabled) private var enabled
+    /// 小号：多选底栏等紧凑位置用，与 GlassSmallButton 同尺寸。
+    var compact: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
             .foregroundColor(pal.bad)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 11)
+            .padding(.horizontal, compact ? 12 : 20)
+            .padding(.vertical, compact ? 7 : 11)
             .glassEffect(.regular.tint(pal.bad.opacity(0.16)), in: Capsule())
             // 同 GlassCTAStyle：整块胶囊可点，别只认中间那段文字。
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .opacity(enabled ? 1 : 0.45)
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
@@ -151,19 +155,29 @@ struct GlassSmallButton: View {
     var title: String
     var icon: String?
     var prominent: Bool = false
+    /// 危险操作（批量删除等）：bad 色淡染胶囊。
+    var destructive: Bool = false
     var disabled: Bool = false
     var action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            if let icon {
-                Label(title, systemImage: icon)
-            } else {
-                Text(title)
-            }
+        if destructive {
+            Button(action: action) { label }
+                .buttonStyle(GlassDestructiveStyle(compact: true))
+                .disabled(disabled)
+        } else {
+            Button(action: action) { label }
+                .buttonStyle(GlassCTAStyle(prominent: prominent, compact: true))
+                .disabled(disabled)
         }
-        .buttonStyle(GlassCTAStyle(prominent: prominent, compact: true))
-        .disabled(disabled)
+    }
+
+    @ViewBuilder private var label: some View {
+        if let icon {
+            Label(title, systemImage: icon)
+        } else {
+            Text(title)
+        }
     }
 }
 

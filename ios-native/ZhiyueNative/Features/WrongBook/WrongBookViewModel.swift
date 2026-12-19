@@ -17,7 +17,7 @@ final class WrongBookViewModel {
     var filter = 0
     /// 科目筛选；"" = 全部。
     var subjectFilter = ""
-    /// 多选模式：批量重做 / 批量出同类题。
+    /// 多选模式：批量重做 / 批量出同类题 / 批量删除。
     var selecting = false
     var selected = Set<String>()
     /// 批量生成同类题进行中。
@@ -117,6 +117,14 @@ final class WrongBookViewModel {
     func toggleMastered(_ item: WrongItem) { store.toggleMastered(item) }
 
     func remove(_ item: WrongItem) { store.removeWrong(item) }
+
+    /// 批量删除选中的错题：删完退出多选并提示条数（调用前由视图二次确认）。
+    func removeSelected() {
+        let n = store.removeWrong(ids: selected)
+        selected = []
+        selecting = false
+        store.toast(n > 0 ? "已删除 " + String(n) + " 条错题" : "没有可删除的错题")
+    }
 
     func clearMastered() {
         let n = store.clearMastered()

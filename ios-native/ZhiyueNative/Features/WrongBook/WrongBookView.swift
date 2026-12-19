@@ -22,6 +22,8 @@ private struct WrongBookContent: View {
     @Environment(\.pal) private var pal
     /// 详情弹窗：纯呈现状态，留在视图里。
     @State private var detail: WrongItem?
+    /// 批量删除的二次确认弹窗。
+    @State private var confirmBatchDelete = false
 
     @MainActor
     init(store: AppStore) {
@@ -90,6 +92,14 @@ private struct WrongBookContent: View {
                 }
             }
             .pageBG()
+            .confirmationDialog("删除选中的错题？",
+                                isPresented: $confirmBatchDelete,
+                                titleVisibility: .visible) {
+                Button("删除 " + String(vm.selected.count) + " 条", role: .destructive) { vm.removeSelected() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后无法恢复，这些错题保存的照片也会一并清理。")
+            }
             .navigationTitle("错题集")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -127,7 +137,7 @@ private struct WrongBookContent: View {
         }
     }
 
-    /// 多选底栏：全选 / 批量 AI 同类题 / 重做。
+    /// 多选底栏：第一行全选与已选计数，第二行批量删除 / 批量 AI 同类题 / 重做。
     private var selectBar: some View {
         VStack(spacing: 8) {
             if vm.genBusy {
@@ -139,6 +149,11 @@ private struct WrongBookContent: View {
                 Text("已选 " + String(vm.selected.count) + " 题")
                     .font(.caption)
                     .foregroundColor(.secondary)
+            }
+            HStack(spacing: 10) {
+                GlassSmallButton(title: "删除", icon: "trash", destructive: true,
+                                 disabled: vm.selected.isEmpty || vm.genBusy) { confirmBatchDelete = true }
+                Spacer(minLength: 0)
                 GlassSmallButton(title: vm.genBusy
                                  ? "生成中 " + String(vm.genDone) + "/" + String(vm.genTotal)
                                  : "AI 同类题",

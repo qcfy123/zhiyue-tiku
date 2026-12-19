@@ -503,9 +503,19 @@ final class AppStore {
     }
 
     func removeWrong(_ item: WrongItem) {
-        wrong.removeAll { $0.id == item.id }
-        prunePhotos(item.photos)
+        removeWrong(ids: [item.id])
+    }
+
+    /// 批量移除错题（错题集多选删除），返回实际移除的条数。
+    @discardableResult
+    func removeWrong(ids: Set<String>) -> Int {
+        guard !ids.isEmpty else { return 0 }
+        let gone = wrong.filter { ids.contains($0.id) }
+        guard !gone.isEmpty else { return 0 }
+        wrong.removeAll { ids.contains($0.id) }
+        prunePhotos(gone.flatMap { $0.photos })
         save()
+        return gone.count
     }
 
     /// 清掉全部已掌握的错题，返回清掉的条数。

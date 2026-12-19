@@ -516,6 +516,8 @@ body.focus-mode .quiz-side{top:4.6rem}
 .grade-panel .gp-opts{display:flex;gap:.4rem;flex-wrap:wrap;margin-top:.5rem}
 /* ============ 错题集 ============ */
 .wb-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:.9rem 1rem;box-shadow:var(--shadow-s);margin-bottom:.65rem}
+.wb-item.sel{border-color:var(--primary);background:var(--primary-s)}
+.wbsel{flex:none;background:none;border:1px solid var(--line);border-radius:7px;padding:.05rem .3rem;font-size:.95rem;line-height:1.35;color:var(--primary);cursor:pointer}
 .wb-q{font-size:.94rem;line-height:1.75;margin:.45rem 0;word-break:break-word}
 .wb-opts{font-size:.83rem;color:var(--text2);line-height:1.9}
 .toolbar{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-bottom:.8rem}
@@ -3122,7 +3124,7 @@ ROUTES.result = function(params){
   });
 };
 /* ========== 14. 错题集 ========== */
-let WB = { paper:"all", type:"all", status:"unmastered", kw:"", sort:"last" };
+let WB = { paper:"all", type:"all", status:"unmastered", kw:"", sort:"last", selMode:false, sel:new Set() };
 function wrongFiltered(){
   let list = DB.wrong.slice();
   if(WB.paper !== "all") list = list.filter(w => (w.paperTitle || "手动添加") === WB.paper);
@@ -3140,6 +3142,10 @@ function wrongFiltered(){
   return list;
 }
 ROUTES.wrong = function(){
+  // 清掉已被删掉的勾选；错题集空了就退出批量模式。
+  const aliveIds = new Set(DB.wrong.map(w => w.id));
+  WB.sel = new Set([...WB.sel].filter(id => aliveIds.has(id)));
+  if(!DB.wrong.length) WB.selMode = false;
   const papers = uniq(DB.wrong.map(w => w.paperTitle || "手动添加"));
   const list = wrongFiltered();
   const unmastered = DB.wrong.filter(w => !w.mastered).length;
@@ -3185,8 +3191,20 @@ ROUTES.wrong = function(){
         '<button class="btn g s" id="wb-exj">⬇️ 导出 JSON</button>' +
         '<button class="btn g s" id="wb-exc">⬇️ 导出 CSV</button>' +
         '<button class="btn d s" id="wb-clear">🗑 清空已掌握</button>' +
+        '<button class="btn g s" id="wb-selmode">' + (WB.selMode ? "✖️ 退出批量" : "☑️ 批量管理") + '</button>' +
       '</div>' +
     '</div>' +
+    (WB.selMode ?
+      '<div class="card pad" style="margin-bottom:.9rem">' +
+        '<div class="between" style="gap:.5rem;flex-wrap:wrap">' +
+          '<span class="small muted">已勾选 <b id="wb-selcount">' + WB.sel.size + '</b> 道错题（切换筛选时保留）</span>' +
+          '<div class="btn-group">' +
+            '<button class="btn g s" id="wb-selall">全选当前筛选</button>' +
+            '<button class="btn g s" id="wb-selclear">取消全选</button>' +
+            '<button class="btn d s" id="wb-seldel">🗑 删除选中</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' : '') +
     '<div id="wb-list"></div>';
 
   document.getElementById("wb-auto").onchange = e => { setCfg("wrong.autoCollect", e.target.checked); toast(e.target.checked ? "已开启错题自动收录" : "已关闭错题自动收录（仍可手动添加）", "ok") };
@@ -3213,6 +3231,29 @@ ROUTES.wrong = function(){
     if(!ok) return;
     DB.wrong = DB.wrong.filter(w => !w.mastered); saveDB(true); toast("已清空 " + n + " 条","ok"); go("wrong");
   };
+  document.getElementById("wb-selmode").onclick = () => {
+    WB.selMode = !WB.selMode;
+    if(!WB.selMode) WB.sel.clear();
+    go("wrong");
+  };
+  const selAllBtn = document.getElementById("wb-selall");
+  if(selAllBtn){
+    selAllBtn.onclick = () => { wrongFiltered().forEach(w => WB.sel.add(w.id)); paintList(); updateSelCount(); };
+    document.getElementById("wb-selclear").onclick = () => { WB.sel.clear(); paintList(); updateSelCount(); };
+    document.getElementById("wb-seldel").onclick = async () => {
+      const ids = [...WB.sel].filter(id => aliveIds.has(id));
+      if(!ids.length){ toast("请先勾选要删除的错题","warn"); return }
+      const ok = await confirmBox({ title:"批量删除错题", text:"将永久删除选中的 " + ids.length + " 道错题，删除后无法恢复，确定？", okText:"删除", danger:true });
+      if(!ok) return;
+      const set = new Set(ids);
+      DB.wrong = DB.wrong.filter(w => !set.has(w.id));
+      saveDB(true);
+      WB.sel.clear();
+      if(!DB.wrong.length) WB.selMode = false;
+      toast("已删除 " + ids.length + " 条错题","ok");
+      go("wrong");
+    };
+  }
   document.getElementById("wb-exj").onclick = () => {
     download("错题集_" + new Date().toISOString().slice(0,10) + ".json",
       JSON.stringify({ papers:[{ title:"我的错题集", duration:Math.max(10, Math.ceil(list.length*1.5)), questions:list.map(w => w.question) }] }, null, 2), "application/json");
@@ -3227,6 +3268,10 @@ ROUTES.wrong = function(){
     download("错题集_" + new Date().toISOString().slice(0,10) + ".csv", "\uFEFF" + lines.join("\r\n") + "\r\n", "text/csv");
     toast("错题已导出为 CSV","ok");
   };
+  function updateSelCount(){
+    const c = document.getElementById("wb-selcount");
+    if(c) c.textContent = String(WB.sel.size);
+  }
   paintList();
 
   function paintList(){
@@ -3241,9 +3286,11 @@ ROUTES.wrong = function(){
     }
     box.innerHTML = ls.map(w => {
       const q = w.question;
-      return '<div class="wb-item' + (w.mastered ? " mastered" : "") + '" data-w="' + w.id + '">' +
+      return '<div class="wb-item' + (w.mastered ? " mastered" : "") + (WB.selMode && WB.sel.has(w.id) ? " sel" : "") + '" data-w="' + w.id + '">' +
         '<div class="between" style="margin-bottom:.2rem">' +
-          '<div class="row" style="gap:.35rem;flex-wrap:wrap"><span class="badge ' + q.type + '">' + typeName(q.type) + '</span>' +
+          '<div class="row" style="gap:.35rem;flex-wrap:wrap">' +
+          (WB.selMode ? '<button type="button" class="wbsel" data-sel aria-label="勾选这道错题">' + (WB.sel.has(w.id) ? "☑" : "☐") + '</button>' : '') +
+          '<span class="badge ' + q.type + '">' + typeName(q.type) + '</span>' +
           (w.mastered ? '<span class="badge ok">已掌握</span>' : '<span class="badge bad">错 ' + (w.wrongCount||1) + ' 次</span>') +
           '<span class="tag">' + esc(w.paperTitle || "手动添加") + '</span>' +
           (q.tags||[]).map(t=>'<span class="tag">'+esc(t)+'</span>').join("") + '</div>' +
@@ -3268,6 +3315,14 @@ ROUTES.wrong = function(){
     }).join("");
     box.querySelectorAll(".wb-item").forEach(el => {
       const w = DB.wrong.find(x => x.id === el.dataset.w); if(!w) return;
+      const selBtn = el.querySelector("[data-sel]");
+      if(selBtn) selBtn.onclick = () => {
+        if(WB.sel.has(w.id)) WB.sel.delete(w.id); else WB.sel.add(w.id);
+        const on = WB.sel.has(w.id);
+        el.classList.toggle("sel", on);
+        selBtn.textContent = on ? "☑" : "☐";
+        updateSelCount();
+      };
       el.querySelector("[data-toggle]").onclick = (e) => {
         const a = el.querySelector("[data-ans]");
         const show = a.classList.toggle("hidden");
