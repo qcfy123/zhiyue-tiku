@@ -32,6 +32,8 @@ struct CRunOutcome {
 /// zyc_run_c 是阻塞调用，内部自己起 pthread 跑解释器并带超时看护，
 /// 所以统一丢到一条串行队列上：既不卡主线程，也保证同一时刻只有一个程序在跑
 /// （C 桥遇到「上一次运行还没结束」会直接返回 -3）。
+/// 每次运行的输入输出都是独立临时文件；超时被放弃的旧线程不会混进下一次运行的输出
+/// （iOS 无法强杀线程，遗留超时任务过多时返回 -4，提示重启 App）。
 enum CRunner {
     private static let queue = DispatchQueue(label: "com.zhiyue.tiku.c", qos: .userInitiated)
 

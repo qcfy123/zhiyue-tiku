@@ -21,10 +21,6 @@ static int _IONBFValue = _IONBF;
 static int L_tmpnamValue = L_tmpnam;
 static int GETS_MAXValue = 255;  /* arbitrary maximum size of a gets() file */
 
-static FILE *stdinValue;
-static FILE *stdoutValue;
-static FILE *stderrValue;
-
 
 /* our own internal output stream which can output to FILE * or strings */
 typedef struct StdOutStreamStruct
@@ -46,10 +42,13 @@ struct StdVararg
 /* initializes the I/O system so error reporting works */
 void BasicIOInit(Picoc *pc)
 {
+    /* 默认用进程标准流；嵌入方（zyc_runner）随后会覆写为每任务私有文件 */
     pc->CStdOut = stdout;
-    stdinValue = stdin;
-    stdoutValue = stdout;
-    stderrValue = stderr;
+    pc->CStdIn = stdin;
+    pc->CStdErr = stderr;
+    pc->StdInValue = stdin;
+    pc->StdOutValue = stdout;
+    pc->StdErrValue = stderr;
 }
 
 /* output a single character to either a FILE * or a string */
@@ -612,7 +611,8 @@ void StdioFseek(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioPerror(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    perror(Param[0]->Val->Pointer);
+    fprintf(Parser->pc->CStdErr, "%s: %s\n",
+        (const char *)Param[0]->Val->Pointer, strerror(errno));
 }
 
 void StdioPutc(struct ParseState *Parser, struct Value *ReturnValue,
@@ -625,7 +625,8 @@ void StdioPutc(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioPutchar(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = putchar(Param[0]->Val->Integer);
+    ReturnValue->Val->Integer = putc(Param[0]->Val->Integer,
+        Parser->pc->CStdOut);
 }
 
 void StdioSetbuf(struct ParseState *Parser, struct Value *ReturnValue,
@@ -651,14 +652,15 @@ void StdioUngetc(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioPuts(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = puts(Param[0]->Val->Pointer);
+    fputs(Param[0]->Val->Pointer, Parser->pc->CStdOut);
+    ReturnValue->Val->Integer = putc('\n', Parser->pc->CStdOut);
 }
 
 void StdioGets(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
     ReturnValue->Val->Pointer = fgets(Param[0]->Val->Pointer,
-        GETS_MAXValue, stdin);
+        GETS_MAXValue, Parser->pc->CStdIn);
     if (ReturnValue->Val->Pointer != NULL) {
         char *EOLPos = strchr(Param[0]->Val->Pointer, '\n');
         if (EOLPos != NULL)
@@ -669,7 +671,7 @@ void StdioGets(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioGetchar(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = getchar();
+    ReturnValue->Val->Integer = getc(Parser->pc->CStdIn);
 }
 
 void StdioPrintf(struct ParseState *Parser, struct Value *ReturnValue,
@@ -679,14 +681,14 @@ void StdioPrintf(struct ParseState *Parser, struct Value *ReturnValue,
 
     PrintfArgs.Param = Param;
     PrintfArgs.NumArgs = NumArgs - 1;
-    ReturnValue->Val->Integer = StdioBasePrintf(Parser, stdout, NULL, 0,
+    ReturnValue->Val->Integer = StdioBasePrintf(Parser, Parser->pc->CStdOut, NULL, 0,
         Param[0]->Val->Pointer, &PrintfArgs);
 }
 
 void StdioVprintf(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = StdioBasePrintf(Parser, stdout, NULL, 0,
+    ReturnValue->Val->Integer = StdioBasePrintf(Parser, Parser->pc->CStdOut, NULL, 0,
         Param[0]->Val->Pointer, Param[1]->Val->Pointer);
 }
 
@@ -738,7 +740,7 @@ void StdioScanf(struct ParseState *Parser, struct Value *ReturnValue,
 
     ScanfArgs.Param = Param;
     ScanfArgs.NumArgs = NumArgs - 1;
-    ReturnValue->Val->Integer = StdioBaseScanf(Parser, stdin, NULL,
+    ReturnValue->Val->Integer = StdioBaseScanf(Parser, Parser->pc->CStdIn, NULL,
         Param[0]->Val->Pointer, &ScanfArgs);
 }
 
@@ -783,7 +785,7 @@ void StdioVsnprintf(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioVscanf(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = StdioBaseScanf(Parser, stdin, NULL,
+    ReturnValue->Val->Integer = StdioBaseScanf(Parser, Parser->pc->CStdIn, NULL,
         Param[0]->Val->Pointer, Param[1]->Val->Pointer);
 }
 
@@ -904,13 +906,13 @@ void StdioSetupFunc(Picoc *pc)
     VariableDefinePlatformVar(pc, NULL, "GETS_MAX", &pc->IntType,
         (union AnyValue*)&GETS_MAXValue, false);
 
-    /* define stdin, stdout and stderr */
+    /* define stdin, stdout and stderr（每实例变量，指向本实例的标准流） */
     VariableDefinePlatformVar(pc, NULL, "stdin", FilePtrType,
-        (union AnyValue*)&stdinValue, false);
+        (union AnyValue*)&pc->StdInValue, false);
     VariableDefinePlatformVar(pc, NULL, "stdout", FilePtrType,
-        (union AnyValue*)&stdoutValue, false);
+        (union AnyValue*)&pc->StdOutValue, false);
     VariableDefinePlatformVar(pc, NULL, "stderr", FilePtrType,
-        (union AnyValue*)&stderrValue, false);
+        (union AnyValue*)&pc->StdErrValue, false);
 
     /* define NULL, true and false */
     if (!VariableDefined(pc, TableStrRegister(pc, "NULL")))

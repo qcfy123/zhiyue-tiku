@@ -496,6 +496,14 @@ struct Picoc_Struct {
     IOFILE *CStdOut;
     IOFILE CStdOutBase;
 
+    /* 每实例标准流：不再共享进程级 stdin/stdout/stderr。
+       嵌入方可把它们指到本次任务私有的文件，超时放弃的旧任务不会污染新任务。 */
+    IOFILE *CStdIn;
+    IOFILE *CStdErr;
+    FILE *StdInValue;
+    FILE *StdOutValue;
+    FILE *StdErrValue;
+
     /* the picoc version string */
     const char *VersionString;
 
