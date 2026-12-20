@@ -21,6 +21,7 @@ struct SettingsView: View {
 /// @State 只认首次的初始值，视图结构体重建也不会丢掉正在编辑的设置副本。
 private struct SettingsPage: View {
     @State private var vm: SettingsViewModel
+    private let store: AppStore
     @Environment(\.pal) private var pal
     /// 文件选择 / 导出面板：纯呈现状态，留在视图里。
     @State private var showRestore = false
@@ -28,6 +29,7 @@ private struct SettingsPage: View {
 
     @MainActor
     init(store: AppStore) {
+        self.store = store
         _vm = State(initialValue: SettingsViewModel(store: store))
     }
 
@@ -59,6 +61,9 @@ private struct SettingsPage: View {
                 }
             }
             .onAppear { vm.load() }
+            .onChange(of: store.isLoading) { _, loading in
+                if !loading { vm.load() }
+            }
             .sheet(isPresented: $vm.showModels) { modelsSheet }
             .fileImporter(isPresented: $showRestore,
                           allowedContentTypes: [UTType.json],
@@ -139,6 +144,8 @@ private struct SettingsPage: View {
                            isOn: Binding(get: { vm.draft.flowBackground }, set: { vm.setFlowBackground($0) }))
             GlassToggleRow(label: "减弱动画",
                            isOn: Binding(get: { vm.draft.reduceMotion }, set: { vm.setReduceMotion($0) }))
+            GlassToggleRow(label: "性能模式（静态背景 + 轻量卡片 / 标签）",
+                           isOn: Binding(get: { vm.draft.performanceMode }, set: { vm.setPerformanceMode($0) }))
             GlassStepperRow(label: "题目字号", value: $vm.draft.fontSize, range: 12...24, step: 1,
                             divider: false) { String(format: "%.0f", $0) }
         }

@@ -25,9 +25,36 @@ final class AppStore {
             paperStore = newValue
             papersRevision &+= 1
         }
+        // 原地修改走 _modify：papers[i].xxx = … 直接改在 paperStore 上，
+        // 不再走「取值 → 修改副本 → 回写」，避免大题库下触发整数组写时复制。
+        _modify {
+            _ = papersRevision
+            yield &paperStore
+            papersRevision &+= 1
+        }
     }
 
-    var wrong: [WrongItem] = []
+    /// 错题集本体。与 papers 同样走版本号：错题一变 wrongRevision 就 +1，
+    /// 错题集视图模型与未掌握计数按它判断缓存是否过期。
+    @ObservationIgnored private var wrongStore: [WrongItem] = []
+    /// 错题集每变一次就 +1。
+    private(set) var wrongRevision = 0
+
+    var wrong: [WrongItem] {
+        get {
+            _ = wrongRevision
+            return wrongStore
+        }
+        set {
+            wrongStore = newValue
+            wrongRevision &+= 1
+        }
+        _modify {
+            _ = wrongRevision
+            yield &wrongStore
+            wrongRevision &+= 1
+        }
+    }
     /// 做题记录：一变就顺手重算平均正确率，首页统计卡重绘时不再遍历全部记录。
     var records: [ExamRecord] = [] {
         didSet { recomputeAccuracy() }
@@ -70,11 +97,20 @@ final class AppStore {
     /// 写盘期间又攒了新的改动：这一轮写完立刻再排一次。
     @ObservationIgnored private var saveDirty = false
 
-    /// 派生数据缓存（科目列表 / 题目总数），按 papersRevision 判断是否过期。
+    /// 派生数据缓存（科目列表 / 题目总数 / 试卷 ID 索引），按 papersRevision 判断是否过期。
     @ObservationIgnored private var subjectsCache: [String] = []
     @ObservationIgnored private var subjectsRevision = -1
     @ObservationIgnored private var questionCountCache = 0
     @ObservationIgnored private var questionCountRevision = -1
+    @ObservationIgnored private var paperIndexCache: [String: Int] = [:]
+    @ObservationIgnored private var paperIndexRevision = -1
+    /// 未掌握错题数缓存，按 wrongRevision 判断是否过期。
+    @ObservationIgnored private var unmasteredCache = 0
+    @ObservationIgnored private var unmasteredRevision = -1
+
+    /// 启动数据正在后台读取 / 解码；完成前不写盘，避免用空库覆盖 data.json。
+    private(set) var isLoading = true
+    @ObservationIgnored private var saveAfterLoad = false
 
     // MARK: - 目录
 
@@ -83,32 +119,54 @@ final class AppStore {
     // MARK: - 生命周期
 
     init() {
-        load()
+        // 大文件读取与 JSON 解码放到后台，完成后一次性回主线程更新界面。
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Self.readDataFromDisk()
+            guard let self else { return }
+            await self.applyLoaded(result)
+        }
     }
 
-    func load() {
+    /// 后台读盘结果：成功时为 payload，解析失败时为留档说明 / 是否锁写。
+    private struct LoadResult: Sendable {
+        var payload: DataPayload?
         var brokenNote: String?
-        if FileManager.default.fileExists(atPath: DataFile.dataURL.path) {
-            do {
-                let data = try Data(contentsOf: DataFile.dataURL)
-                let p = try JSONDecoder().decode(DataPayload.self, from: data)
-                papers = p.papers
-                wrong = p.wrong
-                records = p.records
-                chats = p.chats
-                attempts = p.attempts
-                settings = p.settings
-            } catch {
-                // 解析失败绝不能当空库继续写盘：先把原文件改名留档，再决定后续。
-                let archived = DataFile.archiveBroken()
-                if let name = archived.name {
-                    brokenNote = "data.json 解析失败，原文件已另存为 " + name
-                } else {
-                    saveLocked = true
-                    brokenNote = "data.json 解析失败，且无法另存（" + (archived.error ?? "未知错误") + "），已暂停写入以免覆盖"
-                }
+        var locked = false
+    }
+
+    private nonisolated static func readDataFromDisk() -> LoadResult {
+        var out = LoadResult()
+        guard FileManager.default.fileExists(atPath: DataFile.dataURL.path) else { return out }
+        do {
+            let data = try Data(contentsOf: DataFile.dataURL)
+            out.payload = try JSONDecoder().decode(DataPayload.self, from: data)
+        } catch {
+            // 解析失败绝不能当空库继续写盘：先把原文件改名留档，再决定后续。
+            let archived = DataFile.archiveBroken()
+            if let name = archived.name {
+                out.brokenNote = "data.json 解析失败，原文件已另存为 " + name
+            } else {
+                out.locked = true
+                out.brokenNote = "data.json 解析失败，且无法另存（" + (archived.error ?? "未知错误") + "），已暂停写入以免覆盖"
             }
         }
+        return out
+    }
+
+    /// 回到主线程一次性应用后台加载结果，再做旧数据迁移与首次示例题库写入。
+    private func applyLoaded(_ r: LoadResult) {
+        if let p = r.payload {
+            paperStore = p.papers
+            papersRevision &+= 1
+            wrongStore = p.wrong
+            wrongRevision &+= 1
+            records = p.records
+            chats = p.chats
+            attempts = p.attempts
+            settings = p.settings
+        }
+        if r.locked { saveLocked = true }
+        isLoading = false
         // 旧版把 WebDAV 密码明文写在 data.json 里：搬进钥匙串并清掉内存值。
         if !settings.sync.davPass.isEmpty {
             SecretStore.webdavPassword = settings.sync.davPass
@@ -116,13 +174,20 @@ final class AppStore {
             save()
         }
         if !FileManager.default.fileExists(atPath: DataFile.seededFlagURL.path) {
-            if papers.isEmpty && brokenNote == nil { papers = SampleBank.papers() }
+            if paperStore.isEmpty && r.brokenNote == nil {
+                paperStore = SampleBank.papers()
+                papersRevision &+= 1
+            }
             try? "1".write(to: DataFile.seededFlagURL, atomically: true, encoding: .utf8)
             save()
         }
-        if let note = brokenNote {
+        if let note = r.brokenNote {
             loadNotice = note + "。可在「设置 → 从备份文件恢复」找回；恢复前请不要再录入新题目。"
             toast(loadNotice)
+        }
+        if saveAfterLoad {
+            saveAfterLoad = false
+            save()
         }
     }
 
@@ -133,6 +198,8 @@ final class AppStore {
     /// 会把后台队列堆满、内存一路涨，界面跟着卡。
     func save() {
         guard !saveLocked else { return }
+        // 启动加载还没回来：先记一笔，加载完再写，绝不能用空库覆盖磁盘上的数据。
+        guard !isLoading else { saveAfterLoad = true; return }
         if saveRunning {
             saveDirty = true
             return
@@ -187,7 +254,25 @@ final class AppStore {
         }
         return questionCountCache
     }
-    var unmastered: Int { wrong.filter { !$0.mastered }.count }
+    var unmastered: Int {
+        if unmasteredRevision != wrongRevision {
+            unmasteredCache = wrongStore.reduce(0) { $0 + ($1.mastered ? 0 : 1) }
+            unmasteredRevision = wrongRevision
+        }
+        return unmasteredCache
+    }
+
+    /// 试卷 ID → 下标（按 papersRevision 缓存）：替换 firstIndex(where:) 的整表扫描。
+    func indexOfPaper(_ id: String) -> Int? {
+        if paperIndexRevision != papersRevision {
+            var map: [String: Int] = [:]
+            map.reserveCapacity(paperStore.count)
+            for (i, p) in paperStore.enumerated() where map[p.id] == nil { map[p.id] = i }
+            paperIndexCache = map
+            paperIndexRevision = papersRevision
+        }
+        return paperIndexCache[id]
+    }
 
     /// 全部记录里的题目正确率：records 变化时重算，读的时候直接取缓存。
     private(set) var accuracy: Double = 0
@@ -250,12 +335,20 @@ final class AppStore {
 
     /// 给试卷归类科目，并联动补全该卷下尚未归类的错题。
     func setPaperSubject(_ paperId: String, _ subject: String) {
-        guard let i = papers.firstIndex(where: { $0.id == paperId }) else { return }
-        papers[i].subject = subject
-        papers[i].updatedAt = Clock.iso()
-        for j in wrong.indices where wrong[j].paperId == paperId && wrong[j].subject.isEmpty {
-            wrong[j].subject = subject
+        guard let i = indexOfPaper(paperId) else { return }
+        let now = Clock.iso()
+        var p = paperStore[i]
+        p.subject = subject
+        p.updatedAt = now
+        papers[i] = p
+        // 联动补全该卷下尚未归类的错题；科目变了也算错题被修改，同步要看 updatedAt。
+        var changed = false
+        for j in wrongStore.indices where wrongStore[j].paperId == paperId && wrongStore[j].subject.isEmpty {
+            wrongStore[j].subject = subject
+            wrongStore[j].updatedAt = now
+            changed = true
         }
+        if changed { wrongRevision &+= 1 }
         save()
     }
 
@@ -263,12 +356,14 @@ final class AppStore {
     func addSimilarQuestions(_ qs: [Question], subject: String = "") -> Paper? {
         guard !qs.isEmpty else { return nil }
         let title = "AI 同类题"
-        if let i = papers.firstIndex(where: { $0.title == title }) {
-            papers[i].questions.append(contentsOf: qs)
-            if papers[i].subject.isEmpty { papers[i].subject = subject }
-            papers[i].updatedAt = Clock.iso()
+        if let i = paperStore.firstIndex(where: { $0.title == title }) {
+            var p = paperStore[i]
+            p.questions.append(contentsOf: qs)
+            if p.subject.isEmpty { p.subject = subject }
+            p.updatedAt = Clock.iso()
+            papers[i] = p
             save()
-            return papers[i]
+            return p
         }
         let p = Paper(title: title, subject: subject, duration: max(5, qs.count * 2),
                       summary: "AI 依据错题 / 难题生成", questions: qs)
@@ -340,40 +435,99 @@ final class AppStore {
     func collectWrong(_ q: Question, _ userAnswer: String, _ r: GradeResult,
                       paperId: String, paperTitle: String, subject: String = "",
                       photos: [String] = []) -> Bool {
-        let key = wrongKey(paperId, q)
-        if settings.wrong.dedupe, let i = wrong.firstIndex(where: { $0.key == key }) {
-            wrong[i].wrongCount += 1
-            wrong[i].userAnswer = userAnswer
-            wrong[i].got = r.got
-            wrong[i].full = r.full
-            wrong[i].lastAt = Clock.iso()
-            wrong[i].mastered = false
-            // 照片换成这一次作答拍的：上一轮那份要是没别处引用（成绩单 / 进度），顺手清掉。
-            let old = wrong[i].photos
-            wrong[i].photos = photos
-            if old != photos { prunePhotos(old) }
-            if wrong[i].subject.isEmpty { wrong[i].subject = subject }
-            return false
-        }
-        let item = WrongItem(key: key, paperId: paperId, paperTitle: paperTitle, question: q,
-                             userAnswer: userAnswer, got: r.got, full: r.full, subject: subject,
-                             photos: photos)
-        wrong.insert(item, at: 0)
-        if wrong.count > settings.wrong.maxItems {
-            let over = wrong.count - settings.wrong.maxItems
-            let dropped = wrong.suffix(over).flatMap { $0.photos }
-            wrong.removeLast(over)
-            prunePhotos(dropped)
-        }
-        return true
+        let out = collectWrongBatch([(q: q, userAnswer: userAnswer, r: r, photos: photos)],
+                                    paperId: paperId, paperTitle: paperTitle, subject: subject)
+        return out.added > 0
     }
 
-    /// 交卷：逐题判分（overrides 里是 AI 复核过的结果）、收错题、写记录、清进度。
+    /// 批量收错题：先用 key → 下标哈希索引（O(W)）判断重复，新题先放进临时数组，
+    /// 全部处理完再一次性插入头部、按上限裁剪并清理孤儿照片。
+    /// 把交卷去重从 O(Q×W) 降到 O(Q+W)，也避免每道新题都往数组头部搬一次元素。
+    @discardableResult
+    private func collectWrongBatch(_ entries: [(q: Question, userAnswer: String, r: GradeResult, photos: [String])],
+                                   paperId: String, paperTitle: String, subject: String) -> (added: Int, merged: Int) {
+        guard !entries.isEmpty else { return (0, 0) }
+        let now = Clock.iso()
+        let dedupe = settings.wrong.dedupe
+        var indexByKey: [String: Int] = [:]
+        if dedupe {
+            indexByKey.reserveCapacity(wrongStore.count)
+            for (i, w) in wrongStore.enumerated() where indexByKey[w.key] == nil { indexByKey[w.key] = i }
+        }
+        var pending: [WrongItem] = []
+        var pendingByKey: [String: Int] = [:]
+        var orphan: [String] = []
+        var added = 0
+        var merged = 0
+        var dirty = false
+        for e in entries {
+            let key = wrongKey(paperId, e.q)
+            if dedupe, let i = indexByKey[key] {
+                wrongStore[i].wrongCount += 1
+                wrongStore[i].userAnswer = e.userAnswer
+                wrongStore[i].got = e.r.got
+                wrongStore[i].full = e.r.full
+                wrongStore[i].lastAt = now
+                wrongStore[i].updatedAt = now
+                wrongStore[i].mastered = false
+                // 照片换成这一次作答拍的：上一轮那份要是没别处引用（成绩单 / 进度），最后统一清掉。
+                let old = wrongStore[i].photos
+                wrongStore[i].photos = e.photos
+                if old != e.photos { orphan.append(contentsOf: old) }
+                if wrongStore[i].subject.isEmpty { wrongStore[i].subject = subject }
+                merged += 1
+                dirty = true
+            } else if dedupe, let j = pendingByKey[key] {
+                // 同一份卷子里重复出现同一道错题：合并到待插入的那条上，不产生重复条目。
+                pending[j].wrongCount += 1
+                pending[j].userAnswer = e.userAnswer
+                pending[j].got = e.r.got
+                pending[j].full = e.r.full
+                pending[j].lastAt = now
+                pending[j].updatedAt = now
+                pending[j].mastered = false
+                let old = pending[j].photos
+                pending[j].photos = e.photos
+                if old != e.photos { orphan.append(contentsOf: old) }
+                if pending[j].subject.isEmpty { pending[j].subject = subject }
+                merged += 1
+                dirty = true
+            } else {
+                let item = WrongItem(key: key, paperId: paperId, paperTitle: paperTitle, question: e.q,
+                                     userAnswer: e.userAnswer, got: e.r.got, full: e.r.full,
+                                     firstAt: now, lastAt: now, updatedAt: now,
+                                     subject: subject, photos: e.photos)
+                if dedupe { pendingByKey[key] = pending.count }
+                pending.append(item)
+                added += 1
+                dirty = true
+            }
+        }
+        if !pending.isEmpty {
+            // 逐条 insert(at: 0) 的最终顺序是后处理的排在前面，这里一次插入等价结果。
+            wrongStore.insert(contentsOf: pending.reversed(), at: 0)
+        }
+        let limit = max(1, settings.wrong.maxItems)
+        if wrongStore.count > limit {
+            let over = wrongStore.count - limit
+            orphan.append(contentsOf: wrongStore.suffix(over).flatMap { $0.photos })
+            wrongStore.removeLast(over)
+            dirty = true
+        }
+        if dirty { wrongRevision &+= 1 }
+        if !orphan.isEmpty { prunePhotos(orphan) }
+        return (added, merged)
+    }
+
+    /// 交卷：逐题判分（overrides 里是 AI 复核过的结果，preGraded 是后台预先算好的本地判分）、
+    /// 批量收错题、写记录、清进度。
     /// photos：题目 id → 拍照作答的照片文件名，随记录与错题一起留档（照片文件本身只在本机）。
     func submit(paper: Paper, mode: String, answers: [String: String], startAt: Date, usedSec: Int,
-                overrides: [String: GradeResult] = [:], photos: [String: [String]] = [:]) -> ExamRecord {
+                overrides: [String: GradeResult] = [:], photos: [String: [String]] = [:],
+                preGraded: [String: GradeResult] = [:]) -> ExamRecord {
         let grader = Grader(settings.grading)
         var items: [RecordItem] = []
+        var wrongEntries: [(q: Question, userAnswer: String, r: GradeResult, photos: [String])] = []
         var got = 0.0
         var full = 0.0
         var autoGot = 0.0
@@ -381,9 +535,10 @@ final class AppStore {
         var correctCount = 0
         var wrongCount = 0
         var pending = 0
+        let autoCollect = settings.wrong.autoCollect
         for q in paper.questions {
             let ua = answers[q.id] ?? ""
-            let r = overrides[q.id] ?? grader.grade(q, ua)
+            let r = overrides[q.id] ?? preGraded[q.id] ?? grader.grade(q, ua)
             got += r.got
             full += r.full
             if r.needManual {
@@ -400,10 +555,12 @@ final class AppStore {
                                     correct: r.correct, note: r.note,
                                     options: q.options, answer: q.answer, explanation: q.explanation,
                                     photos: shots))
-            if settings.wrong.autoCollect && r.correct == false {
-                collectWrong(q, ua, r, paperId: paper.id, paperTitle: paper.title, subject: paper.subject,
-                             photos: shots)
+            if autoCollect && r.correct == false {
+                wrongEntries.append((q: q, userAnswer: ua, r: r, photos: shots))
             }
+        }
+        if !wrongEntries.isEmpty {
+            collectWrongBatch(wrongEntries, paperId: paper.id, paperTitle: paper.title, subject: paper.subject)
         }
         let rec = ExamRecord(id: UUID().uuidString, paperId: paper.id, paperTitle: paper.title,
                              mode: mode, startAt: Clock.string(from: startAt), endAt: Clock.string(), usedSec: usedSec,
@@ -496,8 +653,11 @@ final class AppStore {
     // MARK: - 错题操作
 
     func toggleMastered(_ item: WrongItem) {
-        if let i = wrong.firstIndex(where: { $0.id == item.id }) {
-            wrong[i].mastered.toggle()
+        if let i = wrongStore.firstIndex(where: { $0.id == item.id }) {
+            wrongStore[i].mastered.toggle()
+            // 掌握状态也是「错题被修改」：更新 updatedAt，云同步才能把这次操作传出去。
+            wrongStore[i].updatedAt = Clock.iso()
+            wrongRevision &+= 1
             save()
         }
     }

@@ -136,6 +136,10 @@ private struct FlowPausedKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+private struct PerformanceModeKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var flowBG: Bool {
         get { self[FlowBGKey.self] }
@@ -146,6 +150,12 @@ extension EnvironmentValues {
     var flowPaused: Bool {
         get { self[FlowPausedKey.self] }
         set { self[FlowPausedKey.self] = newValue }
+    }
+
+    /// 性能模式：静态背景 + 列表卡片 / 标签 / 选项走轻量底色，不再叠玻璃效果。
+    var performanceMode: Bool {
+        get { self[PerformanceModeKey.self] }
+        set { self[PerformanceModeKey.self] = newValue }
     }
 }
 

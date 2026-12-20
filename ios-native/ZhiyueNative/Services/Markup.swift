@@ -6,11 +6,37 @@ import SwiftUI
 /// 所以原生侧统一先洗成纯文本再渲染：换行保留、上下标换成 Unicode 字符、实体解码。
 /// 需要真正显示图片的地方另用 MarkupImages 按 <img src> 拉取。
 enum Markup {
+    // MARK: - 缓存
+
+    /// 题干 / 解析的转换结果缓存：滚动列表、切题、状态刷新时同一段 HTML 会被反复渲染，
+    /// 每次跑八九条正则很贵。容量与总字节都设上限，避免大题库把内存撑爆。
+    private static let plainCache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 600
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    private static let imageURLCache: NSCache<NSString, NSArray> = {
+        let c = NSCache<NSString, NSArray>()
+        c.countLimit = 200
+        c.totalCostLimit = 1024 * 1024
+        return c
+    }()
+
     // MARK: - 对外
 
     static func plain(_ raw: String, imageHint: Bool = true) -> String {
         guard !raw.isEmpty else { return "" }
+        // 键要区分 imageHint：带图占位与不带占位是两份结果。
+        let key: NSString = ((imageHint ? "1\u{0}" : "0\u{0}") + raw) as NSString
+        if let hit = plainCache.object(forKey: key) { return hit as String }
+        let out = computePlain(raw, imageHint: imageHint)
+        plainCache.setObject(out as NSString, forKey: key, cost: out.utf16.count * 2)
+        return out
+    }
 
+    private static func computePlain(_ raw: String, imageHint: Bool) -> String {
         // 先把换行统一成 \n：题库里有 Windows 换行的原文，后面按行处理才不会漏。
         var s = raw
         s = s.replacingOccurrences(of: "\r\n", with: "\n")
@@ -53,6 +79,8 @@ enum Markup {
     static func imageURLs(_ raw: String) -> [String] {
         // 多数题干是纯文本，先用 contains 挡掉，省一次全文正则扫描。
         guard raw.contains("<img") else { return [] }
+        let key = raw as NSString
+        if let hit = imageURLCache.object(forKey: key) { return hit as? [String] ?? [] }
         guard let re = imgSrcRE else { return [] }
         let ns = raw as NSString
         var found: [String] = []
@@ -62,6 +90,7 @@ enum Markup {
             // 同一张图常被重复引用，按出场顺序去重即可。
             if !u.isEmpty && !found.contains(u) { found.append(u) }
         }
+        imageURLCache.setObject(found as NSArray, forKey: key, cost: raw.utf16.count * 2)
         return found
     }
 

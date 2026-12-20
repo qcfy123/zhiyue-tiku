@@ -28,8 +28,9 @@ struct RootView: View {
         ZStack(alignment: .bottom) {
             // 根背景铺满整屏：页面转场缩小、标签栏底下露出的都是它
             ScreenBackdrop {
+                // 性能模式：背景只画静止光斑，不再每秒 30 帧重绘。
                 FlowBackground(enabled: store.settings.flowBackground,
-                               reduceMotion: store.settings.reduceMotion)
+                               reduceMotion: store.settings.reduceMotion || store.settings.performanceMode)
             }
 
             tabContent
@@ -46,11 +47,12 @@ struct RootView: View {
             toast
         }
         .onChange(of: store.toastMsg) { _, msg in
-            guard msg != nil, !store.settings.reduceMotion else { return }
+            guard msg != nil, !store.settings.reduceMotion, !store.settings.performanceMode else { return }
             fireRipple()
             lean = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { lean = false }
         }
+        .environment(\.performanceMode, store.settings.performanceMode)
     }
 
     /// 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢。
@@ -82,7 +84,7 @@ struct RootView: View {
     private func tabView<V: View>(_ i: Int, @ViewBuilder _ v: () -> V) -> some View {
         v()
             .environment(\.flowBG, store.settings.flowBackground)
-            .environment(\.flowPaused, tabs.tab != i || store.settings.reduceMotion)
+            .environment(\.flowPaused, tabs.tab != i || store.settings.reduceMotion || store.settings.performanceMode)
             .offset(x: offsets[i])
             // 正在滑出的那一页转场期间也要可见，否则看不到它滑出去
             .opacity(tabs.tab == i || leaving == i ? 1 : 0)

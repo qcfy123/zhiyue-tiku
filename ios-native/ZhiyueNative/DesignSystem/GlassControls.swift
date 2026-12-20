@@ -377,6 +377,7 @@ struct GlassActionRow: View {
 /// 选项行：字母徽章 + 选项内容。state：0 中性 / 1 正确答案 / 2 选错了。
 struct GlassOptionRow: View {
     @Environment(\.pal) private var pal
+    @Environment(\.performanceMode) private var perf
     var letter: String
     var text: String
     var state: Int = 0
@@ -399,30 +400,54 @@ struct GlassOptionRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .top, spacing: 10) {
-                Text(letter)
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 26, height: 26)
+            if perf {
+                rowContent
                     .background {
-                        if marked {
-                            Circle().fill(LinearGradient(colors: badge, startPoint: .top, endPoint: .bottom))
-                                .shadow(color: accent.opacity(0.45), radius: 5, y: 2)
-                        } else {
-                            Circle().fill(pal.fill)
-                        }
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(solidFill)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(pal.line.opacity(0.7), lineWidth: 0.5)
+                            }
                     }
-                    .foregroundColor(marked ? .white : .primary)
-                MarkupText(raw: text, size: fontSize)
-                    .foregroundColor(.primary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+            } else {
+                rowContent
+                    .glassEffect(glass, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(glass, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(GlassPressStyle(scale: 0.985))
+    }
+
+    /// 性能模式下选项行的纯色底：状态靠淡染区分。
+    private var solidFill: Color {
+        if state == 1 { return pal.ok.opacity(0.16) }
+        if state == 2 { return pal.bad.opacity(0.16) }
+        if chosen { return pal.primary.opacity(0.16) }
+        return pal.surface
+    }
+
+    private var rowContent: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(letter)
+                .font(.system(size: 13, weight: .bold))
+                .frame(width: 26, height: 26)
+                .background {
+                    if marked {
+                        Circle().fill(LinearGradient(colors: badge, startPoint: .top, endPoint: .bottom))
+                            .shadow(color: accent.opacity(0.45), radius: 5, y: 2)
+                    } else {
+                        Circle().fill(pal.fill)
+                    }
+                }
+                .foregroundColor(marked ? .white : .primary)
+            MarkupText(raw: text, size: fontSize)
+                .foregroundColor(.primary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

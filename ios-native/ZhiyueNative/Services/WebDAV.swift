@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// 同步失败的四类原因，按「用户能不能自己修好」分开：
@@ -22,17 +23,67 @@ enum DavError: LocalizedError {
     }
 }
 
-/// 网络安全底线：默认只走 HTTPS；http 明文仅放行局域网地址（IP / .local / 无点主机名）。
+/// 网络安全底线：默认只走 HTTPS；http 明文仅放行明确的局域网地址
+/// （RFC1918 私有 IPv4、回环、链路本地、IPv6 ULA / 回环 / 链路本地、localhost、*.local、无点主机名）。
 /// AI 接口与 WebDAV 共用，避免 API Key / Basic 密码经公网明文传输。
 enum NetSafety {
-    /// 是否局域网主机：localhost、*.local、无点主机名、IPv4 / IPv6 字面量。
+    /// 是否局域网主机。不能只看「长得像 IP」：公网 IPv4 / 全球单播 IPv6 一律不算局域网。
     static func isLocalHost(_ host: String) -> Bool {
-        let h = host.lowercased()
+        var h = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if h.hasPrefix("[") && h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        // IPv6 区域 id（fe80::1%en0）不参与地址段判断
+        if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+        while h.hasSuffix(".") { h.removeLast() }
+        guard !h.isEmpty else { return false }
         if h == "localhost" || h.hasSuffix(".local") { return true }
+        // 无点无冒号的内网主机名（如群晖的 nas）仍按局域网处理
         if !h.contains(".") && !h.contains(":") { return true }
-        let parts = h.split(separator: ".")
-        if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) { return true }
-        if h.contains(":") && h.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." }) { return true }
+        if isIPv4Literal(h) { return isLocalIPv4(h) }
+        if h.contains(":") { return isLocalIPv6(h) }
+        return false
+    }
+
+    /// 四段纯数字（是否合法由 inet_pton 再判）：999.1.1.1 这类非法串不算局域网。
+    private static func isIPv4Literal(_ h: String) -> Bool {
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { p in
+            !p.isEmpty && p.count <= 3 && p.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+    }
+
+    /// 仅 RFC1918 私有段、回环 127/8、链路本地 169.254/16 算局域网。
+    private static func isLocalIPv4(_ host: String) -> Bool {
+        var addr = in_addr()
+        guard inet_pton(AF_INET, host, &addr) == 1 else { return false }
+        let b = withUnsafeBytes(of: &addr) { Array($0) }
+        guard b.count == 4 else { return false }
+        switch b[0] {
+        case 10: return true                                   // 10.0.0.0/8
+        case 127: return true                                  // 127.0.0.0/8 回环
+        case 169: return b[1] == 254                           // 169.254.0.0/16 链路本地
+        case 172: return (16...31).contains(b[1])              // 172.16.0.0/12
+        case 192: return b[1] == 168                           // 192.168.0.0/16
+        default: return false
+        }
+    }
+
+    /// 仅 IPv6 ULA（fc00::/7）、回环（::1）、链路本地（fe80::/10）与映射到局域网的 IPv4 算局域网。
+    private static func isLocalIPv6(_ host: String) -> Bool {
+        var addr = in6_addr()
+        guard inet_pton(AF_INET6, host, &addr) == 1 else { return false }
+        let b = withUnsafeBytes(of: &addr) { Array($0) }
+        guard b.count == 16 else { return false }
+        // ::1 回环
+        if b[0...14].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }
+        // ::ffff:a.b.c.d：按内嵌的 IPv4 地址段判断
+        if b[0...9].allSatisfy({ $0 == 0 }), b[10] == 0xff, b[11] == 0xff {
+            return isLocalIPv4("\(b[12]).\(b[13]).\(b[14]).\(b[15])")
+        }
+        // fc00::/7 唯一本地地址（ULA）
+        if (b[0] & 0xfe) == 0xfc { return true }
+        // fe80::/10 链路本地
+        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return true }
         return false
     }
 

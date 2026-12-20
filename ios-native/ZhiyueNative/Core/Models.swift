@@ -276,7 +276,10 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
     var full: Double
     var wrongCount: Int
     var firstAt: String
+    /// 最后一次答错时间：只表示「最近一次做错」，不参与冲突比较。
     var lastAt: String
+    /// 整条错题最后修改时间：答错合并、标记掌握、改科目、改照片都更新它，云同步按它决定谁更新。
+    var updatedAt: String
     var mastered: Bool
     /// auto = 交卷自动收集；manual = 手动加入。
     var source: String
@@ -295,6 +298,7 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
          wrongCount: Int = 1,
          firstAt: String = Clock.iso(),
          lastAt: String = Clock.iso(),
+         updatedAt: String = Clock.iso(),
          mastered: Bool = false,
          source: String = "auto",
          subject: String = "",
@@ -310,6 +314,7 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
         self.wrongCount = wrongCount
         self.firstAt = firstAt
         self.lastAt = lastAt
+        self.updatedAt = updatedAt
         self.mastered = mastered
         self.source = source
         self.subject = subject
@@ -318,7 +323,7 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, key, paperId, paperTitle, question, userAnswer, got, full
-        case wrongCount, firstAt, lastAt, mastered, source, subject, photos
+        case wrongCount, firstAt, lastAt, updatedAt, mastered, source, subject, photos
     }
 
     init(from decoder: Decoder) throws {
@@ -336,7 +341,11 @@ struct WrongItem: Codable, Identifiable, Hashable, Sendable {
         full = c.lenientNumber("full", q.score)
         wrongCount = max(1, c.lenientInt("wrongCount", 1))
         firstAt = c.lenient("firstAt", Clock.iso())
-        lastAt = c.lenient("lastAt", Clock.iso())
+        let la = c.lenient("lastAt", Clock.iso())
+        lastAt = la
+        // 旧数据 / 网页版没有 updatedAt：退回 lastAt，保证老错题也能参与按更新时间合并。
+        let ua = c.lenient("updatedAt", "")
+        updatedAt = ua.isEmpty ? la : ua
         mastered = c.lenient("mastered", false)
         source = c.lenient("source", "auto")
         subject = c.lenient("subject", "")
