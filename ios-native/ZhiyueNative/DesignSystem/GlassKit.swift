@@ -12,15 +12,29 @@ import SwiftUI
 // MARK: - 玻璃卡片
 
 /// 卡片玻璃。包一层 modifier 只是为了在 View 扩展里读到主题色，玻璃本体是官方 glassEffect。
+/// 性能模式下退化成不透明表面 + 细描边：列表卡片多时不再每块都做玻璃折射。
 private struct CardGlassEffect: ViewModifier {
     @Environment(\.pal) private var pal
+    @Environment(\.performanceMode) private var perf
     var radius: CGFloat
     /// tinted：平面背景上玻璃没东西可折射，用更重一档的主题色把卡片托出来。
     var tinted: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.glassEffect(tinted ? .regular.tint(pal.primary.opacity(0.28)) : .regular,
-                            in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        if perf {
+            content.background {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(tinted ? pal.primary.opacity(0.14) : pal.surface)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(pal.line.opacity(0.7), lineWidth: 0.5)
+                    }
+            }
+        } else {
+            content.glassEffect(tinted ? .regular.tint(pal.primary.opacity(0.28)) : .regular,
+                                in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        }
     }
 }
 
@@ -129,22 +143,30 @@ struct GlassCircleButtonStyle: ButtonStyle {
 /// 科目筛选、工具切换用的胶囊：选中染主题色，未选中只留一层淡染。
 struct GlassChip: View {
     @Environment(\.pal) private var pal
+    @Environment(\.performanceMode) private var perf
     var text: String
     var on: Bool
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(text)
-                .font(.system(size: 12, weight: on ? .semibold : .medium))
-                .foregroundColor(on ? .white : .secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .glassEffect(on ? .regular.tint(pal.primary)
-                                : .regular.tint(pal.primary.opacity(0.14)),
-                             in: Capsule())
+            if perf {
+                label.background(Capsule().fill(on ? pal.primary : pal.primary.opacity(0.14)))
+            } else {
+                label.glassEffect(on ? .regular.tint(pal.primary)
+                                     : .regular.tint(pal.primary.opacity(0.14)),
+                                  in: Capsule())
+            }
         }
         .buttonStyle(GlassPressStyle(scale: 0.92))
+    }
+
+    private var label: some View {
+        Text(text)
+            .font(.system(size: 12, weight: on ? .semibold : .medium))
+            .foregroundColor(on ? .white : .secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
     }
 }
 
@@ -156,6 +178,7 @@ enum GlassTagTone {
 /// 行内小标签：plain 染主题填充色，其余染对应语义色。
 struct GlassTag: View {
     @Environment(\.pal) private var pal
+    @Environment(\.performanceMode) private var perf
     var text: String
     var tone: GlassTagTone = .plain
 
@@ -170,13 +193,21 @@ struct GlassTag: View {
     }
 
     var body: some View {
+        // 列表里一屏可能几十个小标签：性能模式下改用纯色胶囊，不再每个都叠一层玻璃。
+        if perf {
+            label.background(Capsule().fill(tone == .plain ? pal.fill : color.opacity(0.16)))
+        } else {
+            label.glassEffect(tone == .plain ? .clear.tint(pal.fill) : .clear.tint(color.opacity(0.22)),
+                              in: Capsule())
+        }
+    }
+
+    private var label: some View {
         Text(text)
             .font(.system(size: 11, weight: .medium))
             .foregroundColor(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .glassEffect(tone == .plain ? .clear.tint(pal.fill) : .clear.tint(color.opacity(0.22)),
-                         in: Capsule())
     }
 }
 

@@ -387,23 +387,36 @@ final class QuizViewModel {
         let shots = photos
         let sec = elapsed
         let started = startAt
+        let cfg = settings.grading
+        let settingsSnap = settings
         Task { @MainActor in
             defer { submitting = false }
-            var overrides: [String: GradeResult] = [:]
-            var pending = 0
-            for q in qs {
-                let ua = ans[q.id] ?? ""
-                let local = Grader(settings.grading).grade(q, ua)
-                if AIGrade.eligible(q, local, settings: settings) { pending += 1 }
-            }
+            // 本地判分放到后台线程：题量大时主线程只负责更新进度与最终落库。
+            // Grader 在循环外建一次复用，不再每题重新创建。
+            let graded = await Task.detached(priority: .userInitiated) {
+                let grader = Grader(cfg)
+                var results: [String: GradeResult] = [:]
+                results.reserveCapacity(qs.count)
+                var pending = 0
+                for q in qs {
+                    let ua = ans[q.id] ?? ""
+                    let r = grader.grade(q, ua)
+                    results[q.id] = r
+                    if AIGrade.eligible(q, r, settings: settingsSnap) { pending += 1 }
+                }
+                return (results, pending)
+            }.value
+            let localResults = graded.0
+            let pending = graded.1
             if pending > 0 {
                 store.toast("🤖 AI 正在复核 " + String(pending) + " 道主观题…")
             }
+            var overrides: [String: GradeResult] = [:]
             var firstError: String?
             for q in qs {
                 if skipAI { break }
                 let ua = ans[q.id] ?? ""
-                let local = Grader(settings.grading).grade(q, ua)
+                guard let local = localResults[q.id] else { continue }
                 guard AIGrade.eligible(q, local, settings: settings) else { continue }
                 let out = await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: settings)
                 if let r = out.result {
@@ -415,7 +428,7 @@ final class QuizViewModel {
             if let e = firstError { store.toast(e) }
             let rec = store.submit(paper: p, mode: mode, answers: ans,
                                    startAt: started, usedSec: sec, overrides: overrides,
-                                   photos: shots)
+                                   photos: shots, preGraded: localResults)
             aiOverrides.merge(overrides) { a, _ in a }
             result = rec
             store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")

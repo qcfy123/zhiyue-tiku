@@ -32,29 +32,55 @@ final class WrongBookViewModel {
         self.store = store
     }
 
-    // MARK: - 列表
+    // MARK: - 列表（按版本号缓存）
+
+    /// 错题筛选结果缓存：只有错题库版本或筛选条件变了才重新过滤。
+    @ObservationIgnored private var itemsCache: [WrongItem] = []
+    @ObservationIgnored private var itemsRevision = -1
+    @ObservationIgnored private var itemsFilter = -1
+    @ObservationIgnored private var itemsSubject = "\u{0}"
+    /// 科目列表缓存：错题库或试卷库版本变了才重算。
+    @ObservationIgnored private var subjectsCache: [String] = []
+    @ObservationIgnored private var subjectsWrongRevision = -1
+    @ObservationIgnored private var subjectsPapersRevision = -1
 
     var items: [WrongItem] {
-        var list = store.wrong
-        if !subjectFilter.isEmpty { list = list.filter { $0.subject == subjectFilter } }
-        switch filter {
-        case 1: list = list.filter { !$0.mastered }
-        case 2: list = list.filter { $0.mastered }
-        default: break
+        let rev = store.wrongRevision
+        if itemsRevision != rev || itemsFilter != filter || itemsSubject != subjectFilter {
+            var list = store.wrong
+            if !subjectFilter.isEmpty { list = list.filter { $0.subject == subjectFilter } }
+            switch filter {
+            case 1: list = list.filter { !$0.mastered }
+            case 2: list = list.filter { $0.mastered }
+            default: break
+            }
+            itemsCache = list
+            itemsRevision = rev
+            itemsFilter = filter
+            itemsSubject = subjectFilter
         }
-        return list
+        return itemsCache
     }
 
     /// 错题里出现过的科目（并上试卷科目，保证新设科目也能筛）。
     var subjects: [String] {
-        sortedSubjects(store.wrong.map { $0.subject }, extra: store.allSubjects)
+        let wr = store.wrongRevision
+        let pr = store.papersRevision
+        if subjectsWrongRevision != wr || subjectsPapersRevision != pr {
+            subjectsCache = sortedSubjects(store.wrong.map { $0.subject }, extra: store.allSubjects)
+            subjectsWrongRevision = wr
+            subjectsPapersRevision = pr
+        }
+        return subjectsCache
     }
 
     var hasWrong: Bool { !store.wrong.isEmpty }
 
     /// 已选错题对应的题目；生成同类题与重做都按它取题。
+    /// 跨筛选保留的已选项也算数（与「已选 N 题」和批量删除的口径一致）。
     var selectedQuestions: [Question] {
-        items.filter { selected.contains($0.id) }.map { $0.question }
+        guard !selected.isEmpty else { return [] }
+        return store.wrong.filter { selected.contains($0.id) }.map { $0.question }
     }
 
     func filterTitle(_ f: Int) -> String {
@@ -79,12 +105,24 @@ final class WrongBookViewModel {
         if !selecting { selected = [] }
     }
 
-    var selectAllTitle: String {
-        selected.count == items.count && !items.isEmpty ? "取消全选" : "全选"
+    /// 当前筛选可见的错题是否已全部选中（不能拿 selected.count 和 items.count 比：
+    /// selected 里可能留着其他筛选条件下的勾选）。
+    private var allVisibleSelected: Bool {
+        let ids = items.map(\.id)
+        return !ids.isEmpty && ids.allSatisfy { selected.contains($0) }
     }
 
+    var selectAllTitle: String { allVisibleSelected ? "取消全选" : "全选" }
+
+    /// 全选 / 取消全选只动当前筛选可见的 ID，保留其他筛选下的已选项。
     func toggleSelectAll() {
-        selected = selected.count == items.count ? Set<String>() : Set(items.map { $0.id })
+        let ids = items.map(\.id)
+        guard !ids.isEmpty else { return }
+        if ids.allSatisfy({ selected.contains($0) }) {
+            selected.subtract(ids)
+        } else {
+            selected.formUnion(ids)
+        }
     }
 
     // MARK: - 重做

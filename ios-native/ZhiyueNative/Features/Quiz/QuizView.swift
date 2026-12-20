@@ -126,11 +126,8 @@ private struct QuizStage: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             Spacer()
-            // 考试只剩最后一分钟时倒计时转红，提醒该交卷了。
-            Text(vm.isPractice ? Clock.mmss(vm.elapsed) : Clock.mmss(vm.remaining))
-                .font(.system(.footnote, design: .monospaced))
-                .foregroundColor(!vm.isPractice && vm.remaining <= 60 ? pal.bad : .primary)
-                .contentTransition(.numericText())
+            // 计时文字单独成 View：每秒只刷新这一小块，题干 / 选项 / 解析不跟着重算。
+            QuizTimerText(vm: vm)
             if vm.showNavButton {
                 GlassIconButton(system: "square.grid.3x3") { vm.showNav = true }
             }
@@ -177,7 +174,9 @@ private struct QuizStage: View {
     // MARK: - 题卡
 
     private func questionCard(_ q: Question, minHeight: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        // 当前题的已选字母只算一次，每个选项复用同一份集合。
+        let chosen = vm.chosenLetters(q)
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Text("第 " + String(vm.index + 1) + " 题")
                     .font(.subheadline.bold())
@@ -209,7 +208,7 @@ private struct QuizStage: View {
                     ForEach(Array(q.options.enumerated()), id: \.offset) { pair in
                         let letter = Grader.letters[min(pair.offset, Grader.letters.count - 1)]
                         optionRow(q, letter: letter, text: pair.element,
-                                  chosen: vm.chosenLetters(q).contains(letter))
+                                  chosen: chosen.contains(letter))
                     }
                 }
             case .judge:
@@ -510,5 +509,20 @@ private struct QuizStage: View {
         if vm.flagged.contains(q.id) { return .regular.tint(pal.warn.opacity(0.25)) }
         if vm.answered(q) { return .regular.tint(pal.primary.opacity(0.16)) }
         return .regular.tint(pal.fill)
+    }
+}
+
+/// 计时文字独立订阅时间：只有这个小视图读 elapsed / remaining，
+/// 计时每秒变化时不会让 QuizStage 的题干、选项、解析卡片一起重算。
+private struct QuizTimerText: View {
+    let vm: QuizViewModel
+    @Environment(\.pal) private var pal
+
+    var body: some View {
+        // 考试只剩最后一分钟时倒计时转红，提醒该交卷了。
+        Text(vm.isPractice ? Clock.mmss(vm.elapsed) : Clock.mmss(vm.remaining))
+            .font(.system(.footnote, design: .monospaced))
+            .foregroundColor(!vm.isPractice && vm.remaining <= 60 ? pal.bad : .primary)
+            .contentTransition(.numericText())
     }
 }

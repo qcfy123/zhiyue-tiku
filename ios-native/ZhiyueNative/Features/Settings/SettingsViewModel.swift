@@ -55,7 +55,9 @@ final class SettingsViewModel {
     // MARK: - 生命周期
 
     /// 进页：把库里的设置取进副本，并读一次钥匙串状态（钥匙串本身不跟设置走）。
+    /// 启动数据还在后台加载时不抢先取默认值，等 isLoading 变 false 后视图会再调一次。
     func load() {
+        guard !store.isLoading else { return }
         guard !loaded else { return }
         loaded = true
         draft = store.settings
@@ -101,6 +103,13 @@ final class SettingsViewModel {
     func setReduceMotion(_ on: Bool) {
         draft.reduceMotion = on
         store.settings.reduceMotion = on
+        store.save()
+    }
+
+    /// 性能模式：改了立刻落库，整屏背景与卡片 / 标签样式马上切换。
+    func setPerformanceMode(_ on: Bool) {
+        draft.performanceMode = on
+        store.settings.performanceMode = on
         store.save()
     }
 

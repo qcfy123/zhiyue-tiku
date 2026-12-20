@@ -169,6 +169,17 @@ extension AppStore {
             var addedP = 0
             var updatedP = 0
             var addedW = 0
+            var updatedW = 0
+            var addedR = 0
+            var addedC = 0
+            var addedA = 0
+
+            // 试卷：先在本地副本上合并，最后只赋值一次（版本号只跳一次，界面只刷新一次）。
+            var workingPapers = papers
+            var paperIndex: [String: Int] = [:]
+            for (i, p) in workingPapers.enumerated() where paperIndex[p.id] == nil { paperIndex[p.id] = i }
+            var freshPapers: [Paper] = []
+            var freshPaperIndex: [String: Int] = [:]
             if let idxText = try await client.get("papers/index.json"),
                let d = idxText.data(using: .utf8),
                let list = try? JSONDecoder().decode([CloudPaperIndexItem].self, from: d) {
@@ -178,83 +189,142 @@ extension AppStore {
                           let pd = pt.data(using: .utf8),
                           let p = try? JSONDecoder().decode(Paper.self, from: pd),
                           p.id == it.id else { continue }
-                    if let i = papers.firstIndex(where: { $0.id == p.id }) {
-                        let local = Clock.date(papers[i].updatedAt) ?? .distantPast
+                    if let i = paperIndex[p.id] {
+                        let local = Clock.date(workingPapers[i].updatedAt) ?? .distantPast
                         let remote = Clock.date(p.updatedAt) ?? .distantPast
                         if remote > local {
-                            papers[i] = p
+                            workingPapers[i] = p
+                            updatedP += 1
+                        }
+                    } else if let j = freshPaperIndex[p.id] {
+                        let local = Clock.date(freshPapers[j].updatedAt) ?? .distantPast
+                        let remote = Clock.date(p.updatedAt) ?? .distantPast
+                        if remote > local {
+                            freshPapers[j] = p
                             updatedP += 1
                         }
                     } else {
-                        papers.insert(p, at: 0)
+                        freshPaperIndex[p.id] = freshPapers.count
+                        freshPapers.append(p)
                         addedP += 1
                     }
                 }
             }
+            if !freshPapers.isEmpty {
+                workingPapers.insert(contentsOf: freshPapers.reversed(), at: 0)
+            }
+            if addedP > 0 || updatedP > 0 { papers = workingPapers }
+
+            // 错题：按 key 合并，全部在副本上做完一次性写回。
+            var workingWrong = wrong
+            var wrongIndex: [String: Int] = [:]
+            for (i, w) in workingWrong.enumerated() where wrongIndex[w.key] == nil { wrongIndex[w.key] = i }
+            var freshWrong: [WrongItem] = []
+            var freshWrongIndex: [String: Int] = [:]
             if let wt = try await client.get("wrong/wrong-book.json"),
                let wd = wt.data(using: .utf8),
                let book = try? JSONDecoder().decode(CloudWrongBookIn.self, from: wd) {
                 for w in book.items {
-                    if let i = wrong.firstIndex(where: { $0.key == w.key }) {
-                        wrong[i] = Self.mergeWrong(wrong[i], w)
+                    if let i = wrongIndex[w.key] {
+                        let merged = Self.mergeWrong(workingWrong[i], w)
+                        if merged != workingWrong[i] {
+                            workingWrong[i] = merged
+                            updatedW += 1
+                        }
+                    } else if let j = freshWrongIndex[w.key] {
+                        let merged = Self.mergeWrong(freshWrong[j], w)
+                        if merged != freshWrong[j] { freshWrong[j] = merged }
                     } else {
-                        wrong.insert(w, at: 0)
+                        freshWrongIndex[w.key] = freshWrong.count
+                        freshWrong.append(w)
                         addedW += 1
                     }
                 }
             }
-            var addedR = 0
+            if !freshWrong.isEmpty {
+                workingWrong.insert(contentsOf: freshWrong.reversed(), at: 0)
+            }
+            if addedW > 0 || updatedW > 0 { wrong = workingWrong }
+
+            // 记录：按 id 去重，一次追加、一次排序。
             if let rt = try await client.get("records/records.json"),
                let rd = rt.data(using: .utf8),
                let list = try? JSONDecoder().decode([ExamRecord].self, from: rd) {
-                for r in list where !records.contains(where: { $0.id == r.id }) {
-                    records.append(r)
+                var seen = Set(records.map(\.id))
+                var fresh: [ExamRecord] = []
+                for r in list {
+                    guard !seen.contains(r.id) else { continue }
+                    seen.insert(r.id)
+                    fresh.append(r)
                     addedR += 1
                 }
-                records.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
-                if records.count > 60 { records.removeLast(records.count - 60) }
+                if !fresh.isEmpty {
+                    var merged = records
+                    merged.append(contentsOf: fresh)
+                    merged.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
+                    if merged.count > 60 { merged.removeLast(merged.count - 60) }
+                    records = merged
+                }
             }
-            var addedC = 0
+
+            // AI 会话：按 updatedAt 取新，副本合并一次写回。
             if let ct = try await client.get("chats/chats.json"),
                let cd = ct.data(using: .utf8),
                let dict = try? JSONDecoder().decode([String: ChatSession].self, from: cd) {
+                var working = chats
+                var changed = false
                 for (k, v) in dict {
-                    if let old = chats[k] {
+                    if let old = working[k] {
                         if (Clock.date(v.updatedAt) ?? .distantPast) > (Clock.date(old.updatedAt) ?? .distantPast) {
-                            chats[k] = v
+                            working[k] = v
+                            changed = true
                         }
                     } else {
-                        chats[k] = v
+                        working[k] = v
                         addedC += 1
+                        changed = true
                     }
                 }
+                if changed { chats = working }
             }
-            var addedA = 0
+
+            // 作答进度：只恢复本机还有对应试卷的进度，按 savedAt 取新。
             if let at = try await client.get("attempts/attempts.json"),
                let ad = at.data(using: .utf8),
                let dict = try? JSONDecoder().decode([String: Attempt].self, from: ad) {
-                // 只恢复本机还有对应试卷的进度，避免落下一堆孤儿进度。
-                for (k, v) in dict where papers.contains(where: { $0.id == v.paperId }) {
-                    if let old = attempts[k] {
-                        if v.savedAt > old.savedAt { attempts[k] = v }
+                let paperIds = Set(papers.map(\.id))
+                var working = attempts
+                var changed = false
+                for (k, v) in dict where paperIds.contains(v.paperId) {
+                    if let old = working[k] {
+                        if v.savedAt > old.savedAt {
+                            working[k] = v
+                            changed = true
+                        }
                     } else {
-                        attempts[k] = v
+                        working[k] = v
                         addedA += 1
+                        changed = true
                     }
                 }
+                if changed { attempts = working }
             }
             save()
             return "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
-                + String(addedW) + " 条错题 / " + String(addedR) + " 条记录 / "
+                + String(addedW) + " 条错题" + (updatedW > 0 ? "（更新 " + String(updatedW) + " 条）" : "") + " / "
+                + String(addedR) + " 条记录 / "
                 + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
         } catch {
             return "下载失败：" + error.localizedDescription
         }
     }
 
-    /// 错题完整合并：错误次数取大、首次时间取早，其余字段跟 lastAt 更晚的一边；照片文件名取并集。
+    /// 错题完整合并：错误次数取大、首次时间取早，其余字段跟 updatedAt 更晚的一边
+    /// （不能拿 lastAt 比：标记掌握 / 改科目不改答错时间，会漏掉同步）；照片文件名取并集。
     private static func mergeWrong(_ a: WrongItem, _ b: WrongItem) -> WrongItem {
-        let aNew = (Clock.date(a.lastAt) ?? .distantPast) >= (Clock.date(b.lastAt) ?? .distantPast)
+        let ua = Clock.date(a.updatedAt) ?? Clock.date(a.lastAt) ?? .distantPast
+        let ub = Clock.date(b.updatedAt) ?? Clock.date(b.lastAt) ?? .distantPast
+        let aNew = ua >= ub
         var m = aNew ? a : b
         m.wrongCount = max(a.wrongCount, b.wrongCount)
         let fa = Clock.date(a.firstAt) ?? .distantFuture
@@ -263,6 +333,7 @@ extension AppStore {
         if m.subject.isEmpty { m.subject = aNew ? b.subject : a.subject }
         if m.paperTitle.isEmpty { m.paperTitle = aNew ? b.paperTitle : a.paperTitle }
         m.photos = Array(Set(a.photos + b.photos)).sorted()
+        m.updatedAt = aNew ? a.updatedAt : b.updatedAt
         return m
     }
 }
