@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 /// 题库规范允许题干 / 选项 / 解析里写 HTML 片段（<br>、<sub>、<sup>、<img src>）。
 /// 网页版由浏览器直接渲染；SwiftUI 的 Text 不认标签，会把 "<br>" 当字面量显示出来，
@@ -261,24 +262,40 @@ struct MarkupImages: View {
         if !urls.isEmpty {
             VStack(spacing: 8) {
                 ForEach(urls, id: \.self) { u in
-                    AsyncImage(url: URL(string: u)) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFit()
-                        case .failure:
-                            // 拉不到就占一块地：版面不塌，用户也看得出这里原本有图。
-                            Text("[图片加载失败]")
+                    if u.hasPrefix("asset://") {
+                        let aid = String(u.dropFirst("asset://".count))
+                        if let img = AssetStore.image(assetId: aid) {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: 240)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        } else {
+                            Text("[图片资源缺失]")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 60)
-                        case .empty:
-                            ProgressView().frame(maxWidth: .infinity, minHeight: 60)
-                        @unknown default:
-                            EmptyView()
+                                .foregroundColor(.orange)
+                                .frame(maxWidth: .infinity, minHeight: 48)
                         }
+                    } else {
+                        AsyncImage(url: URL(string: u)) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image.resizable().scaledToFit()
+                            case .failure:
+                                // 拉不到就占一块地：版面不塌，用户也看得出这里原本有图。
+                                Text("[图片加载失败]")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity, minHeight: 60)
+                            case .empty:
+                                ProgressView().frame(maxWidth: .infinity, minHeight: 60)
+                            @unknown default:
+                                EmptyView()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: 240)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, maxHeight: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }

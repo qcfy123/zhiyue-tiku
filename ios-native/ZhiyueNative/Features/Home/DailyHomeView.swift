@@ -91,6 +91,7 @@ private struct HomeDashboard: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     heroCard
+                    if !snap.examPlanId.isEmpty { examPlanBanner }
                     searchEntry
                     quickGrid
                     if !vm.attempts.isEmpty { continueSection }
@@ -103,7 +104,7 @@ private struct HomeDashboard: View {
                 .padding(.bottom, TabBarMetrics.scrollClearance)
             }
             .pageBG()
-            .navigationTitle("知阅题库")
+            .navigationTitle("智阅题库")
             .navigationDestination(item: $run) { r in
                 QuizView(paper: r.paper, mode: r.mode, source: r.source)
             }
@@ -121,6 +122,10 @@ private struct HomeDashboard: View {
                         Text("今日学习").font(.headline).foregroundColor(.white)
                         Text(snap.date + " · " + weekdayText())
                             .font(.caption2).foregroundColor(.white.opacity(0.8))
+                        if !snap.examPlanName.isEmpty {
+                            Text("备考：" + snap.examPlanName + " · " + snap.examPhaseLabel)
+                                .font(.caption2).foregroundColor(.white.opacity(0.85)).lineLimit(1)
+                        }
                     }
                     Spacer()
                     if let days = snap.examDaysLeft {
@@ -176,6 +181,26 @@ private struct HomeDashboard: View {
         .buttonStyle(.plain)
     }
 
+    private var examPlanBanner: some View {
+        let daysText = snap.examDaysLeft.map { " · 距考试 " + String($0) + " 天" } ?? ""
+        let info = snap.examPhaseLabel + " · 今日 " + String(snap.totalTasks) + " 题 · 预计 "
+            + String(snap.estimatedMinutes) + " 分钟" + daysText
+        return NavigationLink { ExamPlanListView() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "calendar").font(.system(size: 18, weight: .semibold)).foregroundColor(pal.primary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(snap.examPlanName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(info)
+                        .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading).glassCard(14)
+        }
+        .buttonStyle(GlassPressStyle(scale: 0.985))
+    }
+
     private var quickGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
             NavigationLink { WrongBookView() } label: {
@@ -183,6 +208,9 @@ private struct HomeDashboard: View {
             }.buttonStyle(GlassPressStyle(scale: 0.98))
             NavigationLink { PracticeBuilderView() } label: {
                 quickCard(icon: "slider.horizontal.3", title: "专项练习", detail: "按条件组卷")
+            }.buttonStyle(GlassPressStyle(scale: 0.98))
+            NavigationLink { SmartPaperView() } label: {
+                quickCard(icon: "wand.and.stars", title: "智能组卷", detail: "均衡 / 薄弱 / 模拟")
             }.buttonStyle(GlassPressStyle(scale: 0.98))
             NavigationLink { SearchView(favoriteOnly: true, title: "收藏练习") } label: {
                 quickCard(icon: "star", title: "收藏练习", detail: String(vm.favoriteCount) + " 题已收藏")
@@ -193,8 +221,20 @@ private struct HomeDashboard: View {
             NavigationLink { DailyPlanView() } label: {
                 quickCard(icon: "target", title: "学习计划", detail: "目标 " + String(snap.target) + " 题/天")
             }.buttonStyle(GlassPressStyle(scale: 0.98))
+            NavigationLink { ExamPlanListView() } label: {
+                quickCard(icon: "calendar", title: "备考计划", detail: String(store.examPlans.plans.count) + " 个考试")
+            }.buttonStyle(GlassPressStyle(scale: 0.98))
+            NavigationLink { KnowledgeListView() } label: {
+                quickCard(icon: "books.vertical", title: "知识点", detail: String(store.activeKnowledgePoints().count) + " 个")
+            }.buttonStyle(GlassPressStyle(scale: 0.98))
             NavigationLink { ReviewHistoryView() } label: {
                 quickCard(icon: "clock.arrow.circlepath", title: "复习历史", detail: String(vm.inReviewCount) + " 题在复习计划")
+            }.buttonStyle(GlassPressStyle(scale: 0.98))
+            NavigationLink { BackupView() } label: {
+                quickCard(icon: "archivebox", title: "完整备份", detail: String(store.backupHistory.count) + " 份备份")
+            }.buttonStyle(GlassPressStyle(scale: 0.98))
+            NavigationLink { DataCheckView() } label: {
+                quickCard(icon: "checkmark.shield", title: "数据检查", detail: "去重与资源检查")
             }.buttonStyle(GlassPressStyle(scale: 0.98))
         }
     }

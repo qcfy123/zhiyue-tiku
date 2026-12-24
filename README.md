@@ -42,19 +42,29 @@
 | 模块 | 能力 |
 | --- | --- |
 | 题库导入 | JSON / CSV 两种格式；中文表头、题型别名、选项前缀自动容错；多套试卷一次导入 |
+| 文档导入 | PDF / Word(.docx) / Excel(.xlsx) 解析为可校对草稿再入库；网页端内置轻量 ZIP/XML 与文字型 PDF 提取，原生端用 PDFKit + Vision OCR；XLSX 支持工作表、表头行与字段映射并保存模板 |
 | 练习模式 | 边做边判，即时出解析；可标记待回看；答题卡跳题；随时退出不扣分 |
 | 考试模式 | 整卷倒计时、自动交卷、答题卡、标记、切屏离开提醒、交卷前二次确认 |
 | 自动批改 | 单选 / 多选 / 判断 / 填空 / 简答五种题型，按题给分并汇总；填空与大题可选 AI 复核（仅判错题或全部） |
-| 错题集 | 自动收集（可关闭）+ 手动添加；按题型归档；支持从错题重练 |
+| 错题集 | 自动收集（可关闭）+ 手动添加；按题型归档；支持从错题重练；批量 AI 错因分析 |
 | 题目管理 | 全局搜索（题干 / 选项 / 答案 / 解析 / 标签 / 试卷 / 笔记 / 专题）+ 多条件高级筛选；永久收藏；自定义专题夹（一题多夹、删除墓碑）；个人备注与个人难度，独立于原题 |
 | 间隔复习 | 任意题目可加入复习；四级评价（忘记 / 困难 / 一般 / 简单）+ 两端一致的间隔调度；复习历史事件可合并重放；删错题不影响复习 |
 | 每日计划 | 目标题量 / 时长 / 新题与复习上限 / 学习日 / 考试日期；按逾期复习 → 到期复习 → 薄弱错题 → 新题动态生成；连续天数与完成率 |
+| 备考计划 | 多场考试独立管理：剩余天数阶段（基础积累 / 强化提升 / 模拟冲刺 / 考前回顾 / 考试当天）、阶段比例、时间预算、知识点范围与每日任务自动调整 |
+| 智能组卷 | 均衡 / 薄弱 / 模拟 / 随机 / 自定义；按错题、难度、复习到期、知识点、时间五维可解释评分 + 题型配额 + 加权无放回抽样；随机种子可复现 |
+| 学习报告 | 答题量 / 正确率 / 平均用时 / 近期进步、日 / 周 / 月趋势、知识点掌握度（正确率 + 复习表现 + 覆盖度，含遗忘风险）、高频错误类型、备考进度 |
+| 知识点管理 | 手动维护名称 / 别名 / 说明 / 父子关系；题目详情手动关联、标签建议、确认 AI 建议；掌握度按关联题目统计，样本少于 5 题显示数据不足 |
+| AI 错题分析 | 结构化 JSON 输出错误类型 / 错因 / 正确思路 / 记忆技巧 / 建议动作；结果本地缓存、题目变更提示；可修正错误类型、确认关联知识点与一键加入复习；不自动修改标准答案 |
+| 完整备份 | ZIP + manifest + checksums（SHA-256）完整备份与校验恢复；含资源文件；支持手动备份、历史管理与每天最多一次的自动备份 |
+| 数据检查 | 归一化去重（完全重复 / 高度相似 / 内容相关，bigram Dice）、悬空引用与资源检查、一键修复可修复项、确认后合并重复题并保留引用映射 |
 | 专项练习 | 统一组卷器：来源（题库 / 错题 / 收藏 / 专题）+ 条件筛选 + 题量 / 顺序 / 模式；临时卷不写回题库，记录保留练习来源 |
 | 成绩记录 | 每次作答存档，含得分、正确率、用时、逐题明细 |
 | 题目解析 | 每题可带解析；可接入 AI 做逐题讲解 |
 | AI 辅导 | 题干 + 你的作答 + 标准答案一起发给模型，逐题讲考点与错因，可连续追问；按题记忆对话（再打开接着聊）；网页版 Key 存加密保险库，原生版存系统钥匙串 |
 | 云同步 | iCloud 云盘三形态：iOS 应用内、桌面浏览器文件夹授权、导出数据包 |
 | 外观 | 12 套配色主题（含午夜纯黑、高对比）+ 跟随系统深浅色；原生版新增「性能模式」（静态背景 + 轻量卡片 / 标签）；手机、平板、电脑自适应；刘海屏安全区适配 |
+| 桌面与系统 | iOS 桌面小组件（小 / 中 / 大）、本地通知（每日学习 / 到期复习 / 考试倒计时 / 计划未完成）、iPad 多窗口（独立导航栈共享数据）、深链 `zhiyue://`、外接键盘快捷键；网页端 PWA 安装与页面内 / 系统通知提醒 |
+| 多标签与快捷键 | 网页端多标签页通过 BroadcastChannel / storage 事件实时同步，答题中暂缓同步；键盘快捷键覆盖搜索 / 智能组卷 / 交卷 / 上下题 / 标签页切换 / 选项焦点操作 |
 | 打包 | 内置 iOS 工程与 GitHub Actions 工作流，Windows 也能出 ipa |
 
 ## 快速开始
@@ -205,6 +215,21 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 - **统一组卷**：错题重练、收藏练习、专题练习、条件专项、随机练习全部复用现有答题与判分引擎；交卷记录保留练习来源和筛选条件。
 - **云端同步**：WebDAV 新增 `study/` 目录保存学习数据；收藏 / 笔记 / 难度按 `questionRef` 合并，专题与成员按 `id` 合并（墓碑优先），复习按事件重放，每日记录按日期合并。
 
+## 十项升级（1.6.0）
+
+1.6.0 按 10 项能力扩展双端，字段与算法规范见 [`docs/v1.6-feature-schema.md`](docs/v1.6-feature-schema.md)：
+
+1. **完整数据备份与图片同步**：ZIP 备份包含 `manifest.json`、`checksums.json`（全部文件 SHA-256）、`data/*.json` 与 `assets/<分类>/<资源>.ext`；恢复前先校验 manifest / checksums / 资源哈希 / JSON，暂存到临时目录再整体替换，失败时不改现有数据。题目与解析里的旧 base64 图片自动抽取为本地资源 `asset://<id>`，错题照片登记进资源索引；支持备份历史、导出、删除与每天最多一次的自动备份（保留数量可调）。
+2. **PDF / Word / Excel 导入**：解析 → 草稿 → 可编辑校对（题干、题型、分值、标签、选项、答案、解析、删除）→ 确认导入。DOCX / XLSX 端内解析（ZIP + XML），XLSX 可选工作表、表头行与字段映射并保存 / 复用模板；文字型 PDF 直接提取文本，扫描页原生端用 Vision OCR，网页端提示使用 iOS OCR 或粘贴文本。解析结果不整份上传第三方 AI。
+3. **智能组卷**：均衡 / 薄弱 / 模拟 / 随机 / 自定义五种预设；候选题按错题（35%）、难度（25%）、复习到期（20%）、知识点权重（10%）、时间新鲜度（10%）计算可解释得分；题型配额与难度分布按最大余数分配，配额不足按同策略补齐且不重复抽题；目标总分按 0.5 分粒度归一；随机种子记录在快照里，相同种子两端结果一致。
+4. **学习报告与知识点分析**：周期（近 7 天 / 近 30 天 / 全部）统计答题量、正确率、平均用时与近期进步；日 / 周 / 月趋势；知识点掌握度 `0.55×正确率 + 0.25×复习表现 + 0.20×覆盖度`（逾期 / 到期复习降权），样本少于 5 题标「数据不足」，否则按 0.85 / 0.70 / 0.50 分已掌握 / 基本掌握 / 需要加强 / 薄弱；遗忘风险由逾期比例、未掌握错题比例与正确率计算；另含 AI 错误类型统计与备考进度。
+5. **AI 错题分析**：复用现有 AI 配置，要求模型只输出 JSON（错误类型、知识点、错因、正确思路、记忆技巧、建议动作），客户端校验字段与枚举并截断长度；结果按「题目引用 | 题目哈希 | 作答」缓存保存本机，题目内容变更会提示基于旧快照；支持手动修正错误类型、确认关联知识点、加入复习 / 同类练习，不自动修改标准答案；错题集支持批量分析（每批最多 20 题）。发送历史作答摘要默认关闭，可在设置中开启。
+6. **题目去重与数据检查**：题干 / 选项 / 答案 / 题型归一化（全角转半角、去题号、去空白与标点、多选答案排序），完全重复并查集合并，相似题按 bigram Dice 分为高度相似（题干 ≥0.85 且选项 ≥0.75 且答案与题型相同）与内容相关（题干 ≥0.72），相同题干不同答案不自动合并；同时检查分值非法、标签非法、答案与题型不匹配、悬空引用、缺失或未引用资源；可一键修复可修复项，合并重复题前人工选择保留题，合并会迁移收藏 / 笔记 / 专题 / 复习 / 知识点并保留旧引用映射。
+7. **桌面小组件与本地通知**：iOS 新增 Widget Extension（小 / 中 / 大三种尺寸，显示今日进度、待复习、错题、连续天数、近期 7 天作答与考试倒计时，点击经 `zhiyue://home` 回到 App）；本地通知支持每日学习、到期复习、考试倒计时、每日计划未完成四条规则，可设时间与重复星期，按当前数据实时生成内容；网页端注入内联 manifest 支持 PWA 安装，页面打开时按规则弹页面内提醒并可在授权后发系统通知（单文件不做 Service Worker 后台推送）。
+8. **考试倒计时与备考计划**：支持多场考试，字段含名称、考试时间、目标分、每日学习分钟数、备注、知识点范围与复习 / 薄弱 / 新题比例（0 = 按阶段默认）；按剩余天数自动切换阶段（>30 天基础积累、15–30 天强化提升、7–14 天模拟冲刺、1–6 天考前回顾、当天、已结束）并给出阶段默认比例；每日任务受时间预算 `max(1, 每日分钟数/2)`、每日题量、新题上限与复习上限约束，到期复习优先，不足按到期 → 薄弱 → 新题补齐且不重复；逾期自动标记已完成。
+9. **iPad 多窗口与键盘操作**：原生端支持多场景，题目详情、试卷详情、搜索结果、学习报告可从菜单或按钮在新窗口打开；每个窗口用 `SceneStorage` 记录自己的标签，独立导航栈共享同一份 `AppStore`；支持深链与 `⌘F` 搜索、`⌘N` 智能组卷、`⌘↩` 交卷 / 完成、`⌘←/→` 上下题、`⌘1–4` 切换标签、`Esc` 关闭 / 退出、选择题方向键与空格操作。未签名包中 Widget、App Group 与 iCloud 能力需自签并配置相应能力后生效（免费 Apple ID 不支持 App Group / iCloud），主流程会自动退回本机 `UserDefaults`，不影响其他功能。
+10. **网页多标签同步与快捷键**：同一浏览器多标签页通过 BroadcastChannel 与 `storage` 事件同步题库与学习数据，写入带 `_meta.version` 与时间戳；答题进行中暂缓应用远端更新，交卷后自动合并；快捷键 `⌘/Ctrl+F` 搜索、`⌘/Ctrl+N` 智能组卷、`⌘/Ctrl+Enter` 交卷、`⌘/Ctrl+←/→` 上下题、`⌘/Ctrl+1–4` 首页 / 搜索 / 错题集 / 学习报告、`Esc` 关闭弹窗。
+
 ## 成绩与报告
 
 每次交卷生成一条记录：试卷名、模式、得分、总分、正确率、用时、逐题对错。记录可回看、可删除，也可在报告页看整体趋势。
@@ -222,15 +247,26 @@ p1,数据结构 · 第一章,45,q2,multi,以下属于线性结构的是？,数�
 ├── wrong/
 │   ├── wrong-book.json    错题总表
 │   └── by-type/           按题型拆分的错题
-└── study/                 学习数据（1.5.0 起，独立于题库文件）
-    ├── user-question-states.json   收藏 / 难度 / 笔记
-    ├── collections.json            专题（含删除墓碑）
-    ├── collection-items.json       专题成员（含删除墓碑）
-    ├── review-states.json          复习状态
-    ├── review-events.json          复习历史事件
-    ├── daily-plan.json             每日计划配置
-    └── daily-records.json          每日学习记录
+├── study/                 学习数据（1.5.0 起，独立于题库文件）
+│   ├── user-question-states.json   收藏 / 难度 / 笔记
+│   ├── collections.json            专题（含删除墓碑）
+│   ├── collection-items.json       专题成员（含删除墓碑）
+│   ├── review-states.json          复习状态
+│   ├── review-events.json          复习历史事件
+│   ├── daily-plan.json             每日计划配置
+│   ├── daily-records.json          每日学习记录
+│   ├── question-merges.json        重复题合并引用映射（1.6.0）
+│   ├── knowledge-points.json       知识点（含删除墓碑，1.6.0）
+│   ├── question-knowledge.json     题目与知识点关联（1.6.0）
+│   ├── ai-analyses.json            AI 错题分析结果（1.6.0）
+│   ├── exam-plans.json             考试与备考计划（1.6.0）
+│   └── notifications.json          本地通知规则（1.6.0）
+└── assets/                资源文件（1.6.0）
+    ├── index.json                 资源索引（assetId / 路径 / 所有者 / 角色 / sha256）
+    └── <分类>/<资源id>.<扩展名>   题库图片 / 答题照片等（分类：questions / answers / attachments / thumbnails）
 ```
+
+> 原生端把资源按二进制上传 / 下载到 `assets/<分类>/`；网页端用 IndexedDB 保存本地资源并在云端以 `assets/files/<assetId>.json`（base64）同步，两端共享同一份 `assets/index.json`，资源索引按 `assetId` 与 `sha256` 合并。
 
 三种形态，程序自动选择：
 
@@ -274,7 +310,9 @@ WebDAV 与 iCloud 共用同一套目录结构（`papers/`、`wrong/`、`study/`�
 
 仓库里的 App 就是这套 SwiftUI 原生版，不加载网页：数据存在本机 Documents 下的 `tiku/data.json`，可被「文件」App 直接看到；同步以本机为主 + WebDAV（URLSession 直连，无需中转）；出包工作流是 `.github/workflows/build-native-ipa.yml`。
 
-原生版覆盖网页版的全部功能，1.5.0 起底部为五个标签：**首页**（今日计划 / 学习进度 / 继续练习 / 快捷入口）、**题库**（搜索、收藏夹、专题夹、专项练习、试卷列表）、**复习**（到期复习、复习历史、错题集、专项练习、收藏练习、专题夹）、**报告**（掌握程度、科目与知识点正确率、做题记录）、**我的**（学习计划、AI、主题、同步与备份）。此外含题库导入（JSON / CSV / 粘贴 / 文件 App / 内置示例）、练习与考试双模式、五种题型判分、简答题拍照答题（照片本机存，可选系统 Vision 端侧识别文字与符号）、错题集、永久收藏、专题夹、个人备注与难度、间隔复习、每日学习计划、统一专项组卷、WebDAV 上传下载与 AI 讲解。
+原生版覆盖网页版的全部功能，1.5.0 起底部为五个标签：**首页**（今日计划 / 备考横幅 / 学习进度 / 继续练习 / 快捷入口）、**题库**（搜索、收藏夹、专题夹、专项练习、智能组卷、文档导入、试卷列表）、**复习**（到期复习、复习历史、错题集、专项练习、收藏练习、专题夹）、**报告**（总览、学习趋势、知识点掌握度、错误类型、备考进度、做题记录）、**我的**（学习计划、备考计划、知识点、完整备份、数据检查、学习提醒、AI、主题、同步与备份）。此外含题库导入（JSON / CSV / 粘贴 / 文件 App / PDF / DOCX / XLSX / 内置示例）、练习与考试双模式、五种题型判分、简答题拍照答题（照片本机存，可选系统 Vision 端侧识别文字与符号）、错题集、永久收藏、专题夹、个人备注与难度、间隔复习、每日学习计划、多考试备考计划、统一专项组卷、智能组卷、AI 错题分析、题目去重与数据检查、ZIP 完整备份与资源管理、WebDAV 上传下载、AI 讲解、桌面小组件、本地通知、iPad 多窗口与外接键盘快捷键。
+
+1.6.0 起 iPad 可通过工具栏的「在新窗口打开」或深链 `zhiyue://home` / `zhiyue://smart` / `zhiyue://review` / `zhiyue://report` / `zhiyue://search` 打开独立窗口；每个窗口独立导航、共享同一份数据。桌面小组件与 App Group 共享 `group.com.zhiyue.tiku`，iCloud 容器为 `iCloud.com.zhiyue.tiku`；未签名 IPA 安装后需要自行签名并配置能力，否则小组件与 iCloud 不生效，但本地通知、多窗口、快捷键与其余功能照常可用。
 
 AI 讲解在原生版里是「设置 → AI 辅导」+ 三处入口（练习判分卡、成绩单逐题、错题详情）：
 
@@ -319,20 +357,23 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 ├── icon/                        应用图标成品（1024 / 180 / 192 / 512）
 ├── tools/markup-sample.json     HTML 标记渲染回归题库
 ├── docs/study-data-schema.md    学习数据规范（两端共用字段、复习算法与测试向量）
+├── docs/v1.6-feature-schema.md  1.6.0 十项功能数据规范（备份格式、去重 / 报告 / 组卷 / 备考算法与测试向量）
 ├── ios-native/                  SwiftUI 原生版（唯一出包产物）
-│   ├── project.yml              xcodegen 描述，生成工程用
+│   ├── project.yml              xcodegen 描述，生成工程用（主 App + ZhiyueWidget 扩展）
 │   ├── Support/Info.plist
+│   ├── ZhiyueWidget/            桌面小组件扩展（WidgetKit：小 / 中 / 大视图、时间线刷新、App Group 读取快照）
 │   └── ZhiyueNative/
-│       ├── App/                 ZhiyueApp（@main）+ RootView（五标签常驻 + 推入式滑动转场 + Toast 涟漪）+ GlassTabBar（玻璃标签栏与镜头）+ SplashView（翻书启动页）
-│       ├── Core/                Models（题目 / 试卷 / 错题 / 记录 / 进度 / AI 会话）、StudyModels（学习数据层）、ReviewScheduler（复习算法）、StudySearch（搜索 / 组卷 / 每日计划）、Settings（设置项与默认值）、Coding（宽容解码）
-│       ├── Data/                AppStore（@MainActor @Observable 全局数据源）+ StudyStore（学习数据动作与合并）+ Persistence（data.json 落盘）+ SecretStore（钥匙串）+ ImportService（JSON / CSV 导入）+ CloudSync（WebDAV 上传下载）
-│       ├── Services/            Grader 判分引擎、AIClient / AIGrade / AIGen、CRunner（picoc 封装）、Markup、SampleBank、WebDAV、PhotoStore / PhotoOCR（拍照作答的照片存取与端侧识别）
-│       ├── DesignSystem/        Theme（12 套配色 + 环境值）、GlassKit（官方 glassEffect 表面）、GlassControls（玻璃控件层）、Backdrop（整屏垫底 + 流动背景）
-│       ├── Features/            Home（首页每日计划）/ Search / Study（题目详情与专题夹）/ Review / Plan / Practice / Import / Quiz / WrongBook / Records（报告）/ AI / Settings / Code / Handwriting，每个页面一个 View + 一个 @Observable ViewModel
+│       ├── App/                 ZhiyueApp（@main + 多窗口 WindowGroup + 深链 + 快捷键命令）+ RootView（五标签常驻 + 推入式滑动转场 + Toast 涟漪 + 全局搜索 / 智能组卷弹窗）+ SystemIntegration（WindowSession / 深链中心 / 键盘命令总线 / ZhiyueCommands）+ GlassTabBar + SplashView
+│       ├── Core/                Models、StudyModels、ReviewScheduler、StudySearch、Settings、Coding、V16Models（1.6.0 模型）、HashUtil（FNV-1a / CRC32 / SHA-256）、SmartPaper（智能组卷）、DedupCheck（去重与数据检查）、KnowledgeReport（报告与掌握度）、ExamPlanService（备考阶段）、AssetExtractor（旧图片抽取）
+│       ├── Data/                AppStore + StudyStore（学习数据）+ V16Store（知识点 / AI 分析 / 备考 / 报告 / 组卷 / 导入模板）+ V16Merge（云端合并）+ BackupStore（资源 / ZIP 备份恢复 / 数据检查 / 合并重复题）+ Persistence + SecretStore + ImportService + CloudSync
+│       ├── Services/            Grader、AIClient / AIGrade / AIGen / AIAnalysisService（结构化错题分析）、CRunner、Markup（支持 `asset://` 图片）、SampleBank、WebDAV（二进制资源）、PhotoStore / PhotoOCR、ZipArchive、BackupArchive、AssetStore、QuestionTextParser、DocxParser、XlsxParser、PDFTextParser、DocumentImportService、WidgetBridge、NotificationScheduler
+│       ├── Shared/              WidgetSnapshot（主 App 与小组件共用的轻量快照与 App Group 存取）
+│       ├── DesignSystem/        Theme、GlassKit、GlassControls、Backdrop
+│       ├── Features/            Home / Search / Study / Review / Plan / Practice / Import（含文档导入）/ Quiz / WrongBook / Records / AI / Settings / Code / Handwriting + 1.6.0 新增 Smart（智能组卷）/ Knowledge（知识点）/ Exam（备考计划）/ DataCheck（数据检查与去重）/ System（完整备份、学习提醒）
 │       ├── Assets.xcassets/     AppIcon（1024 单尺寸，翻开书本）
 │       └── CInterpreter/        内联 picoc C 解释器 + zyc_runner 桥
 └── .github/workflows/
-    └── build-native-ipa.yml     原生版出包
+    └── build-native-ipa.yml     原生版出包（主 App + 小组件扩展）
 ```
 
 ## 应用图标与启动页
@@ -417,6 +458,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | 1.4.5 | 错题集新增批量删除：原生版多选底栏加「删除」（危险色胶囊），删除前二次确认并提示条数，错题照片一并清理；网页版错题集新增「批量管理」勾选模式，支持逐题勾选、全选当前筛选、取消全选、删除选中（二次确认），切换筛选保留已勾选项、错题集清空自动退出批量模式 |
 | 1.4.6 | 安全与性能修复：① 原生版局域网判断改按地址段（RFC1918 私有段 / 回环 / 链路本地 / IPv6 ULA），公网 IP 不再被误判为局域网，公网 http 的 AI / WebDAV 请求一律拦截；② 错题新增独立修改时间 `updatedAt`，标记掌握 / 改科目 / 合并答错都会更新并按它参与云同步合并；③ 错题集跨筛选全选只操作当前筛选可见项，保留其他筛选勾选；④ 交卷收错题改哈希索引 + 批量一次合并，去重从 O(Q×W) 降到 O(Q+W)；⑤ 试卷库增加 `_modify` 原地写与 ID 索引，云同步批量合并只触发一次版本更新；⑥ 题干 HTML 转纯文本与图片地址解析加 NSCache 缓存；⑦ 错题筛选与科目列表按版本号缓存；⑧ 启动读盘解码与交卷本地判分移到后台线程；⑨ 答题计时拆成独立小视图，选项已选集合按题只算一次；⑩ 设置新增「性能模式」：动态背景静态化，列表卡片 / 标签 / 筛选胶囊 / 选项行改用轻量底色 |
 | 1.5.0 | 六项学习功能与统一学习数据层：① 全局搜索与高级筛选（题干 / 选项 / 答案 / 解析 / 标签 / 试卷 / 笔记 / 专题，支持科目 / 试卷 / 题型 / 标签 / 难度 / 收藏 / 错题 / 复习 / 做题状态 / 正确率 / 时间组合筛选与命中高亮）；② 永久收藏与自定义专题夹（一题多夹、预置三个可删改专题、成员与专题删除墓碑）；③ 个人备注与个人难度（独立于原题解析，自动保存并参与搜索）；④ 智能间隔复习（任意题目可加入、四级评价、统一算法与测试向量、复习事件可合并重放、复习历史）；⑤ 每日学习计划（目标题量 / 时长 / 新题与复习上限 / 学习日 / 考试日期，动态任务、连续天数与完成统计）；⑥ 统一专项组卷（题库 / 错题 / 收藏 / 专题来源 + 条件筛选 + 题量 / 顺序 / 模式，临时卷不写回题库，记录保留来源）；原生版改为首页 / 题库 / 复习 / 报告 / 我的五标签；网页版同步新增全部功能界面；WebDAV 新增 `study/` 目录并按各自策略合并；新增 `docs/study-data-schema.md` |
+| 1.6.0 | 十项能力双端升级：① 完整数据备份（ZIP + manifest + checksums SHA-256）与资源系统（旧 base64 图片自动抽取为 `asset://`、错题照片登记、自动备份与历史管理）；② PDF / DOCX / XLSX 文档导入（解析 → 草稿校对 → 入库，XLSX 表头映射与模板，PDF 扫描页原生 Vision OCR）；③ 智能组卷（均衡 / 薄弱 / 模拟 / 随机 / 自定义、五维可解释评分、配额与可复现种子）；④ 学习报告与知识点掌握度（趋势、0.55/0.25/0.20 掌握度、遗忘风险、错误类型、备考进度）；⑤ AI 错题分析（结构化 JSON、缓存与题目变更提示、修正错误类型、确认知识点、建议动作、批量分析）；⑥ 题目去重与数据检查（归一化、bigram Dice 完全 / 高度 / 相关分级、悬空与资源检查、一键修复、人工确认合并并保留映射）；⑦ 桌面小组件（WidgetKit 小 / 中 / 大 + App Group）与本地通知（四条规则、时间与星期、按当前数据生成内容）及网页 PWA 通知；⑧ 多考试备考计划（阶段、比例、时间预算、知识点范围、逾期自动完成）与首页倒计时；⑨ iPad 多窗口（独立导航栈共享数据、SceneStorage 标签、深链）与外接键盘快捷键；⑩ 网页多标签同步（BroadcastChannel / storage、`_meta.version`、答题中暂缓）与双端快捷键、题目详情新标签页打开。同步扩展 `study/` 新文件与 `assets/`，WebDAV 支持二进制资源；新增 `docs/v1.6-feature-schema.md` 与统一测试向量 |
 
 版本号规则：1.0.0 为首版，每轮修改需求 +0.0.1，功能大版本 +0.1；1.2.0 之后按 1.2.x 递增；各版本 IPA 与更新说明发布在仓库 Releases。
 
@@ -428,7 +470,7 @@ msedge --headless=new --window-size=1200,820 --screenshot=桌面.png 自动批�
 | `使用说明.md` | 使用者视角的功能说明 |
 | `题目格式规范.md` | 出题 / 导题时的权威格式 |
 | `示例题库.json` / `示例题库.csv` | 可直接导入的样例 |
-| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 52 个 Swift 文件 + 内联 picoc C 解释器），唯一出包产物 |
+| `ios-native/` | SwiftUI 原生版源码（`project.yml` + 97 个 Swift 文件含小组件扩展 + 内联 picoc C 解释器），唯一出包产物 |
 | `icon/` | 应用图标成品（含 1024 与三种网页尺寸） |
 | `tools/` | 回归题库等辅助数据 |
 

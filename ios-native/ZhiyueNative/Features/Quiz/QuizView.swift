@@ -15,6 +15,7 @@ struct QuizView: View {
     let source: PracticeSource?
 
     @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
     /// 视图模型要拿 store 才能建：环境值在 body 之后才有，只能进页时创建。
     @State private var vm: QuizViewModel?
 
@@ -33,7 +34,11 @@ struct QuizView: View {
             }
         }
         .onAppear {
-            if vm == nil { vm = QuizViewModel(paper: paper, mode: mode, store: store, source: source) }
+            if vm == nil {
+                let model = QuizViewModel(paper: paper, mode: mode, store: store, source: source)
+                model.requestExit = { dismiss() }
+                vm = model
+            }
             vm?.onAppear()
         }
         .onDisappear {
@@ -56,6 +61,9 @@ private struct QuizStage: View {
     @State private var albumItem: PhotosPickerItem?
     @State private var pendingImage: UIImage?
     @State private var pendingQuestion: Question?
+    /// 外接键盘：在选择题上下键移动焦点、空格选中（输入文字时不拦截）。
+    @State private var keyFocus = 0
+    @FocusState private var choiceFocused: Bool
 
     var body: some View {
         Group {
@@ -206,18 +214,18 @@ private struct QuizStage: View {
 
             switch q.type {
             case .single, .multi:
-                VStack(spacing: 8) {
+                choiceKeyboard(VStack(spacing: 8) {
                     ForEach(Array(q.options.enumerated()), id: \.offset) { pair in
                         let letter = Grader.letters[min(pair.offset, Grader.letters.count - 1)]
                         optionRow(q, letter: letter, text: pair.element,
                                   chosen: chosen.contains(letter))
                     }
-                }
+                }, count: q.options.count, q: q)
             case .judge:
-                VStack(spacing: 8) {
+                choiceKeyboard(VStack(spacing: 8) {
                     optionRow(q, letter: "A", text: "正确", chosen: vm.answer(q) == "true")
                     optionRow(q, letter: "B", text: "错误", chosen: vm.answer(q) == "false")
-                }
+                }, count: 2, q: q)
             case .fill:
                 VStack(spacing: 8) {
                     ForEach(0..<vm.blankCount(q), id: \.self) { i in
@@ -282,10 +290,46 @@ private struct QuizStage: View {
         .glassCard(14)
     }
 
+    private func choiceKeyboard<Content: View>(_ content: Content, count: Int, q: Question) -> some View {
+        content
+            .focusable()
+            .focused($choiceFocused)
+            .onAppear {
+                keyFocus = 0
+                choiceFocused = true
+            }
+            .onChange(of: q.id) { _, _ in
+                keyFocus = 0
+                choiceFocused = true
+            }
+            .onKeyPress(.space) {
+                guard !vm.revealed.contains(q.id), vm.result == nil, count > 0,
+                      keyFocus >= 0, keyFocus < count else { return .ignored }
+                vm.choose(q, Grader.letters[min(keyFocus, Grader.letters.count - 1)])
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                keyFocus = min(max(0, count - 1), keyFocus + 1)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                keyFocus = max(0, keyFocus - 1)
+                return .handled
+            }
+    }
+
     private func optionRow(_ q: Question, letter: Character, text: String, chosen: Bool) -> some View {
-        GlassOptionRow(letter: String(letter), text: text,
-                       state: vm.optionState(q, letter: letter, chosen: chosen),
-                       chosen: chosen, fontSize: vm.settings.fontSize) { vm.choose(q, letter) }
+        let idx = Grader.letters.firstIndex(of: letter) ?? 0
+        let kFocus = choiceFocused && keyFocus == idx && !vm.revealed.contains(q.id)
+        return GlassOptionRow(letter: String(letter), text: text,
+                              state: vm.optionState(q, letter: letter, chosen: chosen),
+                              chosen: chosen, fontSize: vm.settings.fontSize) { vm.choose(q, letter) }
+            .overlay {
+                if kFocus {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(pal.primary, lineWidth: 2)
+                }
+            }
             .disabled(vm.revealed.contains(q.id) || vm.result != nil)
     }
 

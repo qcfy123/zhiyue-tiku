@@ -109,6 +109,16 @@ extension AppStore {
         out.append(("study/daily-plan.json", prettyJSON(study.dailyPlan)))
         out.append(("study/daily-records.json",
                     prettyJSON(study.dailyRecords.values.sorted { $0.date < $1.date })))
+        // 1.6.0 学习扩展数据
+        out.append(("study/question-merges.json",
+                    prettyJSON(questionMerges.values.sorted { $0.oldQuestionRef < $1.oldQuestionRef })))
+        out.append(("study/knowledge-points.json", prettyJSON(knowledge.points)))
+        out.append(("study/question-knowledge.json",
+                    prettyJSON(knowledge.links.values.sorted { $0.questionRef < $1.questionRef })))
+        out.append(("study/ai-analyses.json", prettyJSON(aiAnalyses)))
+        out.append(("study/exam-plans.json", prettyJSON(examPlans)))
+        out.append(("study/notifications.json", prettyJSON(notifications)))
+        out.append(("assets/index.json", prettyJSON(assets)))
         return out
     }
 
@@ -140,7 +150,7 @@ extension AppStore {
             lines.append("✓ 目录已就绪：" + cfg.davRoot + "/")
             let probe = try await dav.probe()
             lines.append("✓ " + probe)
-            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json / chats/chats.json / attempts/attempts.json / study/*.json")
+            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json / chats/chats.json / attempts/attempts.json / study/*.json / assets/*")
         } catch {
             lines.append("✗ " + error.localizedDescription)
             lines.append("排查：服务器地址带不带 /dav 尾；坚果云要用「应用密码」；http 明文仅支持局域网地址（IP / .local），公网请用 https")
@@ -159,6 +169,12 @@ extension AppStore {
             for (path, text) in tree {
                 try await client.put(path, text)
             }
+            var uploadedAssets = 0
+            for meta in assets.items.sorted(by: { $0.path < $1.path }) where AssetStore.isValidRelativePath(meta.path) {
+                guard let d = AssetStore.read(relativePath: meta.path) else { continue }
+                try await client.putData(meta.path, d, contentType: meta.mimeType)
+                uploadedAssets += 1
+            }
             settings.sync.lastUpload = Clock.iso()
             save()
             return "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
@@ -166,7 +182,8 @@ extension AppStore {
                 + String(chats.count) + " 个会话 / " + String(attempts.count) + " 份进度 / "
                 + String(study.userQuestionStates.count) + " 条学习状态 / "
                 + String(study.activeCollections.count) + " 个专题 / "
-                + String(study.reviewStates.count) + " 条复习状态"
+                + String(study.reviewStates.count) + " 条复习状态 / "
+                + String(uploadedAssets) + " 个资源"
         } catch {
             return "上传失败：" + error.localizedDescription
         }
@@ -403,10 +420,89 @@ extension AppStore {
                     studyTouched += 1
                 }
             }
-            if studyChanged {
-                study = mergedStudy
+            // 1.6.0 扩展数据：合并映射、知识点、AI 分析、备考计划、通知配置与资源索引
+            var mergedMerges = questionMerges
+            var mergedKnowledge = knowledge
+            var mergedAnalyses = aiAnalyses
+            var mergedExamPlans = examPlans
+            var mergedNotifications = notifications
+            var mergedAssets = assets
+            var v16Changed = false
+            if let t = try await client.get("study/question-merges.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([QuestionMerge].self, from: d) {
+                let r = V16Merge.mergeMerges(mergedMerges, list)
+                if r.changed { mergedMerges = r.map; v16Changed = true }
+            }
+            if let t = try await client.get("study/knowledge-points.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([KnowledgePoint].self, from: d) {
+                var remote = KnowledgeData()
+                remote.points = list
+                let r = V16Merge.mergeKnowledge(mergedKnowledge, remote)
+                if r.changed { mergedKnowledge = r.data; v16Changed = true }
+            }
+            if let t = try await client.get("study/question-knowledge.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([QuestionKnowledgeLink].self, from: d) {
+                var remote = KnowledgeData()
+                var links: [String: QuestionKnowledgeLink] = [:]
+                for l in list where !l.questionRef.isEmpty { links[l.questionRef] = l }
+                remote.links = links
+                let r = V16Merge.mergeKnowledge(mergedKnowledge, remote)
+                if r.changed { mergedKnowledge = r.data; v16Changed = true }
+            }
+            if let t = try await client.get("study/ai-analyses.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([WrongAnswerAnalysis].self, from: d) {
+                let r = V16Merge.mergeAnalyses(mergedAnalyses, list)
+                if r.changed { mergedAnalyses = r.items; v16Changed = true }
+            }
+            if let t = try await client.get("study/exam-plans.json"),
+               let d = t.data(using: .utf8),
+               let remote = try? JSONDecoder().decode(ExamPlanData.self, from: d) {
+                let r = V16Merge.mergeExamPlans(mergedExamPlans, remote)
+                if r.changed { mergedExamPlans = r.data; v16Changed = true }
+            }
+            if let t = try await client.get("study/notifications.json"),
+               let d = t.data(using: .utf8),
+               let remote = try? JSONDecoder().decode(NotificationPrefs.self, from: d) {
+                let r = V16Merge.mergeNotifications(mergedNotifications, remote)
+                if r.changed { mergedNotifications = r.prefs; v16Changed = true }
+            }
+            if let t = try await client.get("assets/index.json"),
+               let d = t.data(using: .utf8),
+               let remote = try? JSONDecoder().decode(AssetIndex.self, from: d) {
+                let r = V16Merge.mergeAssets(mergedAssets, remote)
+                if r.changed { mergedAssets = r.index; v16Changed = true }
+                // 补齐本机缺失的资源文件
+                for meta in mergedAssets.items where AssetStore.isValidRelativePath(meta.path) {
+                    if AssetStore.exists(relativePath: meta.path) { continue }
+                    if let bytes = try? await client.getData(meta.path), !bytes.isEmpty {
+                        if AssetStore.write(data: bytes, relativePath: meta.path) {
+                            if !meta.originalName.isEmpty, let u = PhotoStore.url(meta.originalName) {
+                                try? bytes.write(to: u, options: .atomic)
+                            }
+                        }
+                    }
+                }
+            }
+            if v16Changed {
+                questionMerges = mergedMerges
+                knowledge = mergedKnowledge
+                aiAnalyses = mergedAnalyses
+                examPlans = mergedExamPlans
+                notifications = mergedNotifications
+                assets = mergedAssets
+                AssetStore.setIndex(assets.items)
+                refreshExamPlanStatuses()
+            }
+            if studyChanged || v16Changed {
+                if studyChanged {
+                    study = mergedStudy
+                    ensureDefaultCollections()
+                }
                 touchStudy()
-                ensureDefaultCollections()
             }
             save()
             return "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
@@ -414,6 +510,7 @@ extension AppStore {
                 + String(addedR) + " 条记录 / "
                 + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
                 + (studyChanged ? " / 学习数据已合并（" + String(studyTouched) + " 类）" : "")
+                + (v16Changed ? " / 扩展学习数据已合并" : "")
         } catch {
             return "下载失败：" + error.localizedDescription
         }

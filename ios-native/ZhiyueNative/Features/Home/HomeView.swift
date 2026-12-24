@@ -153,7 +153,7 @@ private struct HomePage: View {
     }
 
     private var entryRow: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
             NavigationLink { SearchView() } label: { entryCell("magnifyingglass", "搜索") }
                 .buttonStyle(.plain)
             NavigationLink { SearchView(favoriteOnly: true, title: "收藏夹") } label: { entryCell("star", "收藏夹") }
@@ -161,6 +161,10 @@ private struct HomePage: View {
             NavigationLink { CollectionsView() } label: { entryCell("folder", "专题夹") }
                 .buttonStyle(.plain)
             NavigationLink { PracticeBuilderView() } label: { entryCell("slider.horizontal.3", "专项练习") }
+                .buttonStyle(.plain)
+            NavigationLink { SmartPaperView() } label: { entryCell("wand.and.stars", "智能组卷") }
+                .buttonStyle(.plain)
+            NavigationLink { DocumentImportView() } label: { entryCell("doc.badge.plus", "文档导入") }
                 .buttonStyle(.plain)
         }
         .padding(.vertical, 12)
@@ -253,6 +257,7 @@ private struct PaperDetailPage: View {
     @State private var vm: PaperDetailViewModel
     @Environment(\.pal) private var pal
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     @State private var confirmDelete = false
 
     @MainActor
@@ -345,6 +350,14 @@ private struct PaperDetailPage: View {
         .pageBG()
         .navigationTitle("试卷详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                GlassIconButton(system: "rectangle.on.rectangle", inToolbar: true) {
+                    openWindow(value: WindowSession(route: "paper", paperId: vm.paper.id))
+                }
+                .accessibilityLabel("在新窗口打开")
+            }
+        }
         .alert("确认删除？", isPresented: $confirmDelete) {
             Button("删除", role: .destructive) {
                 vm.deletePaper()

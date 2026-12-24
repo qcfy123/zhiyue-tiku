@@ -24,6 +24,7 @@ private struct WrongBookContent: View {
     @State private var detail: WrongItem?
     /// 批量删除的二次确认弹窗。
     @State private var confirmBatchDelete = false
+    @State private var showSmart = false
 
     @MainActor
     init(store: AppStore) {
@@ -110,6 +111,11 @@ private struct WrongBookContent: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
+                            showSmart = true
+                        } label: {
+                            Label("薄弱强化智能组卷", systemImage: "wand.and.stars")
+                        }
+                        Button {
                             vm.redoFromMenu()
                         } label: {
                             Label(vm.redoMenuTitle, systemImage: "arrow.counterclockwise")
@@ -133,6 +139,9 @@ private struct WrongBookContent: View {
             .navigationDestination(item: $vm.redoRun) { run in
                 QuizView(paper: run.paper, mode: run.mode, source: run.source)
             }
+            .navigationDestination(isPresented: $showSmart) {
+                SmartPaperView(preset: "weak")
+            }
     }
 
     /// 多选底栏：第一行全选与已选计数，第二行批量删除 / 批量 AI 同类题 / 重做。
@@ -141,6 +150,9 @@ private struct WrongBookContent: View {
             if vm.genBusy {
                 GlassProgressBar(value: Double(vm.genDone), total: Double(vm.genTotal))
             }
+            if vm.analysisBusy {
+                GlassProgressBar(value: Double(vm.analysisDone), total: Double(vm.analysisTotal))
+            }
             HStack(spacing: 10) {
                 GlassSmallButton(title: vm.selectAllTitle) { vm.toggleSelectAll() }
                 Spacer(minLength: 4)
@@ -148,17 +160,21 @@ private struct WrongBookContent: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            HStack(spacing: 10) {
+            FlowRow(spacing: 8, lineSpacing: 8) {
                 GlassSmallButton(title: "删除", icon: "trash", destructive: true,
-                                 disabled: vm.selected.isEmpty || vm.genBusy) { confirmBatchDelete = true }
-                Spacer(minLength: 0)
+                                 disabled: vm.selected.isEmpty || vm.genBusy || vm.analysisBusy) { confirmBatchDelete = true }
+                GlassSmallButton(title: vm.analysisBusy
+                                 ? "分析中 " + String(vm.analysisDone) + "/" + String(vm.analysisTotal)
+                                 : "AI 分析",
+                                 icon: "sparkles",
+                                 disabled: vm.selected.isEmpty || vm.analysisBusy || vm.genBusy) { vm.batchAnalyze() }
                 GlassSmallButton(title: vm.genBusy
                                  ? "生成中 " + String(vm.genDone) + "/" + String(vm.genTotal)
                                  : "AI 同类题",
                                  icon: "wand.and.stars",
-                                 disabled: vm.selected.isEmpty || vm.genBusy) { vm.batchGenerate() }
+                                 disabled: vm.selected.isEmpty || vm.genBusy || vm.analysisBusy) { vm.batchGenerate() }
                 GlassSmallButton(title: "重做", icon: "arrow.counterclockwise", prominent: true,
-                                 disabled: vm.selected.isEmpty) { vm.redoSelected() }
+                                 disabled: vm.selected.isEmpty || vm.analysisBusy) { vm.redoSelected() }
             }
         }
         .padding(.horizontal, 14)

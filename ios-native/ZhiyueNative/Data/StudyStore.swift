@@ -249,12 +249,6 @@ extension AppStore {
 
     // MARK: 每日计划与统计
 
-    func dailySnapshot(now: Date = Date()) -> DailyPlanSnapshot {
-        DailyPlanService.snapshot(now: now, plan: study.dailyPlan, reviewStates: study.reviewStates,
-                                  papers: papers, wrong: wrong, records: records,
-                                  dailyRecords: study.dailyRecords)
-    }
-
     func updateDailyPlan(_ body: (inout DailyPlanConfig) -> Void) {
         var p = study.dailyPlan
         body(&p)

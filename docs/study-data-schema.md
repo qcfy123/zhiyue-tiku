@@ -1,4 +1,4 @@
-# 知阅题库 · 学习数据规范（studySchemaVersion 1）
+# 智阅题库 · 学习数据规范（studySchemaVersion 1）
 
 iOS 原生版与单文件网页版共用这份规范。题目原始内容（`Question` / `Paper`）保持不变，用户学习数据独立存放，两端字段、默认值、ID 规则与复习算法必须一致。
 

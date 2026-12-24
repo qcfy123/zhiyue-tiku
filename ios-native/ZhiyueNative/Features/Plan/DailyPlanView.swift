@@ -58,6 +58,19 @@ struct DailyPlanView: View {
 
                 GlassNote(text: "每日任务按「逾期复习 → 当天到期复习 → 未掌握错题 → 从未做过的新题」动态生成；同一道题当天重复作答只计一次。考试日期留空表示不设置。", divider: false)
 
+                NavigationLink {
+                    ExamPlanListView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "calendar")
+                        Text("多考试备考计划（按剩余天数自动调整任务）").font(.footnote)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                    }
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading).glassCard(12)
+                }
+                .buttonStyle(GlassPressStyle(scale: 0.985))
+
                 HStack {
                     Spacer()
                     GlassSmallButton(title: "保存计划", icon: "checkmark", prominent: true) {

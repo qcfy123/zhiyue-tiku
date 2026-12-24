@@ -27,6 +27,7 @@ struct ResultView: View {
 private struct ResultContent: View {
     @Environment(\.pal) private var pal
     @State private var vm: ResultViewModel
+    @State private var analysisReq: WrongAnalysisRequest?
     var onDone: () -> Void
     var onRetry: (() -> Void)?
 
@@ -60,6 +61,10 @@ private struct ResultContent: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: aiSheet) { ctx in
             AITutorView(ctx: ctx, settings: vm.settings)
+                .environment(\.flowBG, false)
+        }
+        .sheet(item: $analysisReq) { req in
+            WrongAnalysisSheet(request: req)
                 .environment(\.flowBG, false)
         }
     }
@@ -158,7 +163,7 @@ private struct ResultContent: View {
         .padding(.vertical, 3)
     }
 
-    /// 每题的两个 AI 入口：① 讲解 ② 出同类题。并排的玻璃按钮套一层容器，静止时融成一块。
+    /// 每题 AI 入口：① 讲解 ② 出同类题 ③ 错题分析错因。并排的玻璃按钮套一层容器，静止时融成一块。
     private func aiButtons(_ i: Int, _ it: RecordItem) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 6) {
@@ -169,8 +174,26 @@ private struct ResultContent: View {
                     vm.genSimilar(it)
                 }
                 .disabled(vm.genBusyId == it.id)
+                if it.correct == false {
+                    GlassIconButton(system: "lightbulb") {
+                        analysisReq = makeAnalysisRequest(i, it)
+                    }
+                    .accessibilityLabel("AI 分析错因")
+                }
             }
         }
+    }
+
+    private func makeAnalysisRequest(_ i: Int, _ it: RecordItem) -> WrongAnalysisRequest {
+        let ref: String
+        if let refs = record.source?.questionRefs, i < refs.count {
+            ref = refs[i]
+        } else {
+            ref = QuestionRef.make(record.paperId, it.id)
+        }
+        let q = Question(id: it.id, type: it.type, question: it.question, options: it.options,
+                         answer: it.answer, score: it.full, explanation: it.explanation)
+        return WrongAnalysisRequest(ref: ref, question: q, userAnswer: it.userAnswer, attemptId: record.id)
     }
 
     // MARK: 底部按钮

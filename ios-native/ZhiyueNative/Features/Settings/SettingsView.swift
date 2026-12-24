@@ -39,6 +39,7 @@ private struct SettingsPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     studyGroup
+                    systemGroup
                     appearanceGroup
                     practiceGroup
                     examGroup
@@ -133,6 +134,44 @@ private struct SettingsPage: View {
             GlassToggleRow(label: "保存最近搜索",
                            isOn: Binding(get: { vm.draft.studySearchHistory },
                                          set: { vm.setSearchHistory($0) }),
+                           divider: false)
+        }
+    }
+
+    // MARK: - 数据与系统
+
+    private var systemGroup: some View {
+        GlassGroup(title: "数据、备考与系统") {
+            NavigationLink { BackupView() } label: {
+                GlassRow(label: "完整备份与图片资源") {
+                    Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            NavigationLink { DataCheckView() } label: {
+                GlassRow(label: "数据检查与题目去重") {
+                    Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            NavigationLink { ExamPlanListView() } label: {
+                GlassRow(label: "考试与备考计划") {
+                    Text(String(store.examPlans.plans.count) + " 个")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+            }
+            NavigationLink { KnowledgeListView() } label: {
+                GlassRow(label: "知识点管理") {
+                    Text(String(store.activeKnowledgePoints().count) + " 个")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+            }
+            NavigationLink { NotificationSettingsView() } label: {
+                GlassRow(label: "学习提醒（本地通知）") {
+                    Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            GlassToggleRow(label: "AI 错题分析发送历史作答摘要",
+                           isOn: Binding(get: { vm.draft.ai.shareHistory },
+                                         set: { vm.setAIHistory($0) }),
                            divider: false)
         }
     }

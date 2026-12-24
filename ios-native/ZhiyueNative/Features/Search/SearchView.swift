@@ -17,6 +17,7 @@ private struct SearchPage: View {
     @State private var vm: SearchViewModel
     @State private var navItem: QuestionSearchItem?
     @Environment(\.pal) private var pal
+    @Environment(\.openWindow) private var openWindow
     private let title: String
 
     @MainActor
@@ -252,6 +253,9 @@ private struct SearchPage: View {
             Button {
                 navItem = item
             } label: { Label("查看详情", systemImage: "doc.text.magnifyingglass") }
+            Button {
+                openWindow(value: WindowSession(route: "qdetail", questionRef: item.ref))
+            } label: { Label("在新窗口打开", systemImage: "rectangle.on.rectangle") }
         }
     }
 

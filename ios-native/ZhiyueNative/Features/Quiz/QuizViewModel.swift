@@ -57,6 +57,8 @@ final class QuizViewModel {
     var showSubmitAlert = false
     var showResumeAlert = false
     var aiCtx: AIContext?
+    /// Esc 退出当前答题页（由 QuizView 注入 dismiss）。
+    @ObservationIgnored var requestExit: (() -> Void)?
 
     /// iPad 手写区：草稿 / 答题两块独立画布，保存进度时一起落盘。
     let hand = HandwritingModel()
@@ -97,12 +99,18 @@ final class QuizViewModel {
         store.hideTabBar(tabBarOwner)
         prepare()
         startTimer()
+        let center = KeyboardCommandCenter.shared
+        center.set(.submit, owner: tabBarOwner) { [weak self] in self?.requestSubmit() }
+        center.set(.prevQuestion, owner: tabBarOwner) { [weak self] in self?.goPrev() }
+        center.set(.nextQuestion, owner: tabBarOwner) { [weak self] in self?.goNext() }
+        center.set(.escape, owner: tabBarOwner) { [weak self] in self?.requestExit?() }
     }
 
     /// 离页：归还自己那份标签栏申请；没交卷就把进度存下来，下次可以接着答。
     func onDisappear() {
         store.showTabBar(tabBarOwner)
         stopTimer()
+        KeyboardCommandCenter.shared.clear(owner: tabBarOwner)
         if result == nil, !submitting, !session.isEmpty { saveProgress(quiet: true) }
     }
 

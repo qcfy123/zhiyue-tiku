@@ -14,6 +14,7 @@ struct ImportView: View {
 private struct ImportPage: View {
     @State private var vm: ImportViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.pal) private var pal
     @State private var showFilePicker = false
 
     @MainActor
@@ -36,7 +37,20 @@ private struct ImportPage: View {
                     GlassGroup(title: "从「文件」App 选择") {
                         GlassActionRow(icon: "folder", title: "选择 JSON 或 CSV 文件") { showFilePicker = true }
                             .disabled(vm.working)
-                        GlassNote(text: "支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。")
+                        NavigationLink {
+                            DocumentImportView()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc.badge.plus")
+                                Text("导入 PDF / Word / Excel 文档").font(.subheadline)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                            }
+                            .foregroundColor(pal.primary)
+                            .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.plain)
+                        GlassNote(text: "支持网页版导出的题库 JSON（含 papers 数组）与 CSV 表格；编码用 UTF-8。PDF/DOCX/XLSX 先解析成可校对草稿再导入。", divider: true)
                     }
 
                     GlassGroup(title: "粘贴文本导入") {

@@ -381,6 +381,13 @@ struct DailyPlanSnapshot {
     var examDaysLeft: Int?
     var isStudyDay: Bool
     var examDate: String
+    // 1.6.0 考试备考计划
+    var examPlanId: String = ""
+    var examPlanName: String = ""
+    var examPhase: String = ""
+    var examPhaseLabel: String = ""
+    var examTargetScore: Double = 0
+    var estimatedMinutes: Int = 0
 
     var totalTasks: Int { dueRefs.count + newRefs.count + weakRefs.count }
     var completedCount: Int { max(record.uniqueQuestionCount, record.reviewedCount) }
@@ -395,7 +402,10 @@ enum DailyPlanService {
     static func snapshot(now: Date = Date(), plan: DailyPlanConfig,
                          reviewStates: [String: ReviewState], papers: [Paper],
                          wrong: [WrongItem], records: [ExamRecord],
-                         dailyRecords: [String: DailyStudyRecord]) -> DailyPlanSnapshot {
+                         dailyRecords: [String: DailyStudyRecord],
+                         examPlan: ExamPlan? = nil,
+                         knowledgeLinks: [String: [String]] = [:],
+                         merges: [String: QuestionMerge] = [:]) -> DailyPlanSnapshot {
         let date = Clock.dayKey(now)
         let today = dailyRecords[date] ?? DailyStudyRecord(date: date)
 
@@ -421,41 +431,112 @@ enum DailyPlanService {
             return $0.ref < $1.ref
         }
         let overdueRefs = dueList.filter { $0.overdue }.map { $0.ref }
-        let dueRefs = Array(dueList.prefix(max(1, plan.reviewLimit))).map { $0.ref }
+        let dueAll = dueList.map { $0.ref }
 
-        // 做过的题（任意一次记录里出现过）。
+        // 做过的题（任意一次记录里出现过，解析合并映射）。
         var doneRefs = Set<String>()
         for rec in records {
             if let refs = rec.source?.questionRefs {
-                doneRefs.formUnion(refs)
+                for r in refs { doneRefs.insert(RefMerge.resolve(r, merges)) }
             } else {
-                for it in rec.items { doneRefs.insert(QuestionRef.make(rec.paperId, it.id)) }
+                for it in rec.items {
+                    doneRefs.insert(RefMerge.resolve(QuestionRef.make(rec.paperId, it.id), merges))
+                }
             }
         }
 
-        let remaining = max(0, plan.dailyQuestionTarget - dueRefs.count)
+        let sortedWrong = wrong.filter { !$0.mastered }.sorted {
+            if $0.wrongCount != $1.wrongCount { return $0.wrongCount > $1.wrongCount }
+            return $0.lastAt > $1.lastAt
+        }
+
+        var dueRefs: [String] = []
         var newRefs: [String] = []
-        if plan.newQuestionLimit > 0 && remaining > 0 {
-            for ref in order where !doneRefs.contains(ref) && reviewStates[ref] == nil {
-                newRefs.append(ref)
-                if newRefs.count >= min(plan.newQuestionLimit, remaining) { break }
-            }
+        var weakRefs: [String] = []
+        var activeExam: ExamPlan? = nil
+        var phaseCode = ""
+        var phaseLabel = ""
+        var phaseDaysLeft: Int? = nil
+
+        if let ep = examPlan, ep.effectiveStatus(now: now) == "active" {
+            activeExam = ep
         }
 
-        var weakRefs: [String] = []
-        let blocked = Set(dueRefs)
-        let remainAfterNew = max(0, remaining - newRefs.count)
-        if remainAfterNew > 0 {
-            let sortedWrong = wrong.filter { !$0.mastered }.sorted {
-                if $0.wrongCount != $1.wrongCount { return $0.wrongCount > $1.wrongCount }
-                return $0.lastAt > $1.lastAt
-            }
+        let scopeIds = Set(activeExam?.knowledgePointIds ?? [])
+        func inScope(_ ref: String) -> Bool {
+            guard !scopeIds.isEmpty else { return true }
+            let ids = knowledgeLinks[ref] ?? []
+            return ids.contains { scopeIds.contains($0) }
+        }
+
+        if let ep = activeExam {
+            let dl = ExamPlanService.daysLeft(examAt: ep.examAt, now: now) ?? 0
+            let ph = ExamPlanService.phase(daysLeft: dl)
+            phaseCode = ph.code
+            phaseLabel = ph.label
+            phaseDaysLeft = dl
+            let ratios: ExamPlanStrategy = ep.strategy.sum > 0.000001 ? ep.strategy.normalized : ph.strategy
+            let timeBudget = max(1, Int(floor(Double(max(5, ep.dailyMinutes)) / 2.0)))
+            let totalTarget = min(max(1, plan.dailyQuestionTarget), timeBudget)
+            let reviewLimit = max(1, plan.reviewLimit)
+            let newLimit = max(0, plan.newQuestionLimit)
+            let newAll = order.filter { !doneRefs.contains($0) && reviewStates[$0] == nil && inScope($0) }
+            var weakAll: [String] = []
             for w in sortedWrong {
-                let ref = QuestionRef.make(w.paperId, w.question.id)
-                guard existing.contains(ref), !blocked.contains(ref), !newRefs.contains(ref),
-                      !weakRefs.contains(ref) else { continue }
-                weakRefs.append(ref)
-                if weakRefs.count >= remainAfterNew { break }
+                let ref = RefMerge.resolve(QuestionRef.make(w.paperId, w.question.id), merges)
+                guard existing.contains(ref), inScope(ref), !weakAll.contains(ref) else { continue }
+                weakAll.append(ref)
+            }
+            let dueCap = min(reviewLimit, totalTarget)
+            var dueWant = Int((Double(totalTarget) * ratios.reviewRatio).rounded())
+            if ratios.reviewRatio > 0 && dueWant < 1 { dueWant = 1 }
+            dueRefs = Array(dueAll.prefix(min(dueCap, dueWant)))
+            let remainAfterDue = max(0, totalTarget - dueRefs.count)
+            var weakWant = Int((Double(totalTarget) * ratios.weakRatio).rounded())
+            if ratios.weakRatio > 0 && weakWant < 1 { weakWant = 1 }
+            let weakPool = weakAll.filter { !dueRefs.contains($0) }
+            weakRefs = Array(weakPool.prefix(min(remainAfterDue, weakWant)))
+            let remainAfterWeak = max(0, totalTarget - dueRefs.count - weakRefs.count)
+            var newWant = Int((Double(totalTarget) * ratios.newRatio).rounded())
+            if ratios.newRatio > 0 && newWant < 1 { newWant = 1 }
+            let newPool = newAll.filter { !dueRefs.contains($0) && !weakRefs.contains($0) }
+            newRefs = Array(newPool.prefix(min(remainAfterWeak, min(newLimit, newWant))))
+            // 剩余额度按「到期 → 薄弱 → 新题」补齐
+            var left = totalTarget - dueRefs.count - weakRefs.count - newRefs.count
+            if left > 0 {
+                for r in dueAll where left > 0 && dueRefs.count < dueCap && !dueRefs.contains(r) {
+                    dueRefs.append(r); left -= 1
+                }
+            }
+            if left > 0 {
+                for r in weakPool where left > 0 && !weakRefs.contains(r) {
+                    weakRefs.append(r); left -= 1
+                }
+            }
+            if left > 0 && newRefs.count < newLimit {
+                for r in newPool where left > 0 && newRefs.count < newLimit && !newRefs.contains(r) {
+                    newRefs.append(r); left -= 1
+                }
+            }
+        } else {
+            dueRefs = Array(dueAll.prefix(max(1, plan.reviewLimit)))
+            let remaining = max(0, plan.dailyQuestionTarget - dueRefs.count)
+            if plan.newQuestionLimit > 0 && remaining > 0 {
+                for ref in order where !doneRefs.contains(ref) && reviewStates[ref] == nil {
+                    newRefs.append(ref)
+                    if newRefs.count >= min(plan.newQuestionLimit, remaining) { break }
+                }
+            }
+            let blocked = Set(dueRefs)
+            let remainAfterNew = max(0, remaining - newRefs.count)
+            if remainAfterNew > 0 {
+                for w in sortedWrong {
+                    let ref = RefMerge.resolve(QuestionRef.make(w.paperId, w.question.id), merges)
+                    guard existing.contains(ref), !blocked.contains(ref), !newRefs.contains(ref),
+                          !weakRefs.contains(ref) else { continue }
+                    weakRefs.append(ref)
+                    if weakRefs.count >= remainAfterNew { break }
+                }
             }
         }
 
@@ -475,7 +556,9 @@ enum DailyPlanService {
         }
 
         var daysLeft: Int? = nil
-        if !plan.examDate.isEmpty {
+        if let dl = phaseDaysLeft {
+            daysLeft = dl
+        } else if !plan.examDate.isEmpty {
             let df = DateFormatter()
             df.calendar = cal
             df.timeZone = .current
@@ -488,10 +571,21 @@ enum DailyPlanService {
             }
         }
         let isStudyDay = plan.enabled && plan.weekdays.contains(Clock.isoWeekday(now))
-        return DailyPlanSnapshot(date: date, dueRefs: dueRefs, overdueRefs: overdueRefs,
-                                 newRefs: newRefs, weakRefs: weakRefs,
-                                 target: plan.dailyQuestionTarget, newLimit: plan.newQuestionLimit,
-                                 reviewLimit: plan.reviewLimit, record: today, streakDays: streak,
-                                 examDaysLeft: daysLeft, isStudyDay: isStudyDay, examDate: plan.examDate)
+        let totalCount = dueRefs.count + newRefs.count + weakRefs.count
+        var snap = DailyPlanSnapshot(date: date, dueRefs: dueRefs, overdueRefs: overdueRefs,
+                                     newRefs: newRefs, weakRefs: weakRefs,
+                                     target: plan.dailyQuestionTarget, newLimit: plan.newQuestionLimit,
+                                     reviewLimit: plan.reviewLimit, record: today, streakDays: streak,
+                                     examDaysLeft: daysLeft, isStudyDay: isStudyDay,
+                                     examDate: activeExam.map { String($0.examAt.prefix(10)) } ?? plan.examDate)
+        if let ep = activeExam {
+            snap.examPlanId = ep.id
+            snap.examPlanName = ep.name
+            snap.examPhase = phaseCode
+            snap.examPhaseLabel = phaseLabel
+            snap.examTargetScore = ep.targetScore
+            snap.estimatedMinutes = totalCount * 2
+        }
+        return snap
     }
 }

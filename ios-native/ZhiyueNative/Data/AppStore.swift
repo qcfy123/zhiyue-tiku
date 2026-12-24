@@ -69,6 +69,19 @@ final class AppStore {
     private(set) var studyRevision = 0
     func touchStudy() { studyRevision &+= 1 }
 
+    // MARK: 1.6.0 扩展数据
+    var assets = AssetIndex()
+    var knowledge = KnowledgeData()
+    var aiAnalyses: [WrongAnswerAnalysis] = []
+    var examPlans = ExamPlanData()
+    var notifications = NotificationPrefs.defaults()
+    var questionMerges: [String: QuestionMerge] = [:]
+    var importTemplates: [String: [String: String]] = [:]
+    /// 完整备份历史（仅本机，不进 data.json / 云同步）。
+    var backupHistory: [BackupRecord] = []
+    /// 最近一次本地备份/恢复提示。
+    var backupNotice = ""
+
     // MARK: - 界面状态
 
     /// 底部提示条的内容；nil = 不显示。
@@ -172,8 +185,19 @@ final class AppStore {
             settings = p.settings
             study = p.study
             studyRevision &+= 1
+            assets = p.assets
+            knowledge = p.knowledge
+            aiAnalyses = p.aiAnalyses
+            examPlans = p.examPlans
+            notifications = p.notifications
+            questionMerges = p.questionMerges
+            importTemplates = p.importTemplates
         }
         ensureDefaultCollections()
+        ensureDefaultNotifications()
+        refreshExamPlanStatuses()
+        AssetStore.setIndex(assets.items)
+        loadBackupHistory()
         if r.locked { saveLocked = true }
         isLoading = false
         // 旧版把 WebDAV 密码明文写在 data.json 里：搬进钥匙串并清掉内存值。
@@ -216,8 +240,13 @@ final class AppStore {
         saveRunning = true
         saveDirty = false
         let payload = DataPayload(papers: paperStore, wrong: wrong, records: records, settings: settings,
-                                  chats: chats, attempts: attempts, study: study)
+                                  chats: chats, attempts: attempts, study: study, assets: assets,
+                                  knowledge: knowledge, aiAnalyses: aiAnalyses, examPlans: examPlans,
+                                  notifications: notifications, questionMerges: questionMerges,
+                                  importTemplates: importTemplates)
         let url = DataFile.dataURL
+        WidgetBridge.update(store: self)
+        NotificationScheduler.refreshThrottled(store: self)
         saveQueue.async { [weak self] in
             var failure: String?
             if let data = try? JSONEncoder().encode(payload) {
@@ -732,7 +761,10 @@ final class AppStore {
     /// 导出整库 JSON（密码与 API Key 不在内）。
     func backupText() -> String {
         let payload = DataPayload(papers: papers, wrong: wrong, records: records, settings: settings,
-                                  chats: chats, attempts: attempts, study: study)
+                                  chats: chats, attempts: attempts, study: study, assets: assets,
+                                  knowledge: knowledge, aiAnalyses: aiAnalyses, examPlans: examPlans,
+                                  notifications: notifications, questionMerges: questionMerges,
+                                  importTemplates: importTemplates)
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let d = try? e.encode(payload), let s = String(data: d, encoding: .utf8) else { return "{}" }
@@ -752,7 +784,17 @@ final class AppStore {
         settings = p.settings
         study = p.study
         studyRevision &+= 1
+        assets = p.assets
+        knowledge = p.knowledge
+        aiAnalyses = p.aiAnalyses
+        examPlans = p.examPlans
+        notifications = p.notifications
+        questionMerges = p.questionMerges
+        importTemplates = p.importTemplates
         ensureDefaultCollections()
+        ensureDefaultNotifications()
+        refreshExamPlanStatuses()
+        AssetStore.setIndex(assets.items)
         if !settings.sync.davPass.isEmpty {
             SecretStore.webdavPassword = settings.sync.davPass
             settings.sync.davPass = ""
