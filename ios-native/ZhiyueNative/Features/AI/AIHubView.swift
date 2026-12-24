@@ -19,6 +19,7 @@ struct AIHubView: View {
 
 private struct AIHubContent: View {
     @State private var vm: AIHubViewModel
+    @Environment(AppStore.self) private var store
     @Environment(\.pal) private var pal
     /// 新建自由会话的跳转：纯呈现状态，留在视图里。
     @State private var newFree = false
@@ -30,7 +31,7 @@ private struct AIHubContent: View {
 
     var body: some View {
         Group {
-            if vm.sessions.isEmpty {
+            if vm.sessions.isEmpty && store.aiAnalyses.isEmpty {
                 GlassEmptyState(icon: "sparkles",
                                 title: "还没有 AI 会话",
                                 hint: "在题目里点「AI 讲解」发起提问，或点右上角新建自由会话。\n对话自动保存，随时回来接着聊。",
@@ -39,6 +40,18 @@ private struct AIHubContent: View {
             } else {
                 // 用 List 才能拿到左滑删除。
                 List {
+                    if !store.aiAnalyses.isEmpty {
+                        Section("错题分析记录") {
+                            ForEach(Array(store.aiAnalyses.sorted { $0.updatedAt > $1.updatedAt }.prefix(30))) { a in
+                                NavigationLink {
+                                    QuestionDetailView(ref: store.resolveRef(a.questionRef))
+                                } label: {
+                                    analysisRow(a)
+                                }
+                                .glassListRow(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            }
+                        }
+                    }
                     ForEach(vm.sessions) { s in
                         NavigationLink { destination(for: s) } label: { row(s) }
                             .glassListRow(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
@@ -65,6 +78,22 @@ private struct AIHubContent: View {
     }
 
     // MARK: - 子视图
+
+    private func analysisRow(_ a: WrongAnswerAnalysis) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lightbulb")
+                .font(.system(size: 16))
+                .foregroundColor(pal.warn)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(pal.warn.opacity(0.14)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(AnalysisErrorType.label(a.effectiveErrorType)).font(.subheadline.weight(.medium))
+                Text(a.analysis.reason.isEmpty ? a.analysis.knowledgePoint : a.analysis.reason)
+                    .font(.caption).foregroundColor(.secondary).lineLimit(2)
+                Text(Clock.display(a.updatedAt)).font(.caption2).foregroundColor(.secondary)
+            }
+        }
+    }
 
     private func row(_ s: ChatSession) -> some View {
         HStack(spacing: 12) {

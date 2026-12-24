@@ -139,11 +139,13 @@ struct AICfg: Codable, Sendable {
     var model = ""
     var temperature = 0.3
     var system = AICfg.defaultSystem
+    /// 是否同意把历史作答摘要发给 AI（错题分析）
+    var shareHistory = false
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case format, base, model, temperature, system
+        case format, base, model, temperature, system, shareHistory
     }
 
     init(from decoder: Decoder) throws {
@@ -155,6 +157,7 @@ struct AICfg: Codable, Sendable {
         temperature = min(2, max(0, c.lenientNumber("temperature", 0.3)))
         let s = c.lenient("system", "")
         system = s.isEmpty ? AICfg.defaultSystem : s
+        shareHistory = c.lenient("shareHistory", false)
     }
 }
 
@@ -177,12 +180,13 @@ struct Settings: Codable, Sendable {
     var wrong = WrongCfg()
     var sync = SyncCfg()
     var ai = AICfg()
+    var backup = BackupCfg()
 
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case theme, fontSize, reduceMotion, flowBackground, performanceMode, studySearchHistory, handPenOnly
-        case practice, exam, grading, wrong, sync, ai
+        case practice, exam, grading, wrong, sync, ai, backup
     }
 
     /// 宽容解码：旧版 data.json、网页版导出的备份都可能缺键，不能让整份数据回落成空。
@@ -202,6 +206,7 @@ struct Settings: Codable, Sendable {
         wrong = c.lenient("wrong", WrongCfg())
         sync = c.lenient("sync", SyncCfg())
         ai = c.lenient("ai", AICfg())
+        backup = c.lenient("backup", BackupCfg())
     }
 
     static func load(_ data: Data?) -> Settings {

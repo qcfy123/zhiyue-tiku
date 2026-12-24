@@ -6,6 +6,7 @@ struct QuestionDetailView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.pal) private var pal
+    @Environment(\.openWindow) private var openWindow
     @State private var noteText = ""
     @State private var noteLoadedFor = ""
     @State private var showAI = false
@@ -33,6 +34,8 @@ struct QuestionDetailView: View {
                     questionCard(q)
                     answerCard(q)
                     studyCard(q)
+                    knowledgeCard
+                    if let a = latestAnalysis { analysisSummary(a) }
                     reviewCard
                 } else {
                     GlassEmptyState(icon: "questionmark.folder",
@@ -49,13 +52,25 @@ struct QuestionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    store.toggleFavorite(ref)
-                } label: {
-                    Image(systemName: store.isFavorite(ref) ? "star.fill" : "star")
-                        .foregroundColor(store.isFavorite(ref) ? pal.warn : nil)
+                HStack(spacing: 12) {
+                    Button {
+                        store.toggleFavorite(ref)
+                    } label: {
+                        Image(systemName: store.isFavorite(ref) ? "star.fill" : "star")
+                            .foregroundColor(store.isFavorite(ref) ? pal.warn : nil)
+                    }
+                    .accessibilityLabel(store.isFavorite(ref) ? "取消收藏" : "收藏")
+                    Menu {
+                        Button {
+                            openWindow(value: WindowSession(route: "qdetail", questionRef: ref))
+                        } label: {
+                            Label("在新窗口打开", systemImage: "rectangle.on.rectangle")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("更多操作")
                 }
-                .accessibilityLabel(store.isFavorite(ref) ? "取消收藏" : "收藏")
             }
         }
         .onAppear { loadNoteIfNeeded() }
@@ -250,6 +265,70 @@ struct QuestionDetailView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(14)
+    }
+
+    // MARK: - 知识点与 AI 分析
+
+    private var latestAnalysis: WrongAnswerAnalysis? {
+        let r = store.resolveRef(ref)
+        return store.aiAnalyses.filter { store.resolveRef($0.questionRef) == r }
+            .sorted { $0.updatedAt > $1.updatedAt }.first
+    }
+
+    private var knowledgeCard: some View {
+        let linked = Set(store.knowledgePoints(for: ref).map { $0.id })
+        let all = store.activeKnowledgePoints()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("知识点").font(.subheadline.weight(.semibold))
+                Spacer()
+                GlassSmallButton(title: "用标签建议", icon: "tag") {
+                    let n = store.linkTagsAsKnowledge(ref)
+                    store.toast(n > 0 ? "已按标签新增/关联 " + String(n) + " 个知识点" : "没有可用的新标签建议")
+                }
+            }
+            if all.isEmpty {
+                Text("还没有知识点，可在「知识点管理」新建，或用标签建议自动创建").font(.caption2).foregroundColor(.secondary)
+            } else {
+                FlowRow(spacing: 6, lineSpacing: 6) {
+                    ForEach(all) { kp in
+                        let on = linked.contains(kp.id)
+                        GlassChip(text: (on ? "✓ " : "") + kp.name, on: on) {
+                            var ids = Array(linked)
+                            if on { ids.removeAll { $0 == kp.id } } else { ids.append(kp.id) }
+                            store.setKnowledgePoints(ref, ids: ids, source: "manual")
+                        }
+                    }
+                }
+            }
+            NavigationLink {
+                KnowledgeListView()
+            } label: {
+                Label("管理全部知识点", systemImage: "books.vertical").font(.caption)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading).glassCard(14)
+    }
+
+    private func analysisSummary(_ a: WrongAnswerAnalysis) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("AI 错题分析").font(.subheadline.weight(.semibold))
+                Spacer()
+                GlassTag(text: AnalysisErrorType.label(a.effectiveErrorType), tone: .warn)
+            }
+            if store.questionChanged(analysis: a) {
+                Text("题目已修改，分析基于旧快照").font(.caption2).foregroundColor(.orange)
+            }
+            if !a.analysis.reason.isEmpty {
+                Text(a.analysis.reason).font(.caption).foregroundColor(.secondary).lineLimit(4)
+            }
+            if !a.analysis.memoryTip.isEmpty {
+                Text("记忆技巧：" + a.analysis.memoryTip).font(.caption2).foregroundColor(.secondary).lineLimit(3)
+            }
+            Text("在错题详情可查看完整分析、修改错误类型或重新分析").font(.caption2).foregroundColor(.secondary)
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading).glassCard(14)
     }
 
     // MARK: - 复习

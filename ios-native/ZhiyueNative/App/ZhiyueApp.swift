@@ -6,28 +6,58 @@ struct ZhiyueNativeApp: App {
     @State private var store = AppStore()
     /// 启动界面（书翻页动画），约 2 秒后自动淡出。
     @State private var showSplash = true
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ZStack {
                 RootView()
-                    .environment(store)
-                    .environment(\.pal, store.pal)
-                    .tint(store.pal.primary)
-                    .preferredColorScheme(store.settings.theme == "auto" ? nil : (store.pal.dark ? .dark : .light))
                 if showSplash {
                     SplashView()
                         .transition(.opacity)
                         .zIndex(1)
                 }
             }
-            // 窗口底色兜底：没被视图铺到的地方露出主题底色，而不是系统白底
             .background { WindowBackground(color: UIColor(store.pal.bg)) }
             .animation(.easeOut(duration: 0.45), value: showSplash)
             .task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 showSplash = false
             }
+            .onOpenURL { url in
+                DeepLinkCenter.shared.handle(url)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    let bgTask = UIApplication.shared.beginBackgroundTask(withName: "zhiyue.autoBackup")
+                    Task { @MainActor in
+                        _ = await store.autoBackupIfNeeded()
+                        NotificationScheduler.refresh(store: store)
+                        if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
+                    }
+                } else if phase == .active {
+                    store.refreshExamPlanStatuses()
+                    WidgetBridge.update(store: store, force: true)
+                }
+            }
+            .applyAppEnvironment(store: store)
         }
+        // iPad 多窗口：从题目 / 试卷 / 搜索 / 报告等打开独立窗口，共享 AppStore、导航独立。
+        WindowGroup(id: "detail", for: WindowSession.self) { $session in
+            SecondaryWindowView(session: session ?? WindowSession(route: "home"))
+                .applyAppEnvironment(store: store)
+        }
+        .commands {
+            ZhiyueCommands()
+        }
+    }
+}
+
+private extension View {
+    func applyAppEnvironment(store: AppStore) -> some View {
+        self.environment(store)
+            .environment(\.pal, store.pal)
+            .tint(store.pal.primary)
+            .preferredColorScheme(store.settings.theme == "auto" ? nil : (store.pal.dark ? .dark : .light))
     }
 }

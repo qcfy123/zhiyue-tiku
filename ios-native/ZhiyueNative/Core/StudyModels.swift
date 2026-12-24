@@ -456,18 +456,24 @@ struct PracticeFilter: Codable, Hashable, Sendable {
 }
 
 struct PracticeSource: Codable, Hashable, Sendable {
-    /// paper / wrong / favorite / collection / filtered / review / random
+    /// paper / wrong / favorite / collection / filtered / review / random / smart
     var kind: String
     var filters: PracticeFilter
     var questionRefs: [String]
     var collectionId: String
+    /// 智能组卷策略与生成快照（1.6.0）
+    var smartStrategy: SmartPaperStrategy?
+    var smartSnapshot: SmartGenerationSnapshot?
 
     init(kind: String = "paper", filters: PracticeFilter = PracticeFilter(),
-         questionRefs: [String] = [], collectionId: String = "") {
+         questionRefs: [String] = [], collectionId: String = "",
+         smartStrategy: SmartPaperStrategy? = nil, smartSnapshot: SmartGenerationSnapshot? = nil) {
         self.kind = kind
         self.filters = filters
         self.questionRefs = questionRefs
         self.collectionId = collectionId
+        self.smartStrategy = smartStrategy
+        self.smartSnapshot = smartSnapshot
     }
 
     var label: String {
@@ -479,12 +485,13 @@ struct PracticeSource: Codable, Hashable, Sendable {
         case "filtered": return "专项练习"
         case "review": return "今日复习"
         case "random": return "随机练习"
+        case "smart": return "智能组卷"
         default: return "练习"
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, filters, questionRefs, collectionId
+        case kind, filters, questionRefs, collectionId, smartStrategy, smartSnapshot
     }
 
     init(from decoder: Decoder) throws {
@@ -493,6 +500,8 @@ struct PracticeSource: Codable, Hashable, Sendable {
         filters = c.lenient("filters", PracticeFilter())
         questionRefs = c.lenient("questionRefs", [String]())
         collectionId = c.lenient("collectionId", "")
+        smartStrategy = try? c.decodeIfPresent(SmartPaperStrategy.self, forKey: .smartStrategy)
+        smartSnapshot = try? c.decodeIfPresent(SmartGenerationSnapshot.self, forKey: .smartSnapshot)
     }
 }
 

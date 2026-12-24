@@ -203,6 +203,7 @@ struct CollectionDetailView: View {
     @State private var run: BuiltPractice?
     @State private var editorTarget: CollectionEditorTarget?
     @State private var confirmDelete = false
+    @State private var showSmart = false
 
     private var collection: StudyCollection? {
         store.activeCollections().first { $0.id == collectionId }
@@ -243,6 +244,9 @@ struct CollectionDetailView: View {
             if let c = collection {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
+                        Button { showSmart = true } label: {
+                            Label("智能组卷（本专题）", systemImage: "wand.and.stars")
+                        }
                         Button { editorTarget = CollectionEditorTarget(existing: c) } label: {
                             Label("编辑专题", systemImage: "pencil")
                         }
@@ -271,6 +275,9 @@ struct CollectionDetailView: View {
         }
         .navigationDestination(item: $run) { r in
             QuizView(paper: r.paper, mode: r.mode, source: r.source)
+        }
+        .navigationDestination(isPresented: $showSmart) {
+            SmartPaperView(preset: "balanced", collectionId: collectionId, forceSource: "collection")
         }
     }
 

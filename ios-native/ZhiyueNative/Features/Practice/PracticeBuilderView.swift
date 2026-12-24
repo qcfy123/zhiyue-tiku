@@ -109,6 +109,20 @@ private struct PracticeBuilderPage: View {
                 sourceGroup
                 filterGroup
                 settingsGroup
+                NavigationLink {
+                    SmartPaperView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wand.and.stars")
+                        Text("需要自动分配难度与知识点？试试智能组卷").font(.footnote)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(12)
+                }
+                .buttonStyle(GlassPressStyle(scale: 0.985))
                 GlassNote(text: "临时试卷不写回正式题库；题目顺序与选项乱序都不会破坏原始 paperId / questionId，交卷后错题、复习状态与统计照常更新。", divider: false)
                 HStack {
                     Text("将生成 " + String(vm.willCount) + " 题")

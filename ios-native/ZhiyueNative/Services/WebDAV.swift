@@ -267,6 +267,26 @@ struct WebDAVClient {
         return String(data: body, encoding: .utf8)
     }
 
+    /// 上传二进制资源（图片 / 附件）。
+    @discardableResult
+    func putData(_ path: String, _ data: Data, contentType: String = "application/octet-stream") async throws -> Int {
+        let (code, body) = try await send("PUT", path, body: data, contentType: contentType, timeout: 120)
+        guard (200..<300).contains(code) else {
+            throw DavError.http(code, WebDAVClient.text(body))
+        }
+        return code
+    }
+
+    /// 下载二进制资源；404 返回 nil。
+    func getData(_ path: String) async throws -> Data? {
+        let (code, body) = try await send("GET", path, body: nil, contentType: nil, timeout: 120)
+        if code == 404 { return nil }
+        guard (200..<300).contains(code) else {
+            throw DavError.http(code, WebDAVClient.text(body))
+        }
+        return body
+    }
+
     /// 逐层建目录：root（可能多级）、papers、wrong、wrong/by-type、records、chats、attempts、study。
     /// 必须自上而下逐级创建并验证：父目录不存在时 MKCOL 子目录会被服务端 409 拒绝。
     func ensureDirs() async throws {
@@ -278,7 +298,8 @@ struct WebDAVClient {
             prefix += (prefix.isEmpty ? "" : "/") + seg
             try await up.mkcol(prefix)
         }
-        for dir in ["papers", "wrong", "wrong/by-type", "records", "chats", "attempts", "study"] {
+        for dir in ["papers", "wrong", "wrong/by-type", "records", "chats", "attempts", "study",
+                    "assets", "assets/questions", "assets/answers", "assets/attachments", "assets/thumbnails"] {
             try await mkcol(dir)
         }
     }

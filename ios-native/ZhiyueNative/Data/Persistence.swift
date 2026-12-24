@@ -5,6 +5,7 @@ import Foundation
 /// 字段名与含义是数据契约：网页版与旧版原生都按这套结构读写，备份在两端之间可以直传。
 struct DataPayload: Codable, Sendable {
     var version = 3
+    var questionSchemaVersion = 1
     var papers: [Paper] = []
     var wrong: [WrongItem] = []
     var records: [ExamRecord] = []
@@ -15,12 +16,25 @@ struct DataPayload: Codable, Sendable {
     var attempts: [String: Attempt] = [:]
     /// 独立的学习数据层：收藏 / 笔记 / 难度 / 专题 / 复习 / 每日计划与记录。
     var study: StudyData = StudyData()
+    // 1.6.0 扩展
+    var assets = AssetIndex()
+    var knowledge = KnowledgeData()
+    var aiAnalyses: [WrongAnswerAnalysis] = []
+    var examPlans = ExamPlanData()
+    var notifications = NotificationPrefs.defaults()
+    var questionMerges: [String: QuestionMerge] = [:]
+    var importTemplates: [String: [String: String]] = [:]
 
     init() {}
 
     init(papers: [Paper], wrong: [WrongItem], records: [ExamRecord], settings: Settings,
          chats: [String: ChatSession] = [:], attempts: [String: Attempt] = [:],
-         study: StudyData = StudyData()) {
+         study: StudyData = StudyData(), assets: AssetIndex = AssetIndex(),
+         knowledge: KnowledgeData = KnowledgeData(),
+         aiAnalyses: [WrongAnswerAnalysis] = [], examPlans: ExamPlanData = ExamPlanData(),
+         notifications: NotificationPrefs = NotificationPrefs.defaults(),
+         questionMerges: [String: QuestionMerge] = [:],
+         importTemplates: [String: [String: String]] = [:]) {
         self.papers = papers
         self.wrong = wrong
         self.records = records
@@ -28,21 +42,37 @@ struct DataPayload: Codable, Sendable {
         self.chats = chats
         self.attempts = attempts
         self.study = study
+        self.assets = assets
+        self.knowledge = knowledge
+        self.aiAnalyses = aiAnalyses
+        self.examPlans = examPlans
+        self.notifications = notifications
+        self.questionMerges = questionMerges
+        self.importTemplates = importTemplates
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, papers, wrong, records, settings, chats, attempts, study
+        case version, questionSchemaVersion, papers, wrong, records, settings, chats, attempts, study
+        case assets, knowledge, aiAnalyses, examPlans, notifications, questionMerges, importTemplates
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = c.lenient("version", 2)
+        questionSchemaVersion = c.lenientInt("questionSchemaVersion", 1)
         papers = c.lenient("papers", [Paper]())
         wrong = c.lenient("wrong", [WrongItem]())
         records = c.lenient("records", [ExamRecord]())
         settings = c.lenient("settings", Settings())
         attempts = c.lenient("attempts", [String: Attempt]())
         study = c.lenient("study", StudyData())
+        assets = c.lenient("assets", AssetIndex())
+        knowledge = c.lenient("knowledge", KnowledgeData())
+        aiAnalyses = c.lenient("aiAnalyses", [WrongAnswerAnalysis]())
+        examPlans = c.lenient("examPlans", ExamPlanData())
+        notifications = c.lenient("notifications", NotificationPrefs.defaults())
+        questionMerges = c.lenient("questionMerges", [String: QuestionMerge]())
+        importTemplates = c.lenient("importTemplates", [String: [String: String]]())
         // chats：兼容旧格式 [String: [AIChatMessage]]
         if let sessions = try? c.decode([String: ChatSession].self, forKey: .chats) {
             chats = sessions

@@ -4,6 +4,11 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @State private var tabs = TabState()
+    /// 每个窗口自己的 SceneStorage 标签状态。
+    @SceneStorage("zhiyue.window.tab") private var sceneTab: Int = 0
+    @State private var showSearchSheet = false
+    @State private var showSmartSheet = false
+    @State private var commandOwner = "root-" + UUID().uuidString
 
     // ── 推入式滑动转场状态：旧页面向反方向滑出，新页面从标签所在方向滑入 ──
     /// 每个标签页内容的水平偏移（点）。转场结束后全部归零，非当前页靠 opacity 隐藏。
@@ -53,6 +58,71 @@ struct RootView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { lean = false }
         }
         .environment(\.performanceMode, store.settings.performanceMode)
+        .onAppear {
+            setupCommands()
+            if (0...4).contains(sceneTab), sceneTab != tabs.tab {
+                tabs.tab = sceneTab
+                tabs.lensCenter = CGFloat(sceneTab)
+            }
+            if let route = DeepLinkCenter.shared.consume() { handleDeepLink(route) }
+        }
+        .onDisappear {
+            KeyboardCommandCenter.shared.clear(owner: commandOwner)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .zhiyueDeepLink)) { note in
+            if let route = note.object as? String { handleDeepLink(route) }
+        }
+        .sheet(isPresented: $showSearchSheet) {
+            NavigationStack {
+                SearchView()
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { showSearchSheet = false }
+                        }
+                    }
+            }
+            .environment(\.flowBG, false)
+        }
+        .sheet(isPresented: $showSmartSheet) {
+            NavigationStack {
+                SmartPaperView()
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { showSmartSheet = false }
+                        }
+                    }
+            }
+            .environment(\.flowBG, false)
+        }
+    }
+
+    private func setupCommands() {
+        let center = KeyboardCommandCenter.shared
+        let owner = commandOwner
+        center.set(.search, owner: owner) { showSearchSheet = true }
+        center.set(.newPractice, owner: owner) { showSmartSheet = true }
+        center.set(.tabHome, owner: owner) { switchTab(to: 0, duringDrag: false) }
+        center.set(.tabLibrary, owner: owner) { switchTab(to: 1, duringDrag: false) }
+        center.set(.tabReview, owner: owner) { switchTab(to: 2, duringDrag: false) }
+        center.set(.tabReport, owner: owner) { switchTab(to: 3, duringDrag: false) }
+        center.set(.escape, owner: owner) {
+            if showSearchSheet { showSearchSheet = false }
+            else if showSmartSheet { showSmartSheet = false }
+            else { DeepLinkCenter.shared.pendingRoute = nil }
+        }
+    }
+
+    private func handleDeepLink(_ route: String) {
+        switch route {
+        case "home": switchTab(to: 0, duringDrag: false)
+        case "library", "papers": switchTab(to: 1, duringDrag: false)
+        case "review", "wrong": switchTab(to: 2, duringDrag: false)
+        case "report": switchTab(to: 3, duringDrag: false)
+        case "settings", "plan", "exam", "exams": switchTab(to: 4, duringDrag: false)
+        case "search": showSearchSheet = true
+        case "smart": showSmartSheet = true
+        default: break
+        }
     }
 
     /// 四个主界面常驻（隐藏但保活），NavigationStack 状态不丢。
@@ -109,6 +179,7 @@ struct RootView: View {
             leaving = nil
             offsets = [0, 0, 0, 0, 0]
             tabs.tab = newTab
+            sceneTab = newTab
             return
         }
 
@@ -133,6 +204,7 @@ struct RootView: View {
             leaving = cur
         }
         tabs.tab = newTab
+        sceneTab = newTab
 
         DispatchQueue.main.async {
             guard switchToken == token else { return }

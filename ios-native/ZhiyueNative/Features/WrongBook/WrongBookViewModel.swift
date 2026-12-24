@@ -25,6 +25,10 @@ final class WrongBookViewModel {
     /// 批量生成进度：已完成 / 总数。
     var genDone = 0
     var genTotal = 0
+    /// 批量 AI 错题分析进度。
+    var analysisBusy = false
+    var analysisDone = 0
+    var analysisTotal = 0
     /// 待重做的临时练习；非 nil 时推入答题页。
     var redoRun: BuiltPractice?
 
@@ -176,6 +180,44 @@ final class WrongBookViewModel {
     }
 
     // MARK: - 批量 AI 同类题
+
+    /// 批量分析选中错题（顺序调用，避免并发限流；最多 20 题/批）。
+    func batchAnalyze() {
+        let targets = items.filter { selected.contains($0.id) }
+        guard !analysisBusy, !targets.isEmpty else { return }
+        if SecretStore.aiKey.isEmpty {
+            store.toast("请先在设置 → AI 辅导 配置 API Key 与模型")
+            return
+        }
+        if store.settings.ai.model.trimmingCharacters(in: .whitespaces).isEmpty {
+            store.toast("请先在设置 → AI 辅导 选择模型")
+            return
+        }
+        let batch = Array(targets.prefix(20))
+        analysisBusy = true
+        analysisDone = 0
+        analysisTotal = batch.count
+        Task { @MainActor in
+            var ok = 0
+            var fail = 0
+            for w in batch {
+                let ref = QuestionRef.make(w.paperId, w.question.id)
+                let res = await self.store.analyzeWrong(questionRef: ref, userAnswer: w.userAnswer)
+                switch res {
+                case .success: ok += 1
+                case .failure: fail += 1
+                }
+                self.analysisDone += 1
+            }
+            self.analysisBusy = false
+            var msg = "AI 分析完成：" + String(ok) + " 题"
+            if fail > 0 { msg += "，失败 " + String(fail) + " 题" }
+            if targets.count > batch.count { msg += "（本次最多分析前 20 题）" }
+            self.store.toast(msg)
+            self.selecting = false
+            self.selected = []
+        }
+    }
 
     /// 逐题生成后汇总进「AI 同类题」试卷；进度写进 genDone / genTotal 供底栏显示。
     func batchGenerate() {

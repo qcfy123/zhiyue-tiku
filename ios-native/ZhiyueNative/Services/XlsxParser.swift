@@ -1,0 +1,330 @@
+import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
+
+struct XlsxSheet: Sendable {
+    var name: String
+    var rows: [[String]]
+}
+
+/// XLSX 解析：多工作表、共享字符串、行内字符串、合并单元格左上值（首期支持 .xlsx）。
+enum XlsxParser {
+
+    private final class WorkbookDelegate: NSObject, XMLParserDelegate {
+        var sheets: [(name: String, rid: String)] = []
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            if name == "sheet" {
+                let nm = attributeDict["name"] ?? "Sheet"
+                let rid = attributeDict["r:id"] ?? attributeDict["id"] ?? ""
+                sheets.append((nm, rid))
+            }
+        }
+    }
+
+    private final class RelDelegate: NSObject, XMLParserDelegate {
+        var map: [String: String] = [:]
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            if name == "Relationship", let id = attributeDict["Id"], let t = attributeDict["Target"] {
+                map[id] = t
+            }
+        }
+    }
+
+    private final class SharedStringsDelegate: NSObject, XMLParserDelegate {
+        var items: [String] = []
+        var inSi = false
+        var inT = false
+        var current = ""
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            if name == "si" { inSi = true; current = "" }
+            if name == "t" && inSi { inT = true }
+        }
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if inSi && inT { current += string }
+        }
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?) {
+            let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            if name == "t" { inT = false }
+            if name == "si" { items.append(current); inSi = false; current = "" }
+        }
+    }
+
+    private final class SheetDelegate: NSObject, XMLParserDelegate {
+        var cells: [Int: [Int: String]] = [:]
+        var merges: [String] = []
+        var currentRow = -1
+        var nextRow = 0
+        var cellRef = ""
+        var cellType = ""
+        var inValue = false
+        var inInline = false
+        var inT = false
+        var valueText = ""
+        var inlineText = ""
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            switch name {
+            case "row":
+                if let r = attributeDict["r"], let n = Int(r) { currentRow = n - 1 } else { currentRow = nextRow }
+                nextRow = currentRow + 1
+            case "c":
+                cellRef = attributeDict["r"] ?? ""
+                cellType = attributeDict["t"] ?? ""
+                valueText = ""
+                inlineText = ""
+                if !cellRef.isEmpty, let rn = Int(cellRef.filter { $0.isNumber }) { currentRow = rn - 1 }
+            case "v":
+                inValue = true
+            case "is":
+                inInline = true
+            case "t":
+                if inInline { inT = true }
+            case "mergeCell":
+                if let ref = attributeDict["ref"] { merges.append(ref) }
+            default:
+                break
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if inValue { valueText += string }
+            if inInline && inT { inlineText += string }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?) {
+            let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            switch name {
+            case "v":
+                inValue = false
+            case "t":
+                inT = false
+            case "is":
+                inInline = false
+            case "c":
+                guard currentRow >= 0 else { return }
+                let col = XlsxParser.columnIndex(of: cellRef)
+                var val = cellType == "inlineStr" ? inlineText : valueText
+                if cellType == "s", let idx = Int(valueText.trimmingCharacters(in: .whitespaces)), idx >= 0,
+                   !pendingShared.isEmpty {
+                    val = pendingShared[min(idx, pendingShared.count - 1)]
+                }
+                if cellType == "b" { val = valueText == "1" ? "TRUE" : "FALSE" }
+                cells[currentRow, default: [:]][col] = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                cellRef = ""
+            default:
+                break
+            }
+        }
+
+        var pendingShared: [String] = []
+    }
+
+    static func columnIndex(of ref: String) -> Int {
+        var n = 0
+        for ch in ref.uppercased() {
+            if ch.isLetter, let ascii = ch.asciiValue {
+                n = n * 26 + Int(ascii - 64)
+            } else if ch.isNumber {
+                break
+            }
+        }
+        return max(0, n - 1)
+    }
+
+    private static func splitCellRef(_ ref: String) -> (col: Int, row: Int)? {
+        var letters = ""
+        var digits = ""
+        for ch in ref {
+            if ch.isLetter { letters.append(ch) }
+            else if ch.isNumber { digits.append(ch) }
+        }
+        guard let r = Int(digits) else { return nil }
+        return (columnIndex(of: letters), max(0, r - 1))
+    }
+
+    static func parse(data: Data) -> (sheets: [XlsxSheet], error: String?) {
+        let entries: [ZipEntry]
+        do { entries = try ZipArchive.read(data) } catch {
+            return ([], "XLSX 读取失败：" + error.localizedDescription)
+        }
+        var map: [String: Data] = [:]
+        for e in entries { map[e.name.lowercased()] = e.data }
+        guard let wbData = map["xl/workbook.xml"] else {
+            return ([], "不是有效的 XLSX：缺少 xl/workbook.xml")
+        }
+        let wbDel = WorkbookDelegate()
+        let wbParser = XMLParser(data: wbData)
+        wbParser.delegate = wbDel
+        guard wbParser.parse(), !wbDel.sheets.isEmpty else {
+            return ([], "XLSX 工作簿解析失败")
+        }
+        var shared: [String] = []
+        if let ssData = map["xl/sharedstrings.xml"] {
+            let d = SharedStringsDelegate()
+            let p = XMLParser(data: ssData)
+            p.delegate = d
+            _ = p.parse()
+            shared = d.items
+        }
+        var rels: [String: String] = [:]
+        if let relData = map["xl/_rels/workbook.xml.rels"] {
+            let d = RelDelegate()
+            let p = XMLParser(data: relData)
+            p.delegate = d
+            _ = p.parse()
+            rels = d.map
+        }
+        var out: [XlsxSheet] = []
+        for s in wbDel.sheets {
+            var path = rels[s.rid] ?? ("worksheets/sheet" + String(out.count + 1) + ".xml")
+            if path.hasPrefix("/") { path.removeFirst() }
+            if !path.lowercased().hasPrefix("xl/") { path = "xl/" + path }
+            var parts: [String] = []
+            for comp in path.split(separator: "/") {
+                if comp == ".." { if !parts.isEmpty { parts.removeLast() } }
+                else if comp != "." { parts.append(String(comp)) }
+            }
+            let key = parts.joined(separator: "/").lowercased()
+            guard let sheetData = map[key] else { continue }
+            let sd = SheetDelegate()
+            sd.pendingShared = shared
+            let sp = XMLParser(data: sheetData)
+            sp.delegate = sd
+            _ = sp.parse()
+            let maxRow = (sd.cells.keys.max() ?? -1) + 1
+            var maxCol = 0
+            for (_, row) in sd.cells { maxCol = max(maxCol, (row.keys.max() ?? -1) + 1) }
+            var rows: [[String]] = []
+            for r in 0..<maxRow {
+                var row = [String](repeating: "", count: maxCol)
+                if let c = sd.cells[r] {
+                    for (col, v) in c where col < maxCol { row[col] = v }
+                }
+                rows.append(row)
+            }
+            // 合并单元格：左上角值填满空白格
+            for ref in sd.merges {
+                let parts2 = ref.split(separator: ":")
+                guard parts2.count == 2, let a = splitCellRef(String(parts2[0])), let b = splitCellRef(String(parts2[1])),
+                      a.row < rows.count, a.col < maxCol else { continue }
+                let val = rows[a.row][a.col]
+                if val.isEmpty { continue }
+                for r in a.row...min(max(a.row, b.row), rows.count - 1) {
+                    for c in a.col...min(max(a.col, b.col), maxCol - 1) where rows[r][c].isEmpty {
+                        rows[r][c] = val
+                    }
+                }
+            }
+            out.append(XlsxSheet(name: s.name, rows: rows))
+        }
+        if out.isEmpty { return ([], "XLSX 中没有可读取的工作表") }
+        return (out, nil)
+    }
+
+    // MARK: 表头映射 → 草稿
+
+    static let fieldAliases: [String: [String]] = [
+        "question": ["question", "题目", "题干", "问题", "内容", "stem"],
+        "type": ["type", "题型", "类型", "题目类型"],
+        "options": ["options", "选项", "选择项", "选项列表"],
+        "answer": ["answer", "答案", "正确答案", "参考答案", "标准答案"],
+        "explanation": ["explanation", "解析", "答案解析", "分析", "说明"],
+        "tags": ["tags", "标签", "知识点", "考点", "章节"],
+        "score": ["score", "分值", "分数", "得分"],
+        "id": ["id", "qid", "no", "编号", "题号", "序号"],
+        "paperTitle": ["paper_title", "papertitle", "title", "试卷标题", "试卷名称", "标题"],
+        "subject": ["subject", "科目", "学科"]
+    ]
+
+    /// 根据表头自动猜测字段映射（target → 列名）；单字母 A-H 列作为选项列。
+    static func defaultMapping(headers: [String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for h in headers {
+            let low = h.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if low.isEmpty { continue }
+            if low.count == 1, let ch = low.first, ch.isLetter, "abcdefgh".contains(ch), out["option" + low.uppercased()] == nil {
+                out["option" + low.uppercased()] = h
+                continue
+            }
+            for (field, names) in fieldAliases where out[field] == nil {
+                if names.contains(low) { out[field] = h; break }
+            }
+        }
+        return out
+    }
+
+    static func drafts(from sheet: XlsxSheet, headerRow: Int = 0, mapping: [String: String] = [:],
+                       sourceFileId: String = "") -> (drafts: [ImportQuestionDraft], warnings: [String]) {
+        guard headerRow >= 0, headerRow < sheet.rows.count else { return ([], ["工作表为空"]) }
+        let headers = sheet.rows[headerRow].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var map = mapping
+        if map.isEmpty { map = defaultMapping(headers: headers) }
+        var colIndex: [String: Int] = [:]
+        for (field, header) in map {
+            if let i = headers.firstIndex(where: { $0.lowercased() == header.lowercased() }) { colIndex[field] = i }
+        }
+        guard colIndex["question"] != nil else {
+            return ([], ["表头映射里缺少「题目 / question」列，请手动指定"])
+        }
+        func cell(_ row: [String], _ field: String) -> String {
+            guard let i = colIndex[field], i < row.count else { return "" }
+            return row[i].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var drafts: [ImportQuestionDraft] = []
+        var warnings: [String] = []
+        var skipped = 0
+        for r in (headerRow + 1)..<sheet.rows.count {
+            let row = sheet.rows[r]
+            if row.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { continue }
+            let stem = cell(row, "question")
+            if stem.isEmpty { skipped += 1; continue }
+            var opts: [String] = []
+            let optCell = cell(row, "options")
+            if !optCell.isEmpty {
+                opts = QuestionTextParser.splitList(optCell).map { DedupCheck.stripOptionPrefix($0) }.filter { !$0.isEmpty }
+            } else {
+                for ch in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+                    let v = cell(row, "option" + ch)
+                    if !v.isEmpty { opts.append(DedupCheck.stripOptionPrefix(v)) }
+                }
+            }
+            var d = ImportQuestionDraft(sourceFileId: sourceFileId, sourceSheet: sheet.name,
+                                        sourceParagraph: r + 1, type: cell(row, "type"),
+                                        question: stem, options: opts, answer: cell(row, "answer"),
+                                        explanation: cell(row, "explanation"), score: Double(cell(row, "score")) ?? 5,
+                                        tags: QuestionTextParser.splitList(cell(row, "tags")), confidence: 0.9)
+            if d.type.isEmpty {
+                d.type = opts.isEmpty ? "fill" : (DedupCheck.normalizedAnswerLetters(d.answer).count > 1 ? "multi" : "single")
+            } else if QType.parse(d.type) == nil {
+                d.warnings.append("题型无法识别：" + d.type)
+                d.type = opts.isEmpty ? "fill" : "single"
+            } else {
+                d.type = QType.parse(d.type)?.rawValue ?? d.type
+            }
+            if d.answer.isEmpty {
+                d.warnings.append("缺少答案")
+                d.confidence = min(d.confidence, 0.5)
+            }
+            d.answer = QuestionTextParser.canonicalAnswer(type: d.type, raw: d.answer, options: opts)
+            if opts.isEmpty && d.type == "single" {
+                d.type = "short_answer"
+                d.warnings.append("单选题但缺少选项，已按简答题处理")
+            }
+            drafts.append(d)
+        }
+        if skipped > 0 { warnings.append("有 " + String(skipped) + " 行缺少题干，已跳过") }
+        if drafts.isEmpty { warnings.append("没有解析出有效题目，请检查工作表与表头映射") }
+        return (drafts, warnings)
+    }
+}
