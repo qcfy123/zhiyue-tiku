@@ -1880,7 +1880,7 @@ function dailySnapshotWeb(ts){
     for(const w of sortedWrong){
       const qid = (w.question && w.question.id) || "";
       const ref = qref(w.paperId || "", qid);
-      if(!existing.has(ref) || blocked.has(ref) || newRefs.includes(ref)) continue;
+      if(!existing.has(ref) || blocked.has(ref) || newRefs.includes(ref) || weakRefs.includes(ref)) continue;
       weakRefs.push(ref);
       if(weakRefs.length >= remainAfterNew) break;
     }
