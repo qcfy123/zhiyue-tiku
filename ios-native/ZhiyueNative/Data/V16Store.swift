@@ -2,6 +2,11 @@ import Foundation
 
 // MARK: - 1.6.0 学习数据扩展：知识点、AI 分析、备考计划、报告与智能组卷
 
+enum AnalysisOutcome {
+    case success(WrongAnswerAnalysis)
+    case failure(String)
+}
+
 extension AppStore {
 
     // MARK: 引用解析
@@ -220,7 +225,7 @@ extension AppStore {
     /// 执行单题 AI 分析（带缓存）。不自动关联知识点、不修改标准答案。
     @MainActor
     func analyzeWrong(questionRef: String, userAnswer: String, attemptId: String = "",
-                      force: Bool = false) async -> Result<WrongAnswerAnalysis, String> {
+                      force: Bool = false) async -> AnalysisOutcome {
         let r = resolveRef(questionRef)
         guard let hit = question(for: r) else { return .failure("题目已不存在") }
         let q = hit.question

@@ -192,22 +192,19 @@ private struct SmartPaperPage: View {
             GlassGroup(title: "难度分布（自动归一）") {
                 ForEach(["easy", "medium", "hard"], id: \.self) { key in
                     GlassStepperRow(label: StudyDifficulty.label(key),
-                                    value: Binding(get: { Int(((vm.difficulty[key] ?? 0) * 100).rounded()) },
-                                                   set: { vm.difficulty[key] = Double($0) / 100 }),
+                                    value: difficultyBinding(key),
                                     range: 0...100, step: 5,
-                                    divider: key != "hard") { String($0) + "%" }
+                                    divider: key != "hard",
+                                    text: { String($0) + "%" })
                 }
             }
             GlassGroup(title: "题型配额（0 = 不限）") {
                 ForEach(QType.allCases) { t in
                     GlassStepperRow(label: t.label,
-                                    value: Binding(get: { Int(((vm.typeQuotas[t.rawValue] ?? 0) * 100).rounded()) },
-                                                   set: { v in
-                                                       if v <= 0 { vm.typeQuotas.removeValue(forKey: t.rawValue) }
-                                                       else { vm.typeQuotas[t.rawValue] = Double(v) / 100 }
-                                                   }),
+                                    value: typeQuotaBinding(t),
                                     range: 0...100, step: 5,
-                                    divider: t.rawValue != QType.allCases.last?.rawValue) { $0 == 0 ? "不限" : String($0) + "%" }
+                                    divider: t.rawValue != QType.allCases.last?.rawValue,
+                                    text: { typeQuotaText($0) })
                 }
             }
         }
@@ -231,6 +228,23 @@ private struct SmartPaperPage: View {
                 }
             }
         }
+    }
+
+    private func difficultyBinding(_ key: String) -> Binding<Int> {
+        Binding(get: { Int(((vm.difficulty[key] ?? 0) * 100).rounded()) },
+                set: { vm.difficulty[key] = Double($0) / 100 })
+    }
+
+    private func typeQuotaBinding(_ t: QType) -> Binding<Int> {
+        Binding(get: { Int(((vm.typeQuotas[t.rawValue] ?? 0) * 100).rounded()) },
+                set: { v in
+                    if v <= 0 { vm.typeQuotas.removeValue(forKey: t.rawValue) }
+                    else { vm.typeQuotas[t.rawValue] = Double(v) / 100 }
+                })
+    }
+
+    private func typeQuotaText(_ v: Int) -> String {
+        v == 0 ? "不限" : String(v) + "%"
     }
 
     private var settingGroup: some View {
