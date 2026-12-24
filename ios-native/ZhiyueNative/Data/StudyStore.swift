@@ -212,7 +212,7 @@ extension AppStore {
             study.reviewEvents.removeFirst(study.reviewEvents.count - 10_000)
         }
         touchStudy()
-        recordDailyReview(ref: ref)
+        recordDailyReview(ref: ref, now: now)
         save()
         return st
     }

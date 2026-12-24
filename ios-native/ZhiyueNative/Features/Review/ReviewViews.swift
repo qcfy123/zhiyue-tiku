@@ -12,6 +12,7 @@ struct ReviewHomeView: View {
 
 private struct ReviewHomePage: View {
     @State private var vm: ReviewViewModel
+    @Environment(AppStore.self) private var store
     @Environment(\.pal) private var pal
     @State private var showHistory = false
     @State private var showPlan = false

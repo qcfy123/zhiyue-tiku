@@ -124,7 +124,7 @@ private struct SettingsPage: View {
             } label: {
                 GlassRow(label: "每日学习计划") {
                     HStack(spacing: 6) {
-                        Text("目标 " + String(vm.draft.dailyQuestionTarget) + " 题 / 天")
+                        Text("目标 " + String(store.study.dailyPlan.dailyQuestionTarget) + " 题 / 天")
                             .font(.footnote).foregroundColor(.secondary)
                         Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
                     }
