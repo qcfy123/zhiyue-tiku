@@ -113,6 +113,6 @@ final class RecordsViewModel {
             }
         }
         return totals.map { NamedRate(name: $0.key, total: $0.value.0, correct: $0.value.1) }
-            .sorted { ($0.total, $1.rate) > ($1.total, $0.rate) }
+            .sorted { $0.total != $1.total ? $0.total > $1.total : $0.rate > $1.rate }
     }
 }

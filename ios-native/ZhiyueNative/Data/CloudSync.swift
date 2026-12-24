@@ -405,7 +405,7 @@ extension AppStore {
             }
             if studyChanged {
                 study = mergedStudy
-                studyRevision &+= 1
+                touchStudy()
                 ensureDefaultCollections()
             }
             save()
