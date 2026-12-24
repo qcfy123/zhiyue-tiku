@@ -26,6 +26,8 @@ final class ReviewViewModel {
 
     @ObservationIgnored private var cachedCards: [ReviewCardItem] = []
     @ObservationIgnored private var cacheKey = ""
+    @ObservationIgnored private var cachedSnapshot: DailyPlanSnapshot?
+    @ObservationIgnored private var snapshotKey = ""
 
     init(store: AppStore) {
         self.store = store
@@ -70,14 +72,26 @@ final class ReviewViewModel {
         return allCards.filter { !ReviewScheduler.isDue($0.state, now: now) }
     }
 
-    var snapshot: DailyPlanSnapshot { store.dailySnapshot() }
+    var snapshot: DailyPlanSnapshot {
+        let key = String(store.papersRevision) + "|" + String(store.wrongRevision) + "|"
+            + String(store.studyRevision) + "|" + String(store.recordsRevision) + "|" + Clock.dayKey()
+        if cachedSnapshot == nil || snapshotKey != key {
+            cachedSnapshot = store.dailySnapshot()
+            snapshotKey = key
+        }
+        return cachedSnapshot!
+    }
 
-    var dueCount: Int { dueCards.count }
-    var overdueCount: Int { dueCards.filter(\.overdue).count }
+    /// 今日复习队列：与每日计划快照一致，按逾期优先并受 reviewLimit 截断。
+    var dueCount: Int { snapshot.dueRefs.count }
+    var overdueCount: Int {
+        let ids = Set(snapshot.dueRefs)
+        return dueCards.filter { $0.overdue && ids.contains($0.ref) }.count
+    }
     var hasAnyReview: Bool { !allCards.isEmpty }
 
     func startDue() {
-        let refs = dueCards.map(\.ref)
+        let refs = snapshot.dueRefs
         guard !refs.isEmpty else { store.toast("今天没有到期的复习"); return }
         run = ReviewRun(refs: refs, title: "今日复习")
     }

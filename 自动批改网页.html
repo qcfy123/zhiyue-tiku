@@ -1865,7 +1865,7 @@ function dailySnapshotWeb(ts){
   });
   const remaining = Math.max(0, (+plan.dailyQuestionTarget || 30) - dueRefs.length);
   const newRefs = [];
-  if((+plan.newQuestionLimit || 0) > 0){
+  if((+plan.newQuestionLimit || 0) > 0 && remaining > 0){
     for(const ref of order){
       if(doneRefs.has(ref) || DB.study.reviewStates[ref]) continue;
       newRefs.push(ref);
@@ -2378,18 +2378,20 @@ ROUTES.review = function(){
   const plan = DB.study.dailyPlan || defaultDailyPlan();
   const states = Object.keys(DB.study.reviewStates).map(ref => ({ ref, st:DB.study.reviewStates[ref], hit:refQuestionWeb(ref) })).filter(x => x.hit);
   const due = states.filter(x => isReviewDue(x.st)).sort((a,b) => (isReviewOverdue(b.st) ? 1 : 0) - (isReviewOverdue(a.st) ? 1 : 0) || (Date.parse(a.st.nextReviewAt)||0) - (Date.parse(b.st.nextReviewAt)||0));
+  const dueLimit = Math.max(1, +plan.reviewLimit || 50);
+  const dueToday = due.slice(0, dueLimit);
   const upcoming = states.filter(x => !isReviewDue(x.st)).sort((a,b) => (Date.parse(a.st.nextReviewAt)||0) - (Date.parse(b.st.nextReviewAt)||0)).slice(0, 10);
   const events = (DB.study.reviewEvents || []).slice().sort((a,b) => (Date.parse(b.reviewedAt)||0) - (Date.parse(a.reviewedAt)||0)).slice(0, 30);
   const label = ref => { const h = refQuestionWeb(ref); return h ? plain(h.question.question, 46) : ref };
   $view.innerHTML =
     '<div class="hero"><h2>间隔复习</h2><p>按记忆情况安排下次复习：先主动回忆，再看答案与解析，最后评价记得怎么样。</p>' +
-      '<div class="hs"><div><b>' + due.length + '</b><span>待复习</span></div><div><b>' + snap.overdueRefs.length + '</b><span>已逾期</span></div>' +
+      '<div class="hs"><div><b>' + dueToday.length + '</b><span>待复习</span></div><div><b>' + dueToday.filter(x => isReviewOverdue(x.st)).length + '</b><span>已逾期</span></div>' +
       '<div><b>' + (snap.record.reviewedCount || 0) + '</b><span>今日已复习</span></div><div><b>' + snap.streakDays + '</b><span>连续天数</span></div></div></div>' +
     '<div class="card pad" style="margin-bottom:.9rem"><div class="btn-group">' +
-      '<button class="btn p" id="rv-start"' + (due.length ? '' : ' disabled') + '>▶ 开始今日复习' + (due.length ? '（' + due.length + '）' : '') + '</button>' +
+      '<button class="btn p" id="rv-start"' + (dueToday.length ? '' : ' disabled') + '>▶ 开始今日复习' + (dueToday.length ? '（' + dueToday.length + '）' : '') + '</button>' +
       '<button class="btn" id="rv-addwrong">➕ 未掌握错题加入复习</button>' +
       '<button class="btn g" id="rv-plan">⚙️ 学习计划</button></div>' +
-      (due.length ? '<div class="hint" style="margin-top:.5rem">到期题目 ' + due.length + ' 道' + (snap.overdueRefs.length ? '，其中逾期 ' + snap.overdueRefs.length + ' 道' : '') + '；每日复习上限 ' + (plan.reviewLimit || 50) + ' 道。</div>' : '<div class="hint" style="margin-top:.5rem">今天没有到期复习，可以提前看看已排期的题，或把错题 / 收藏题加入复习。</div>') + '</div>' +
+      (due.length ? '<div class="hint" style="margin-top:.5rem">到期题目 ' + due.length + ' 道' + (dueToday.filter(x => isReviewOverdue(x.st)).length ? '，其中逾期 ' + dueToday.filter(x => isReviewOverdue(x.st)).length + ' 道' : '') + '；每日复习上限 ' + dueLimit + ' 道' + (due.length > dueToday.length ? '，今日安排 ' + dueToday.length + ' 道' : '') + '。</div>' : '<div class="hint" style="margin-top:.5rem">今天没有到期复习，可以提前看看已排期的题，或把错题 / 收藏题加入复习。</div>') + '</div>' +
     '<div class="section-title"><span class="bar"></span>到期题目 <span class="badge gray">' + due.length + '</span></div>' +
     (due.length ? '<div id="rv-due">' + due.slice(0, 12).map(x => '<div class="card pad" style="margin-bottom:.5rem" data-rref="' + esc(x.ref) + '">' +
       '<div class="between"><div style="flex:1;min-width:0"><div class="clamp2">' + plain(x.hit.question.question, 90) + '</div>' +
@@ -2406,7 +2408,7 @@ ROUTES.review = function(){
       '<span class="badge ' + (e.rating === "again" ? "bad" : (e.rating === "hard" ? "warn" : (e.rating === "easy" ? "ok" : "p"))) + '">' + reviewRatingLabel(e.rating) + '</span></div></div>').join("")
       : '<div class="muted small" style="padding:.6rem 0">还没有复习记录</div>');
   const $ = s => $view.querySelector(s);
-  $("#rv-start").onclick = () => startReviewWeb(due.map(x => x.ref), "今日复习");
+  $("#rv-start").onclick = () => startReviewWeb(dueToday.map(x => x.ref), "今日复习");
   $("#rv-plan").onclick = () => go("plan");
   $("#rv-addwrong").onclick = () => {
     let added = 0;

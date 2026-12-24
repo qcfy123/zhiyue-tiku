@@ -307,7 +307,9 @@ private struct SearchFilterSheet: View {
                     }
                     multiGroup("个人难度", options: [("easy", "简单"), ("medium", "中等"), ("hard", "困难"), ("unset", "未设置")],
                                selection: $vm.query.difficulty)
-                    singleGroup("收藏", options: [("", "全部"), ("yes", "已收藏"), ("no", "未收藏")], selection: $vm.query.favorite)
+                    if !vm.favoriteOnly {
+                        singleGroup("收藏", options: [("", "全部"), ("yes", "已收藏"), ("no", "未收藏")], selection: $vm.query.favorite)
+                    }
                     singleGroup("错题状态", options: [("", "全部"), ("wrong", "错过"), ("never", "未错过"), ("mastered", "已掌握"), ("unmastered", "未掌握")],
                                 selection: $vm.query.wrongState)
                     singleGroup("复习状态", options: [("", "全部"), ("none", "未加入"), ("due", "待复习"), ("overdue", "已逾期"), ("mastered", "已掌握")],

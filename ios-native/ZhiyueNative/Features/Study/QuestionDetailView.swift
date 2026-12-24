@@ -11,6 +11,7 @@ struct QuestionDetailView: View {
     @State private var showAI = false
     @State private var aiCtx: AIContext?
     @State private var showExplanation = true
+    @State private var noteSaveTask: Task<Void, Never>?
 
     private var parsed: (paperId: String, questionId: String)? { QuestionRef.parse(ref) }
 
@@ -59,6 +60,7 @@ struct QuestionDetailView: View {
         }
         .onAppear { loadNoteIfNeeded() }
         .onChange(of: ref) { _, _ in loadNoteIfNeeded() }
+        .onDisappear { flushNote() }
         .sheet(isPresented: $showAI) {
             if let ctx = aiCtx {
                 AITutorView(ctx: ctx, settings: store.settings)
@@ -71,6 +73,29 @@ struct QuestionDetailView: View {
         guard noteLoadedFor != ref else { return }
         noteText = store.questionNote(ref)
         noteLoadedFor = ref
+    }
+
+    /// 笔记输入防抖：停止输入 400ms 后再落库，避免每敲一个字就触发整库编码写盘。
+    private func scheduleNoteSave(_ text: String) {
+        noteSaveTask?.cancel()
+        let targetRef = ref
+        noteSaveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            if text != store.questionNote(targetRef) {
+                store.setQuestionNote(targetRef, text)
+            }
+        }
+    }
+
+    /// 离开页面或切换题目时把未落库的笔记立即保存。
+    private func flushNote() {
+        noteSaveTask?.cancel()
+        noteSaveTask = nil
+        guard noteLoadedFor == ref else { return }
+        if noteText != store.questionNote(ref) {
+            store.setQuestionNote(ref, noteText)
+        }
     }
 
     // MARK: - 头部
@@ -182,9 +207,7 @@ struct QuestionDetailView: View {
                 .glassField(12)
                 .onChange(of: noteText) { _, newValue in
                     guard noteLoadedFor == ref else { return }
-                    if newValue != store.questionNote(ref) {
-                        store.setQuestionNote(ref, newValue)
-                    }
+                    scheduleNoteSave(newValue)
                 }
             let st = store.userState(ref)
             if !st.updatedAt.isEmpty && (!st.note.isEmpty || !st.difficulty.isEmpty || st.isFavorite) {
@@ -193,6 +216,7 @@ struct QuestionDetailView: View {
             }
             if !noteText.isEmpty {
                 GlassSmallButton(title: "清空笔记", icon: "xmark.circle", destructive: true) {
+                    noteSaveTask?.cancel()
                     noteText = ""
                     store.setQuestionNote(ref, "")
                 }
@@ -230,6 +254,17 @@ struct QuestionDetailView: View {
 
     // MARK: - 复习
 
+    private func lastReviewSummary(_ rs: ReviewState) -> String {
+        let label = ReviewRating(rawValue: rs.lastRating)?.label ?? rs.lastRating
+        let days = String(format: "%.0f", rs.intervalDays)
+        return "上次评价：" + label + " · 当前间隔 " + days + " 天"
+    }
+
+    private func nextReviewSummary(_ rs: ReviewState) -> String {
+        let base = "下次复习：" + Clock.display(rs.nextReviewAt)
+        return ReviewScheduler.isDue(rs) ? base + "（已到期）" : base
+    }
+
     private var reviewCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("间隔复习").font(.subheadline.weight(.semibold))
@@ -238,11 +273,9 @@ struct QuestionDetailView: View {
                     Text("已加入复习队列，尚未评价；到期后会出现在今日复习。")
                         .font(.caption).foregroundColor(.secondary)
                 } else {
-                    Text("上次评价：" + (ReviewRating(rawValue: rs.lastRating)?.label ?? rs.lastRating)
-                         + " · 当前间隔 " + String(format: "%.0f", rs.intervalDays) + " 天")
+                    Text(lastReviewSummary(rs))
                         .font(.caption).foregroundColor(.secondary)
-                    Text("下次复习：" + Clock.display(rs.nextReviewAt)
-                         + (ReviewScheduler.isDue(rs) ? "（已到期）" : ""))
+                    Text(nextReviewSummary(rs))
                         .font(.caption).foregroundColor(ReviewScheduler.isDue(rs) ? pal.warn : .secondary)
                 }
                 HStack(spacing: 10) {

@@ -19,6 +19,8 @@ final class QuizViewModel {
     private let paper: Paper
     private let mode: String
     private let source: PracticeSource?
+    /// 原始 paper.questions 的题号 → 来源引用：会话题目乱序后仍能按题目 id 找回原始位置。
+    private let sourceRefByQuestionId: [String: String]
     /// 向根视图申请收起标签栏的标识：每个会话一份，离开时只归还自己那一份。
     private let tabBarOwner = "quiz-" + UUID().uuidString
 
@@ -69,6 +71,11 @@ final class QuizViewModel {
         self.mode = mode
         self.store = store
         self.source = source
+        var map: [String: String] = [:]
+        if let source, source.questionRefs.count == paper.questions.count {
+            for (i, q) in paper.questions.enumerated() { map[q.id] = source.questionRefs[i] }
+        }
+        self.sourceRefByQuestionId = map
     }
 
     // MARK: - 派生
@@ -384,6 +391,13 @@ final class QuizViewModel {
         skipAI = false
         var p = paper
         p.questions = session
+        // 题目乱序后 session 与原始 paper.questions 顺序不同：按题目 id 重建与 session 同序的引用。
+        var submitSource = source
+        if let s = source, !sourceRefByQuestionId.isEmpty {
+            var aligned = s
+            aligned.questionRefs = session.map { sourceRefByQuestionId[$0.id] ?? $0.id }
+            submitSource = aligned
+        }
         let qs = session
         let ans = answers
         let shots = photos
@@ -430,7 +444,7 @@ final class QuizViewModel {
             if let e = firstError { store.toast(e) }
             let rec = store.submit(paper: p, mode: mode, answers: ans,
                                    startAt: started, usedSec: sec, overrides: overrides,
-                                   photos: shots, preGraded: localResults, source: source)
+                                   photos: shots, preGraded: localResults, source: submitSource)
             aiOverrides.merge(overrides) { a, _ in a }
             result = rec
             store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")

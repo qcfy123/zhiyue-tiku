@@ -84,6 +84,7 @@ private struct ReviewHomePage: View {
 
     private var planCard: some View {
         let snap = vm.snapshot
+        let doneText = String(snap.completedCount) + " / " + String(max(snap.target, snap.totalTasks))
         return Button { showPlan = true } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -101,7 +102,7 @@ private struct ReviewHomePage: View {
                     GlassTag(text: "新题 " + String(snap.newRefs.count), tone: .primary)
                     if !snap.isStudyDay { GlassTag(text: "今日休息日") }
                 }
-                Text("今日已完成 " + String(snap.completedCount) + " / " + String(max(snap.target, snap.totalTasks)) + " 题")
+                Text("今日已完成 " + doneText + " 题")
                     .font(.caption2).foregroundColor(.secondary)
                 GlassProgressBar(value: Double(snap.completedCount), total: Double(max(1, snap.target)))
             }

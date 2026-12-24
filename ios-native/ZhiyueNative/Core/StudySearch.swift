@@ -435,10 +435,10 @@ enum DailyPlanService {
 
         let remaining = max(0, plan.dailyQuestionTarget - dueRefs.count)
         var newRefs: [String] = []
-        if plan.newQuestionLimit > 0 {
+        if plan.newQuestionLimit > 0 && remaining > 0 {
             for ref in order where !doneRefs.contains(ref) && reviewStates[ref] == nil {
                 newRefs.append(ref)
-                if newRefs.count >= min(plan.newQuestionLimit, max(remaining, 0)) { break }
+                if newRefs.count >= min(plan.newQuestionLimit, remaining) { break }
             }
         }
 
