@@ -438,12 +438,14 @@ struct ExamRecord: Codable, Identifiable, Sendable {
     var wrongCount: Int
     var items: [RecordItem]
     var subject: String
+    /// 本次练习来源（整套试卷 / 错题重练 / 收藏 / 专题 / 条件组卷 / 复习 / 随机）；旧记录为 nil。
+    var source: PracticeSource?
 
     init(id: String, paperId: String, paperTitle: String, mode: String,
          startAt: String, endAt: String, usedSec: Int,
          fullScore: Double, gotScore: Double, autoFull: Double, autoGot: Double,
          pending: Int, correctCount: Int, wrongCount: Int, items: [RecordItem],
-         subject: String = "") {
+         subject: String = "", source: PracticeSource? = nil) {
         self.id = id
         self.paperId = paperId
         self.paperTitle = paperTitle
@@ -460,12 +462,13 @@ struct ExamRecord: Codable, Identifiable, Sendable {
         self.wrongCount = wrongCount
         self.items = items
         self.subject = subject
+        self.source = source
     }
 
     enum CodingKeys: String, CodingKey {
         case id, paperId, paperTitle, mode, startAt, endAt, usedSec
         case fullScore, gotScore, autoFull, autoGot, pending
-        case correctCount, wrongCount, items, subject
+        case correctCount, wrongCount, items, subject, source
     }
 
     init(from decoder: Decoder) throws {
@@ -486,6 +489,7 @@ struct ExamRecord: Codable, Identifiable, Sendable {
         wrongCount = c.lenientInt("wrongCount", 0)
         items = c.lenient("items", [RecordItem]())
         subject = c.lenient("subject", "")
+        source = try? c.decode(PracticeSource.self, forKey: .source)
     }
 
     var accuracy: Double {

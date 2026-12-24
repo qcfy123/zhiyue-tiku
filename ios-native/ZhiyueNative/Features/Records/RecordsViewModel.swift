@@ -46,4 +46,73 @@ final class RecordsViewModel {
         store.deleteRecord(rec.id)
         store.toast("已删除该条作答记录")
     }
+
+    // MARK: - 学习报告派生统计
+
+    struct NamedRate: Identifiable {
+        let name: String
+        let total: Int
+        let correct: Int
+        var rate: Double { total > 0 ? Double(correct) / Double(total) : 0 }
+        var id: String { name }
+    }
+
+    var totalQuestions: Int { store.totalQuestions }
+    var favoriteCount: Int { store.study.userQuestionStates.values.filter(\.isFavorite).count }
+    var masteredWrong: Int { store.wrong.filter(\.mastered).count }
+    var unmasteredWrong: Int { store.wrong.count - masteredWrong }
+    var reviewTotal: Int { store.study.reviewStates.count }
+    var dueReview: Int { store.study.reviewStates.values.filter { ReviewScheduler.isDue($0) }.count }
+
+    /// 去重后的已做题数（同一道题在多个记录里出现只算一次）。
+    var doneQuestionCount: Int {
+        var refs = Set<String>()
+        for rec in store.records {
+            if let rs = rec.source?.questionRefs {
+                refs.formUnion(rs)
+            } else {
+                for it in rec.items { refs.insert(QuestionRef.make(rec.paperId, it.id)) }
+            }
+        }
+        return refs.count
+    }
+
+    var subjectStats: [NamedRate] {
+        var totals: [String: (Int, Int)] = [:]
+        for rec in store.records {
+            let name = rec.subject.isEmpty ? "未分类" : rec.subject
+            let correct = rec.items.filter { $0.correct == true }.count
+            var cur = totals[name] ?? (0, 0)
+            cur.0 += rec.items.count
+            cur.1 += correct
+            totals[name] = cur
+        }
+        return totals.map { NamedRate(name: $0.key, total: $0.value.0, correct: $0.value.1) }
+            .sorted { $0.total > $1.total }
+    }
+
+    /// 知识点（标签）正确率：把记录里的每题映射回原题拿 tags；旧记录没有 source 时按 paperId + 题号还原。
+    var tagStats: [NamedRate] {
+        var questionTags: [String: [String]] = [:]
+        for p in store.papers {
+            for q in p.questions { questionTags[QuestionRef.make(p.id, q.id)] = q.tags }
+        }
+        var totals: [String: (Int, Int)] = [:]
+        for rec in store.records {
+            let refs = rec.source?.questionRefs
+            for (i, item) in rec.items.enumerated() {
+                let ref: String
+                if let refs, i < refs.count { ref = refs[i] } else { ref = QuestionRef.make(rec.paperId, item.id) }
+                let tags = questionTags[ref] ?? []
+                for tag in tags {
+                    var cur = totals[tag] ?? (0, 0)
+                    cur.0 += 1
+                    if item.correct == true { cur.1 += 1 }
+                    totals[tag] = cur
+                }
+            }
+        }
+        return totals.map { NamedRate(name: $0.key, total: $0.value.0, correct: $0.value.1) }
+            .sorted { ($0.total, $1.rate) > ($1.total, $0.rate) }
+    }
 }

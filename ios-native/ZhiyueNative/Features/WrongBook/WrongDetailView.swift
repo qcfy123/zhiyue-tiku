@@ -109,7 +109,7 @@ private struct WrongDetailContent: View {
                     .environment(\.flowBG, false)
             }
             .navigationDestination(isPresented: $startRedo) {
-                QuizView(paper: vm.redoPaper, mode: "practice")
+                QuizView(paper: vm.redoPaper, mode: "practice", source: vm.redoSource)
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {

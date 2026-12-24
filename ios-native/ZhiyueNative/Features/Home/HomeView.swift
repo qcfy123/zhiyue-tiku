@@ -23,7 +23,7 @@ struct PaperTags: View {
     }
 }
 
-struct HomeView: View {
+struct LibraryView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -54,6 +54,7 @@ private struct HomePage: View {
         NavigationStack {
             List {
                 statCard.glassListRow()
+                entryRow.glassListRow()
                 if vm.papers.isEmpty {
                     GlassEmptyState(icon: "tray",
                                     title: "题库还是空的",
@@ -107,7 +108,7 @@ private struct HomePage: View {
             // 标签栏浮在页面上：末尾垫出空位，最后一张试卷卡能滚到标签栏上面。
             .contentMargins(.bottom, TabBarMetrics.scrollClearance, for: .scrollContent)
             .pageBG()
-            .navigationTitle("智阅题库")
+            .navigationTitle("题库")
             .navigationDestination(item: $navPaper) { p in
                 PaperDetailView(paper: p)
             }
@@ -149,6 +150,32 @@ private struct HomePage: View {
                 Text("科目用于试卷 / 错题 / 记录的分类筛选；留空表示清除科目。")
             }
         }
+    }
+
+    private var entryRow: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            NavigationLink { SearchView() } label: { entryCell("magnifyingglass", "搜索") }
+                .buttonStyle(.plain)
+            NavigationLink { SearchView(favoriteOnly: true, title: "收藏夹") } label: { entryCell("star", "收藏夹") }
+                .buttonStyle(.plain)
+            NavigationLink { CollectionsView() } label: { entryCell("folder", "专题夹") }
+                .buttonStyle(.plain)
+            NavigationLink { PracticeBuilderView() } label: { entryCell("slider.horizontal.3", "专项练习") }
+                .buttonStyle(.plain)
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .glassCard(14)
+    }
+
+    private func entryCell(_ icon: String, _ title: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(pal.primary)
+            Text(title).font(.caption2.weight(.medium))
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var statCard: some View {

@@ -97,6 +97,18 @@ extension AppStore {
         out.append(("records/records.json", prettyJSON(records)))
         out.append(("chats/chats.json", prettyJSON(chats)))
         out.append(("attempts/attempts.json", prettyJSON(attempts)))
+        // 学习数据独立放 study/：旧客户端保存题库时不会重写这些文件，避免把收藏 / 笔记 / 复习冲掉。
+        let states = study.userQuestionStates.values.sorted { $0.id < $1.id }
+        out.append(("study/user-question-states.json", prettyJSON(states)))
+        out.append(("study/collections.json", prettyJSON(study.collections)))
+        out.append(("study/collection-items.json",
+                    prettyJSON(study.collectionItems.values.sorted { $0.id < $1.id })))
+        out.append(("study/review-states.json",
+                    prettyJSON(study.reviewStates.values.sorted { $0.questionRef < $1.questionRef })))
+        out.append(("study/review-events.json", prettyJSON(study.reviewEvents)))
+        out.append(("study/daily-plan.json", prettyJSON(study.dailyPlan)))
+        out.append(("study/daily-records.json",
+                    prettyJSON(study.dailyRecords.values.sorted { $0.date < $1.date })))
         return out
     }
 
@@ -128,7 +140,7 @@ extension AppStore {
             lines.append("✓ 目录已就绪：" + cfg.davRoot + "/")
             let probe = try await dav.probe()
             lines.append("✓ " + probe)
-            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json / chats/chats.json / attempts/attempts.json")
+            lines.append("✓ 上传会写入 meta.json / papers/*.json / wrong/wrong-book.json / records/records.json / chats/chats.json / attempts/attempts.json / study/*.json")
         } catch {
             lines.append("✗ " + error.localizedDescription)
             lines.append("排查：服务器地址带不带 /dav 尾；坚果云要用「应用密码」；http 明文仅支持局域网地址（IP / .local），公网请用 https")
@@ -151,7 +163,10 @@ extension AppStore {
             save()
             return "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
                 + String(wrong.count) + " 条错题 / " + String(records.count) + " 条记录 / "
-                + String(chats.count) + " 个会话 / " + String(attempts.count) + " 份进度"
+                + String(chats.count) + " 个会话 / " + String(attempts.count) + " 份进度 / "
+                + String(study.userQuestionStates.count) + " 条学习状态 / "
+                + String(study.activeCollections.count) + " 个专题 / "
+                + String(study.reviewStates.count) + " 条复习状态"
         } catch {
             return "上传失败：" + error.localizedDescription
         }
@@ -309,11 +324,96 @@ extension AppStore {
                 }
                 if changed { attempts = working }
             }
+
+            // 学习数据：按各自的合并策略在副本上合并，最后一次性写回并只触发一次版本更新。
+            var mergedStudy = study
+            var studyChanged = false
+            var studyTouched = 0
+            if let t = try await client.get("study/user-question-states.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([UserQuestionState].self, from: d) {
+                let r = StudyMerge.mergeStates(mergedStudy.userQuestionStates, list)
+                if r.changed {
+                    mergedStudy.userQuestionStates = r.states
+                    studyChanged = true
+                    studyTouched += 1
+                }
+            }
+            if let t = try await client.get("study/collections.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([StudyCollection].self, from: d) {
+                let r = StudyMerge.mergeCollections(mergedStudy.collections, list)
+                if r.changed {
+                    mergedStudy.collections = r.list
+                    studyChanged = true
+                    studyTouched += 1
+                }
+            }
+            if let t = try await client.get("study/collection-items.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([CollectionItem].self, from: d) {
+                let r = StudyMerge.mergeItems(mergedStudy.collectionItems, list)
+                if r.changed {
+                    mergedStudy.collectionItems = r.items
+                    studyChanged = true
+                    studyTouched += 1
+                }
+            }
+            var remoteReviewStates: [String: ReviewState] = [:]
+            if let t = try await client.get("study/review-states.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([ReviewState].self, from: d) {
+                for s in list where !s.questionRef.isEmpty { remoteReviewStates[s.questionRef] = s }
+            }
+            var remoteEvents: [ReviewEvent] = []
+            if let t = try await client.get("study/review-events.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([ReviewEvent].self, from: d) {
+                remoteEvents = list
+            }
+            if !remoteReviewStates.isEmpty || !remoteEvents.isEmpty {
+                let r = StudyMerge.mergeReview(localEvents: mergedStudy.reviewEvents,
+                                               remoteEvents: remoteEvents,
+                                               localStates: mergedStudy.reviewStates,
+                                               remoteStates: remoteReviewStates)
+                if r.changed {
+                    mergedStudy.reviewEvents = r.events
+                    mergedStudy.reviewStates = r.states
+                    studyChanged = true
+                    studyTouched += 1
+                }
+            }
+            if let t = try await client.get("study/daily-plan.json"),
+               let d = t.data(using: .utf8),
+               let remotePlan = try? JSONDecoder().decode(DailyPlanConfig.self, from: d) {
+                let mergedPlan = StudyMerge.mergePlan(mergedStudy.dailyPlan, remotePlan)
+                if mergedPlan != mergedStudy.dailyPlan {
+                    mergedStudy.dailyPlan = mergedPlan
+                    studyChanged = true
+                    studyTouched += 1
+                }
+            }
+            if let t = try await client.get("study/daily-records.json"),
+               let d = t.data(using: .utf8),
+               let list = try? JSONDecoder().decode([DailyStudyRecord].self, from: d) {
+                let r = StudyMerge.mergeDailyRecords(mergedStudy.dailyRecords, list)
+                if r.changed {
+                    mergedStudy.dailyRecords = r.records
+                    studyChanged = true
+                    studyTouched += 1
+                }
+            }
+            if studyChanged {
+                study = mergedStudy
+                studyRevision &+= 1
+                ensureDefaultCollections()
+            }
             save()
             return "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
                 + String(addedW) + " 条错题" + (updatedW > 0 ? "（更新 " + String(updatedW) + " 条）" : "") + " / "
                 + String(addedR) + " 条记录 / "
                 + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
+                + (studyChanged ? " / 学习数据已合并（" + String(studyTouched) + " 类）" : "")
         } catch {
             return "下载失败：" + error.localizedDescription
         }

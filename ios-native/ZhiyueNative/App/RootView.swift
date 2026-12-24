@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// 主界面：四个常驻标签页 + 玻璃标签栏 + Toast。
+/// 主界面：五个常驻标签页 + 玻璃标签栏 + Toast。
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @State private var tabs = TabState()
 
     // ── 推入式滑动转场状态：旧页面向反方向滑出，新页面从标签所在方向滑入 ──
     /// 每个标签页内容的水平偏移（点）。转场结束后全部归零，非当前页靠 opacity 隐藏。
-    @State private var offsets: [CGFloat] = [0, 0, 0, 0]
+    @State private var offsets: [CGFloat] = [0, 0, 0, 0, 0]
     /// 正在滑出的那一页：转场期间保持可见，否则看不到它滑出去。
     @State private var leaving: Int? = nil
     @State private var switching = false
@@ -66,9 +66,10 @@ struct RootView: View {
     private var tabContent: some View {
         ZStack {
             tabView(0) { HomeView() }
-            tabView(1) { WrongBookView() }
-            tabView(2) { RecordsView() }
-            tabView(3) { SettingsView() }
+            tabView(1) { LibraryView() }
+            tabView(2) { ReviewHomeView() }
+            tabView(3) { ReportView() }
+            tabView(4) { SettingsView() }
         }
         .scaleEffect(lean ? 0.988 : 1)
         .offset(y: lean ? -6 : 0)
@@ -96,7 +97,7 @@ struct RootView: View {
     /// 点右边标签 → 新页从右进、旧页往左出；点左边标签则反向。
     /// 拖动中一次可以连切多个：转场进行时把新目标存进 pending，结束后立刻接着切。
     private func switchTab(to newTab: Int, duringDrag: Bool) {
-        guard (0...3).contains(newTab) else { return }
+        guard (0...4).contains(newTab) else { return }
         let cur = tabs.tab
         if newTab == cur { return }
 
@@ -106,7 +107,7 @@ struct RootView: View {
             pending = nil
             switching = false
             leaving = nil
-            offsets = [0, 0, 0, 0]
+            offsets = [0, 0, 0, 0, 0]
             tabs.tab = newTab
             return
         }
@@ -145,7 +146,7 @@ struct RootView: View {
                 var t2 = Transaction()
                 t2.disablesAnimations = true
                 withTransaction(t2) {
-                    offsets = [0, 0, 0, 0]
+                    offsets = [0, 0, 0, 0, 0]
                     leaving = nil
                 }
                 switching = false

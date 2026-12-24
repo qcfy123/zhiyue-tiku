@@ -630,6 +630,8 @@ body.no-select input,body.no-select textarea{user-select:text!important;-webkit-
 }
 .skip{position:absolute;left:-9999px}
 .skip:focus{left:.5rem;top:.5rem;z-index:200;background:var(--primary);color:#fff;padding:.5rem .8rem;border-radius:.4rem}
+mark{background:color-mix(in srgb, var(--primary) 24%, transparent);color:inherit;border-radius:3px;padding:0 .1em}
+.sticky-act{position:sticky;bottom:calc(var(--tabbar-h) + .6rem);display:flex;align-items:center;gap:.6rem;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:.6rem .8rem;box-shadow:var(--shadow-s);z-index:5}
 </style>
 </head>
 <body>
@@ -803,7 +805,7 @@ const typeIcon = (t) => ({single:"①",multi:"☑",judge:"✓",fill:"＿",short_
 
 /* ========== 1. 存储层 ========== */
 const DEFAULT_SETTINGS = {
-  theme:"light", fontSize:"16", reduceMotion:false,
+  theme:"light", fontSize:"16", reduceMotion:false, studySearchHistory:true,
   practice:{
     instantFeedback:true, showExplanation:true, autoCollectWrong:true,
     shuffleQuestions:false, shuffleOptions:false, layout:"all",
@@ -829,7 +831,7 @@ const DEFAULT_SETTINGS = {
   bank:{ keepAnswersInExport:true }
 };
 function defaultDB(){
-  return { version:2, papers:[], wrong:[], records:[], chats:{}, settings:clone(DEFAULT_SETTINGS), stats:{ totalAttempts:0, totalAnswered:0 } };
+  return { version:2, papers:[], wrong:[], records:[], chats:{}, settings:clone(DEFAULT_SETTINGS), stats:{ totalAttempts:0, totalAnswered:0 }, study:defaultStudy() };
 }
 function mergeDeep(base, over){
   if(over === null || over === undefined) return base;
@@ -854,6 +856,7 @@ function loadDB(){
   if(!Array.isArray(DB.wrong)) DB.wrong = [];
   if(!Array.isArray(DB.records)) DB.records = [];
   if(!DB.chats || typeof DB.chats !== "object" || Array.isArray(DB.chats)) DB.chats = {};
+  DB.study = normalizeStudy(DB.study);
   return DB;
 }
 let SAVE_TIMER = null;
@@ -1504,7 +1507,9 @@ function cycleTheme(){
 }
 function setActiveNav(route){
   const map = { home:"home", import:"home", setup:"home", detail:"home", quiz:"home", result:"records",
-                wrong:"wrong", records:"records", settings:"settings", editor:"home" };
+                wrong:"wrong", records:"records", settings:"settings", editor:"home",
+                search:"home", qdetail:"home", collections:"home", collection:"home", builder:"home", plan:"settings",
+                review:"wrong", reviewSession:"wrong" };
   const key = map[route] || route;
   document.querySelectorAll("[data-nav]").forEach(b => {
     if(b.tagName === "BUTTON") b.classList.toggle("on", b.dataset.nav === key);
@@ -1585,9 +1590,1104 @@ const DEMO_BANK = {
   ]
 };
 
+/* ========== 7.5 学习数据层（与原生版共用字段与算法，见 docs/study-data-schema.md） ========== */
+function defaultStudy(){
+  return { studySchemaVersion:1, userQuestionStates:{}, collections:[], collectionItems:{}, reviewStates:{}, reviewEvents:[], dailyPlan:defaultDailyPlan(), dailyRecords:{}, recentSearches:[] };
+}
+function defaultDailyPlan(){
+  return { id:"default", dailyQuestionTarget:30, dailyMinuteTarget:20, newQuestionLimit:15, reviewLimit:50, enabled:true, weekdays:[1,2,3,4,5,6,7], examDate:"", updatedAt:isoNow() };
+}
+function isoNow(ts){ return new Date(ts === undefined ? Date.now() : ts).toISOString(); }
+function localDayKey(ts){
+  const d = new Date(ts === undefined ? Date.now() : ts);
+  return d.getFullYear() + "-" + pad2(d.getMonth()+1) + "-" + pad2(d.getDate());
+}
+function isoWeekday(ts){
+  const w = new Date(ts === undefined ? Date.now() : ts).getDay();
+  return w === 0 ? 7 : w;
+}
+function parseQRef(ref){
+  const s = String(ref || ""); const i = s.indexOf(":");
+  if(i <= 0 || i >= s.length - 1) return null;
+  return { paperId:s.slice(0,i), questionId:s.slice(i+1) };
+}
+function qref(paperId, qid){ return String(paperId || "") + ":" + String(qid || ""); }
+function stripMarkup(s){
+  return String(s ?? "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ").trim();
+}
+function normalizeStudy(st){
+  const out = defaultStudy();
+  if(st && typeof st === "object" && !Array.isArray(st)){
+    if(st.studySchemaVersion) out.studySchemaVersion = st.studySchemaVersion;
+    if(st.userQuestionStates && typeof st.userQuestionStates === "object" && !Array.isArray(st.userQuestionStates)) out.userQuestionStates = st.userQuestionStates;
+    if(Array.isArray(st.collections)) out.collections = st.collections;
+    if(st.collectionItems && typeof st.collectionItems === "object" && !Array.isArray(st.collectionItems)) out.collectionItems = st.collectionItems;
+    if(st.reviewStates && typeof st.reviewStates === "object" && !Array.isArray(st.reviewStates)) out.reviewStates = st.reviewStates;
+    if(Array.isArray(st.reviewEvents)) out.reviewEvents = st.reviewEvents;
+    if(st.dailyPlan && typeof st.dailyPlan === "object") out.dailyPlan = Object.assign(defaultDailyPlan(), st.dailyPlan);
+    if(st.dailyRecords && typeof st.dailyRecords === "object" && !Array.isArray(st.dailyRecords)) out.dailyRecords = st.dailyRecords;
+    if(Array.isArray(st.recentSearches)) out.recentSearches = st.recentSearches.slice(0,10);
+  }
+  Object.keys(out.userQuestionStates).forEach(k => {
+    const s = out.userQuestionStates[k];
+    if(!s || typeof s !== "object"){ delete out.userQuestionStates[k]; return }
+    s.id = s.id || k;
+    const p = parseQRef(s.id);
+    if(p){ s.paperId = s.paperId || p.paperId; s.questionId = s.questionId || p.questionId }
+    s.isFavorite = !!s.isFavorite;
+    s.difficulty = ["easy","medium","hard"].includes(s.difficulty) ? s.difficulty : "";
+    s.note = String(s.note || "");
+  });
+  out.collections = out.collections.filter(c => c && c.id).map(c => Object.assign({ id:"", name:"未命名专题", description:"", color:"orange", sortOrder:0, createdAt:isoNow(), updatedAt:isoNow(), deletedAt:null }, c));
+  if(out.collections.length === 0){
+    const t = isoNow();
+    out.collections = [
+      { id:"col-default-1", name:"考试重点", description:"考前必须复习的题目", color:"orange", sortOrder:0, createdAt:t, updatedAt:t, deletedAt:null },
+      { id:"col-default-2", name:"易错题", description:"反复做错、容易混淆的题目", color:"red", sortOrder:1, createdAt:t, updatedAt:t, deletedAt:null },
+      { id:"col-default-3", name:"必须记住", description:"需要背下来的公式与结论", color:"blue", sortOrder:2, createdAt:t, updatedAt:t, deletedAt:null }
+    ];
+  }
+  Object.keys(out.collectionItems).forEach(k => {
+    const it = out.collectionItems[k];
+    if(!it || typeof it !== "object"){ delete out.collectionItems[k]; return }
+    it.id = it.id || k;
+    if(!it.collectionId && String(k).includes("|")) it.collectionId = String(k).split("|")[0];
+    if(!it.questionRef && String(k).includes("|")) it.questionRef = String(k).split("|").slice(1).join("|");
+  });
+  Object.keys(out.reviewStates).forEach(k => {
+    const rs = out.reviewStates[k];
+    if(!rs || typeof rs !== "object"){ delete out.reviewStates[k]; return }
+    rs.questionRef = rs.questionRef || k;
+  });
+  out.reviewEvents = out.reviewEvents.filter(e => e && e.id && e.questionRef);
+  out.dailyPlan.weekdays = Array.isArray(out.dailyPlan.weekdays) && out.dailyPlan.weekdays.length ? out.dailyPlan.weekdays.filter(d => d >= 1 && d <= 7) : [1,2,3,4,5,6,7];
+  return out;
+}
+const STUDY_D = ["", "easy", "medium", "hard"];
+function difficultyLabel(d){ return ({easy:"简单", medium:"中等", hard:"困难"})[d] || "未设置" }
+function uqState(ref){
+  const s = DB.study.userQuestionStates[ref];
+  if(s) return s;
+  const p = parseQRef(ref) || { paperId:"", questionId:"" };
+  return { id:ref, paperId:p.paperId, questionId:p.questionId, isFavorite:false, difficulty:"", note:"", createdAt:"", updatedAt:"" };
+}
+function uqEmpty(s){ return !s.isFavorite && !s.difficulty && !String(s.note || "").trim() }
+function mutateUQ(ref, fn){
+  const s = Object.assign({}, uqState(ref));
+  fn(s);
+  const p = parseQRef(ref) || { paperId:"", questionId:"" };
+  s.id = ref; s.paperId = s.paperId || p.paperId; s.questionId = s.questionId || p.questionId;
+  s.updatedAt = isoNow(); if(!s.createdAt) s.createdAt = s.updatedAt;
+  if(uqEmpty(s)) delete DB.study.userQuestionStates[ref];
+  else DB.study.userQuestionStates[ref] = s;
+  saveDB();
+}
+function isFavWeb(ref){ const s = DB.study.userQuestionStates[ref]; return !!(s && s.isFavorite) }
+function noteWeb(ref){ const s = DB.study.userQuestionStates[ref]; return (s && s.note) || "" }
+function difficultyWeb(ref){ const s = DB.study.userQuestionStates[ref]; return (s && s.difficulty) || "" }
+function toggleFavWeb(ref){ mutateUQ(ref, s => { s.isFavorite = !s.isFavorite }); return isFavWeb(ref) }
+function setNoteWeb(ref, note){ mutateUQ(ref, s => { s.note = String(note || "") }) }
+function setDifficultyWeb(ref, d){ mutateUQ(ref, s => { s.difficulty = STUDY_D.includes(d) ? d : "" }) }
+
+/* 专题夹 */
+function activeCollections(){ return DB.study.collections.filter(c => !c.deletedAt).sort((a,b) => (a.sortOrder||0)-(b.sortOrder||0) || String(a.createdAt).localeCompare(String(b.createdAt))) }
+function collectionRefs(id){ return Object.values(DB.study.collectionItems).filter(it => it && it.collectionId === id && !it.deletedAt).map(it => it.questionRef) }
+function collectionsContaining(ref){ const ids = new Set(Object.values(DB.study.collectionItems).filter(it => it && it.questionRef === ref && !it.deletedAt).map(it => it.collectionId)); return activeCollections().filter(c => ids.has(c.id)) }
+function createCollection(name, desc, color){
+  const n = String(name || "").trim(); if(!n) return null;
+  const t = isoNow(); const order = Math.max(-1, ...DB.study.collections.map(c => +c.sortOrder || 0)) + 1;
+  const c = { id: uid("col"), name:n, description:String(desc || ""), color: color || "orange", sortOrder:order, createdAt:t, updatedAt:t, deletedAt:null };
+  DB.study.collections.push(c); saveDB(true); return c;
+}
+function updateCollection(id, name, desc, color){
+  const c = DB.study.collections.find(x => x.id === id); if(!c) return;
+  if(String(name || "").trim()) c.name = String(name).trim();
+  c.description = String(desc || ""); c.color = color || c.color; c.updatedAt = isoNow(); saveDB(true);
+}
+function deleteCollection(id){
+  const c = DB.study.collections.find(x => x.id === id); if(!c || c.deletedAt) return;
+  const t = isoNow(); c.deletedAt = t; c.updatedAt = t;
+  Object.values(DB.study.collectionItems).forEach(it => { if(it && it.collectionId === id && !it.deletedAt){ it.deletedAt = t; it.updatedAt = t } });
+  saveDB(true);
+}
+function addToCollection(ref, id){
+  if(!activeCollections().some(c => c.id === id)) return;
+  const key = id + "|" + ref; const t = isoNow();
+  const it = DB.study.collectionItems[key];
+  if(it){ if(it.deletedAt){ it.deletedAt = null; it.updatedAt = t } }
+  else DB.study.collectionItems[key] = { id:key, collectionId:id, questionRef:ref, addedAt:t, updatedAt:t, deletedAt:null };
+  saveDB();
+}
+function removeFromCollection(ref, id){
+  const key = id + "|" + ref; const it = DB.study.collectionItems[key];
+  if(!it || it.deletedAt) return;
+  const t = isoNow(); it.deletedAt = t; it.updatedAt = t; saveDB();
+}
+function toggleCollection(ref, id){ if(DB.study.collectionItems[id + "|" + ref] && !DB.study.collectionItems[id + "|" + ref].deletedAt) removeFromCollection(ref, id); else addToCollection(ref, id) }
+
+/* 间隔复习算法（algorithmVersion = 1，必须与原生 ReviewScheduler 完全一致） */
+const REVIEW_ALGO = { version:1, minEase:1.3, maxEase:3.2, maxStage:7, againDelaySec:600, newEase:2.5 };
+const REVIEW_RATINGS = ["again","hard","good","easy"];
+function reviewRatingLabel(r){ return ({again:"忘记", hard:"困难", good:"一般", easy:"简单"})[r] || r }
+function freshReviewState(ref, dueNow){
+  return { questionRef:ref, stage:0, repetitions:0, intervalDays:0, easeFactor:2.5, lastReviewedAt:"", nextReviewAt: dueNow === false ? "" : isoNow(), lastRating:"", lapseCount:0, updatedAt:isoNow(), algorithmVersion:1 };
+}
+function scheduleReview(cur, rating, ts, answerCorrect){
+  const base = cur || { questionRef:"", stage:0, repetitions:0, intervalDays:0, easeFactor:2.5, lapseCount:0, lastReviewedAt:"", nextReviewAt:"", lastRating:"", updatedAt:isoNow(), algorithmVersion:1 };
+  const prevInterval = +base.intervalDays || 0, prevStage = +base.stage || 0, prevEase = +base.easeFactor || 2.5;
+  let stage = prevStage, reps = +base.repetitions || 0, interval = prevInterval, ease = prevEase, lapse = +base.lapseCount || 0;
+  const reviewedAt = new Date(ts === undefined ? Date.now() : ts);
+  let nextDate;
+  if(rating === "again"){
+    stage = 0; reps = 0; interval = 0; ease = Math.max(1.3, ease - 0.2); lapse += 1;
+    nextDate = new Date(reviewedAt.getTime() + 600000);
+  } else if(rating === "hard"){
+    stage = Math.min(7, Math.max(1, stage)); reps += 1; ease = Math.max(1.3, ease - 0.15);
+    interval = prevInterval <= 0 ? 1 : Math.max(1, Math.round(prevInterval * 1.2));
+    nextDate = new Date(reviewedAt.getTime() + interval * 86400000);
+  } else if(rating === "good"){
+    stage = Math.min(7, stage + 1); reps += 1;
+    interval = prevInterval <= 0 ? 1 : Math.max(prevInterval + 1, Math.round(prevInterval * ease));
+    nextDate = new Date(reviewedAt.getTime() + interval * 86400000);
+  } else {
+    stage = Math.min(7, stage + 2); reps += 1; ease = Math.min(3.2, ease + 0.15);
+    interval = prevInterval <= 0 ? 3 : Math.max(prevInterval + 2, Math.round(prevInterval * ease * 1.3));
+    nextDate = new Date(reviewedAt.getTime() + interval * 86400000);
+  }
+  const at = reviewedAt.toISOString();
+  return {
+    state: { questionRef:base.questionRef || "", stage, repetitions:reps, intervalDays:interval, easeFactor:ease, lastReviewedAt:at, nextReviewAt:nextDate.toISOString(), lastRating:rating, lapseCount:lapse, updatedAt:at, algorithmVersion:1 },
+    event: { id:uid("rev"), questionRef:base.questionRef || "", rating, reviewedAt:at, prevIntervalDays:prevInterval, newIntervalDays:interval, prevStage, newStage:stage, prevEase, newEase:ease, answerCorrect: answerCorrect === undefined ? null : answerCorrect, algorithmVersion:1 }
+  };
+}
+function replayReviewEvents(events){
+  const sorted = (events || []).slice().sort((a,b) => {
+    const ta = Date.parse(a.reviewedAt) || 0, tb = Date.parse(b.reviewedAt) || 0;
+    return ta !== tb ? ta - tb : String(a.id).localeCompare(String(b.id));
+  });
+  let st = null;
+  sorted.forEach(e => {
+    if(!REVIEW_RATINGS.includes(e.rating)) return;
+    const cur = st || { questionRef:e.questionRef, stage:0, repetitions:0, intervalDays:0, easeFactor:2.5, lapseCount:0, lastReviewedAt:"", nextReviewAt:"", lastRating:"", updatedAt:isoNow(), algorithmVersion:1 };
+    cur.questionRef = e.questionRef;
+    st = scheduleReview(cur, e.rating, Date.parse(e.reviewedAt) || Date.now(), e.answerCorrect === undefined ? null : e.answerCorrect).state;
+  });
+  return st;
+}
+function isReviewDue(st, ts){ if(!st) return false; if(!st.nextReviewAt) return true; const t = Date.parse(st.nextReviewAt); return isNaN(t) ? true : t <= (ts === undefined ? Date.now() : ts) }
+function isReviewOverdue(st, ts){
+  if(!st || !st.nextReviewAt) return false;
+  const now = ts === undefined ? Date.now() : ts;
+  const t = Date.parse(st.nextReviewAt); if(isNaN(t)) return false;
+  return localDayKey(t) < localDayKey(now) && t < now;
+}
+function addToReviewWeb(ref){
+  if(!DB.study.reviewStates[ref]){ DB.study.reviewStates[ref] = freshReviewState(ref, true); saveDB(); return true }
+  return false;
+}
+function removeFromReviewWeb(ref){
+  delete DB.study.reviewStates[ref];
+  DB.study.reviewEvents = DB.study.reviewEvents.filter(e => e.questionRef !== ref);
+  saveDB();
+}
+function reviewQuestionWeb(ref, rating, answerCorrect){
+  const cur = DB.study.reviewStates[ref] || freshReviewState(ref, true);
+  const out = scheduleReview(Object.assign({}, cur, { questionRef:ref }), rating, Date.now(), answerCorrect);
+  out.state.questionRef = ref; out.event.questionRef = ref;
+  DB.study.reviewStates[ref] = out.state;
+  DB.study.reviewEvents.push(out.event);
+  if(DB.study.reviewEvents.length > 10000) DB.study.reviewEvents = DB.study.reviewEvents.slice(-10000);
+  recordDailyReviewWeb(ref);
+  saveDB();
+  return out.state;
+}
+
+/* 每日学习计划与记录 */
+function todayRecordWeb(dateKey){
+  const k = dateKey || localDayKey();
+  let r = DB.study.dailyRecords[k];
+  if(!r){ r = { date:k, reviewedCount:0, newQuestionCount:0, practiceCount:0, uniqueQuestionCount:0, answerCount:0, usedSeconds:0, completed:false, completedAt:"", updatedAt:isoNow(), refs:[], reviewRefs:[] }; DB.study.dailyRecords[k] = r }
+  if(!Array.isArray(r.refs)) r.refs = [];
+  if(!Array.isArray(r.reviewRefs)) r.reviewRefs = [];
+  return r;
+}
+function refreshDailyCompletionWeb(r){
+  const plan = DB.study.dailyPlan || defaultDailyPlan();
+  const done = Math.max(+r.uniqueQuestionCount || 0, +r.reviewedCount || 0);
+  const was = !!r.completed;
+  r.completed = done >= Math.max(1, +plan.dailyQuestionTarget || 30);
+  if(r.completed && !was) r.completedAt = isoNow();
+  if(!r.completed) r.completedAt = "";
+}
+function recordDailyPracticeWeb(refs, usedSec){
+  if(!refs || !refs.length) return;
+  const rec = todayRecordWeb();
+  const doneBefore = new Set();
+  (DB.records || []).forEach(r => {
+    if(r.source && Array.isArray(r.source.questionRefs)) r.source.questionRefs.forEach(x => doneBefore.add(x));
+    else (r.items || []).forEach(it => doneBefore.add(qref(r.paperId || "", (it.q && it.q.id) || "")));
+  });
+  rec.newQuestionCount = (+rec.newQuestionCount || 0) + Array.from(new Set(refs)).filter(x => !doneBefore.has(x)).length;
+  rec.refs = Array.from(new Set(rec.refs.concat(refs))).sort();
+  rec.uniqueQuestionCount = Math.max(+rec.uniqueQuestionCount || 0, rec.refs.length);
+  rec.answerCount = (+rec.answerCount || 0) + refs.length;
+  rec.practiceCount = (+rec.practiceCount || 0) + 1;
+  rec.usedSeconds = (+rec.usedSeconds || 0) + Math.max(0, usedSec || 0);
+  rec.updatedAt = isoNow(); refreshDailyCompletionWeb(rec);
+}
+function recordDailyReviewWeb(ref){
+  const rec = todayRecordWeb();
+  if(!rec.reviewRefs.includes(ref)){ rec.reviewRefs.push(ref); rec.reviewRefs.sort() }
+  rec.reviewedCount = rec.reviewRefs.length;
+  if(!rec.refs.includes(ref)){ rec.refs.push(ref); rec.refs.sort() }
+  rec.uniqueQuestionCount = Math.max(+rec.uniqueQuestionCount || 0, rec.refs.length);
+  rec.updatedAt = isoNow(); refreshDailyCompletionWeb(rec);
+}
+function dailySnapshotWeb(ts){
+  const now = ts === undefined ? Date.now() : ts;
+  const plan = DB.study.dailyPlan || defaultDailyPlan();
+  const existing = new Set(); const order = [];
+  DB.papers.forEach(p => (p.questions || []).forEach(q => { const ref = qref(p.id, q.id || ""); existing.add(ref); order.push(ref) }));
+  const dueList = [];
+  Object.keys(DB.study.reviewStates).forEach(ref => {
+    const st = DB.study.reviewStates[ref];
+    if(existing.has(ref) && isReviewDue(st, now)) dueList.push({ ref, overdue:isReviewOverdue(st, now), next:Date.parse(st.nextReviewAt) || 0 });
+  });
+  dueList.sort((a,b) => (a.overdue !== b.overdue) ? (a.overdue ? -1 : 1) : (a.next - b.next || a.ref.localeCompare(b.ref)));
+  const overdueRefs = dueList.filter(d => d.overdue).map(d => d.ref);
+  const dueRefs = dueList.slice(0, Math.max(1, +plan.reviewLimit || 50)).map(d => d.ref);
+  const doneRefs = new Set();
+  (DB.records || []).forEach(r => {
+    if(r.source && Array.isArray(r.source.questionRefs)) r.source.questionRefs.forEach(x => doneRefs.add(x));
+    else (r.items || []).forEach(it => doneRefs.add(qref(r.paperId || "", (it.q && it.q.id) || "")));
+  });
+  const remaining = Math.max(0, (+plan.dailyQuestionTarget || 30) - dueRefs.length);
+  const newRefs = [];
+  if((+plan.newQuestionLimit || 0) > 0){
+    for(const ref of order){
+      if(doneRefs.has(ref) || DB.study.reviewStates[ref]) continue;
+      newRefs.push(ref);
+      if(newRefs.length >= Math.min(+plan.newQuestionLimit || 0, remaining)) break;
+    }
+  }
+  const blocked = new Set(dueRefs);
+  const weakRefs = [];
+  const remainAfterNew = Math.max(0, remaining - newRefs.length);
+  if(remainAfterNew > 0){
+    const sortedWrong = DB.wrong.filter(w => !w.mastered).slice().sort((a,b) => (b.wrongCount||1)-(a.wrongCount||1) || String(b.lastAt||"").localeCompare(String(a.lastAt||"")));
+    for(const w of sortedWrong){
+      const qid = (w.question && w.question.id) || "";
+      const ref = qref(w.paperId || "", qid);
+      if(!existing.has(ref) || blocked.has(ref) || newRefs.includes(ref)) continue;
+      weakRefs.push(ref);
+      if(weakRefs.length >= remainAfterNew) break;
+    }
+  }
+  const rec = DB.study.dailyRecords[localDayKey(now)] || { date:localDayKey(now), reviewedCount:0, newQuestionCount:0, practiceCount:0, uniqueQuestionCount:0, answerCount:0, usedSeconds:0, completed:false, completedAt:"", updatedAt:isoNow(), refs:[], reviewRefs:[] };
+  let streak = 0;
+  for(let offset=0; offset<366; offset++){
+    const d = new Date(now); d.setDate(d.getDate() - offset);
+    const r = DB.study.dailyRecords[localDayKey(d.getTime())];
+    const active = r && ((r.answerCount||0) > 0 || (r.reviewedCount||0) > 0 || (r.practiceCount||0) > 0);
+    if(active) streak++;
+    else if(offset === 0) continue;
+    else break;
+  }
+  let examDaysLeft = null;
+  if(plan.examDate){
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(plan.examDate);
+    if(m){
+      const today = new Date(now); today.setHours(0,0,0,0);
+      const exam = new Date(+m[1], +m[2]-1, +m[3], 0, 0, 0, 0);
+      examDaysLeft = Math.round((exam.getTime() - today.getTime()) / 86400000);
+    }
+  }
+  return { date:localDayKey(now), dueRefs, overdueRefs, newRefs, weakRefs, target:+plan.dailyQuestionTarget||30, record:rec, streakDays:streak, examDaysLeft, isStudyDay: !!plan.enabled && plan.weekdays.includes(isoWeekday(now)), examDate:plan.examDate||"" };
+}
+
+/* 搜索索引与筛选（字段语义与原生 StudySearch 一致） */
+function searchItemsWeb(){
+  const st = DB.study;
+  const wrongByRef = {};
+  (DB.wrong || []).forEach(w => { const qid = (w.question && w.question.id) || ""; const ref = qref(w.paperId || "", qid); if(!wrongByRef[ref]) wrongByRef[ref] = w });
+  const colNames = {}; activeCollections().forEach(c => { colNames[c.id] = c.name });
+  const memberships = {};
+  Object.values(st.collectionItems || {}).forEach(it => { if(it && !it.deletedAt && colNames[it.collectionId]) (memberships[it.questionRef] = memberships[it.questionRef] || []).push(it.collectionId) });
+  const stats = {};
+  (DB.records || []).forEach(rec => {
+    const refs = rec.source && Array.isArray(rec.source.questionRefs) ? rec.source.questionRefs : null;
+    (rec.items || []).forEach((it, i) => {
+      const ref = refs && i < refs.length ? refs[i] : qref(rec.paperId || "", (it.q && it.q.id) || "");
+      const s = stats[ref] || (stats[ref] = { times:0, correct:0, lastCorrect:null, lastAt:"" });
+      s.times++;
+      if(it.r && it.r.correct === true) s.correct++;
+      s.lastCorrect = it.r ? it.r.correct : null;
+      s.lastAt = rec.endTime || rec.endAt || "";
+    });
+  });
+  const out = [];
+  (DB.papers || []).forEach(p => (p.questions || []).forEach(q => {
+    const ref = qref(p.id, q.id || "");
+    const us = st.userQuestionStates[ref] || null;
+    const w = wrongByRef[ref] || null;
+    const sm = stats[ref] || null;
+    const cols = (memberships[ref] || []).slice().sort();
+    const item = {
+      ref, paperId:p.id, paperTitle:p.title || "", subject:p.subject || "", question:q,
+      isFavorite: !!(us && us.isFavorite), difficulty:(us && us.difficulty) || "", note:(us && us.note) || "",
+      collectionIds:cols, collectionNames:cols.map(id => colNames[id]).filter(Boolean).sort(),
+      hasWrong: !!w, wrongCount:(w && w.wrongCount) || 0, wrongMastered: !!(w && w.mastered),
+      reviewState: st.reviewStates[ref] || null,
+      timesDone: sm ? sm.times : 0, correctRate: sm && sm.times ? sm.correct / sm.times : 0,
+      lastCorrect: sm ? sm.lastCorrect : null, lastDoneAt: sm ? sm.lastAt : ""
+    };
+    const tags = Array.isArray(q.tags) ? q.tags : [];
+    item.searchText = [stripMarkup(q.question), stripMarkup(q.explanation), (q.options || []).join(" "), q.answer, tags.join(" "), p.title || "", p.subject || "", item.note, item.collectionNames.join(" "), tags.join(" ")].join("\n").toLowerCase();
+    out.push(item);
+  }));
+  return out;
+}
+function searchMatchesWeb(it, q, ts){
+  q = q || {};
+  if(q.paperId && it.paperId !== q.paperId) return false;
+  if(q.subject && it.subject !== q.subject) return false;
+  if(q.types && q.types.length && !q.types.includes(it.question.type)) return false;
+  if(q.tags && q.tags.length && !q.tags.some(t => (it.question.tags || []).includes(t))) return false;
+  if(q.difficulty && q.difficulty.length){ const d = it.difficulty || "unset"; if(!q.difficulty.includes(d)) return false }
+  if(q.favorite === "yes" && !it.isFavorite) return false;
+  if(q.favorite === "no" && it.isFavorite) return false;
+  if(q.wrongState === "wrong" && !it.hasWrong) return false;
+  if(q.wrongState === "never" && it.hasWrong) return false;
+  if(q.wrongState === "mastered" && !(it.hasWrong && it.wrongMastered)) return false;
+  if(q.wrongState === "unmastered" && !(it.hasWrong && !it.wrongMastered)) return false;
+  if(q.reviewState === "none" && it.reviewState) return false;
+  if(q.reviewState === "due" && !isReviewDue(it.reviewState, ts)) return false;
+  if(q.reviewState === "overdue" && !isReviewOverdue(it.reviewState, ts)) return false;
+  if(q.reviewState === "mastered" && !(it.reviewState && (it.reviewState.stage >= 5 || it.reviewState.intervalDays >= 30))) return false;
+  if(q.doneState === "undone" && it.timesDone !== 0) return false;
+  if(q.doneState === "done" && it.timesDone === 0) return false;
+  if(q.doneState === "correct" && it.lastCorrect !== true) return false;
+  if(q.doneState === "wrong" && it.lastCorrect !== false) return false;
+  if(q.accuracy){
+    if(it.timesDone === 0) return false;
+    if(q.accuracy === "high" && it.correctRate < 0.8) return false;
+    if(q.accuracy === "mid" && (it.correctRate < 0.6 || it.correctRate >= 0.8)) return false;
+    if(q.accuracy === "low" && it.correctRate >= 0.6) return false;
+  }
+  if(q.recent === "7d"){
+    const t = Date.parse(it.lastDoneAt); if(isNaN(t) || t < (ts || Date.now()) - 7 * 86400000) return false;
+  } else if(q.recent === "never" && it.timesDone !== 0) return false;
+  const kw = String(q.keyword || "").trim().toLowerCase();
+  if(kw){ const tokens = kw.split(/\s+/).filter(Boolean); for(const t of tokens) if(!it.searchText.includes(t)) return false }
+  return true;
+}
+function searchFilterWeb(items, query, collectionRefsArr){
+  const now = Date.now();
+  let out = items.filter(it => {
+    if(collectionRefsArr && !collectionRefsArr.includes(it.ref)) return false;
+    return searchMatchesWeb(it, query || {}, now);
+  });
+  const sort = (query || {}).sort || "relevance";
+  if(sort === "recent") out.sort((a,b) => (Date.parse(b.lastDoneAt)||0) - (Date.parse(a.lastDoneAt)||0));
+  else if(sort === "wrong") out.sort((a,b) => (b.wrongCount - a.wrongCount) || (a.correctRate - b.correctRate));
+  else if(sort === "accuracy") out.sort((a,b) => (a.timesDone > 0 ? a.correctRate : 2) - (b.timesDone > 0 ? b.correctRate : 2));
+  return out;
+}
+function highlightKeyword(text, kw){
+  const esc0 = esc(text);
+  const k = String(kw || "").trim(); if(!k) return esc0;
+  const tokens = k.split(/\s+/).filter(Boolean).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return esc0.replace(new RegExp("(" + tokens.join("|") + ")", "gi"), "<mark>$1</mark>");
+}
+
+/* 统一练习组卷 */
+function buildPracticeWeb(items, kind, filters, collectionId, title, limit, order, mode){
+  const seen = new Set(); let list = [];
+  (items || []).forEach(it => { if(it && !seen.has(it.ref)){ seen.add(it.ref); list.push(it) } });
+  if(!list.length) return null;
+  if(order === "random") list = shuffle(list);
+  else if(order === "weak") list.sort((a,b) => {
+    if(b.wrongCount !== a.wrongCount) return b.wrongCount - a.wrongCount;
+    const ar = a.timesDone > 0 ? a.correctRate : 2, br = b.timesDone > 0 ? b.correctRate : 2;
+    if(ar !== br) return ar - br;
+    return b.timesDone - a.timesDone;
+  });
+  if(limit > 0 && list.length > limit) list = list.slice(0, limit);
+  const refs = list.map(it => it.ref);
+  const qs = list.map(it => {
+    const q = Object.assign({}, it.question);
+    q.id = it.ref; q._originPaperId = it.paperId; q._originQuestionId = it.question.id || "";
+    if(!Array.isArray(q.tags)) q.tags = it.question.tags || [];
+    return q;
+  });
+  const labels = { wrong:"错题重练", favorite:"收藏练习", collection:"专题练习", filtered:"专项练习", review:"今日复习", random:"随机练习" };
+  const paper = { id:"tmp-" + uid("p"), title: title || ((labels[kind] || "练习") + "（" + qs.length + " 题）"), description:"临时练习卷，不写回题库", duration:Math.max(5, qs.length * 2), questions:qs };
+  return { paper, mode:mode || "practice", source:{ kind:kind, filters:filters || {}, questionRefs:refs, collectionId:collectionId || "" } };
+}
+function refQuestionWeb(ref){
+  const p = parseQRef(ref); if(!p) return null;
+  const paper = findPaper(p.paperId); if(!paper) return null;
+  const q = (paper.questions || []).find(x => String(x.id) === p.questionId); if(!q) return null;
+  return { paper, question:q };
+}
+function addRecentSearchWeb(kw){
+  if(cfg("studySearchHistory") === false) return;
+  const k = String(kw || "").trim(); if(!k) return;
+  const list = [k].concat((DB.study.recentSearches || []).filter(x => x !== k)).slice(0, 10);
+  DB.study.recentSearches = list; saveDB();
+}
+
+/* ========== 7.6 学习功能路由（搜索 / 收藏 / 专题 / 复习 / 计划 / 专项组卷） ========== */
+function startReviewWeb(refs, title){
+  if(!refs || !refs.length){ toast("今天没有到期的复习", "warn"); return }
+  go("reviewSession", { refs: JSON.stringify(refs), title: title || "今日复习" });
+}
+function startDailyNewWeb(){
+  const snap = dailySnapshotWeb();
+  const set = new Set(snap.newRefs.concat(snap.weakRefs));
+  const items = searchItemsWeb().filter(it => set.has(it.ref));
+  const built = buildPracticeWeb(items, "filtered", {}, "", "今日新题练习", 0, "original", "practice");
+  if(!built){ toast("今天没有待安排的新题或薄弱题", "warn"); return }
+  startQuiz({ paper:built.paper, questions:built.paper.questions, mode:built.mode, shuffleOptions:cfg("practice.shuffleOptions"),
+    layout:cfg("practice.layout") || "all", title:built.paper.title, source:built.source });
+}
+function startRandomPracticeWeb(){
+  const all = searchItemsWeb();
+  if(!all.length){ toast("题库还是空的", "warn"); return }
+  const built = buildPracticeWeb(all, "random", {}, "", "随机练习（20 题）", 20, "random", "practice");
+  startQuiz({ paper:built.paper, questions:built.paper.questions, mode:"practice", shuffleOptions:cfg("practice.shuffleOptions"),
+    layout:cfg("practice.layout") || "all", title:built.paper.title, source:built.source });
+}
+function startBuiltPracticeWeb(built){
+  if(!built) return;
+  startQuiz({ paper:built.paper, questions:built.paper.questions, mode:built.mode,
+    durationSec: built.mode === "exam" ? (toNum(cfg("exam.duration"), 60) * 60) : 0,
+    shuffleOptions:cfg(built.mode === "exam" ? "exam.shuffleOptions" : "practice.shuffleOptions"),
+    layout:cfg(built.mode === "exam" ? "exam.layout" : "practice.layout") || (built.mode === "exam" ? "single" : "all"),
+    title:built.paper.title, source:built.source });
+}
+const SQ = { keyword:"", paperId:"", subject:"", types:[], tags:[], difficulty:[], favorite:"", wrongState:"", reviewState:"", doneState:"", accuracy:"", recent:"", sort:"relevance", favOnly:false, showFilters:false };
+function sqReset(){ Object.assign(SQ, { keyword:"", paperId:"", subject:"", types:[], tags:[], difficulty:[], favorite:"", wrongState:"", reviewState:"", doneState:"", accuracy:"", recent:"", sort:"relevance", favOnly:false, showFilters:false }) }
+function sqPracticeFilter(){
+  return { paperIds:SQ.paperId?[SQ.paperId]:[], subjects:SQ.subject?[SQ.subject]:[], types:SQ.types.slice(), tags:SQ.tags.slice(),
+    difficulty:SQ.difficulty.slice(), favorite:SQ.favorite === "yes" ? "favorite" : (SQ.favorite === "no" ? "notFavorite" : ""),
+    wrongState:SQ.wrongState, reviewState:SQ.reviewState, doneState:SQ.doneState, keyword:SQ.keyword };
+}
+function sqHasFilters(){
+  return !!(SQ.paperId || SQ.subject || SQ.types.length || SQ.tags.length || SQ.difficulty.length || SQ.favorite || SQ.wrongState || SQ.reviewState || SQ.doneState || SQ.accuracy || SQ.recent);
+}
+
+ROUTES.search = function(params){
+  const wantFav = params.fav === "1";
+  if(wantFav !== SQ.favOnly){ sqReset(); SQ.favOnly = wantFav; if(wantFav) SQ.favorite = "yes" }
+  else if(wantFav) SQ.favorite = "yes";
+  const all = searchItemsWeb();
+  const items = searchFilterWeb(all, SQ, null);
+  const subjects = uniq(DB.papers.map(p => p.subject || "").filter(Boolean)).sort();
+  const papers = DB.papers.map(p => ({ id:p.id, title:p.title || "" }));
+  const tags = allTags();
+  const activeFilters = sqHasFilters();
+  let html = '<div class="card pad" style="margin-bottom:.9rem">' +
+    '<div class="row" style="gap:.4rem"><input class="input" id="sq-kw" placeholder="搜索题干 / 选项 / 答案 / 解析 / 标签 / 试卷 / 笔记" value="' + esc(SQ.keyword) + '" style="flex:1">' +
+    '<button class="btn p s" id="sq-go">搜索</button></div>' +
+    '<div class="filters" style="margin-top:.6rem">' +
+      (SQ.favOnly ? '' : '<span class="chip' + (SQ.favorite === "yes" ? ' on' : '') + '" data-qf="favorite:yes">★ 已收藏</span>') +
+      '<span class="chip' + (SQ.doneState === "undone" ? ' on' : '') + '" data-qf="doneState:undone">未做过</span>' +
+      '<span class="chip' + (SQ.reviewState === "due" ? ' on' : '') + '" data-qf="reviewState:due">待复习</span>' +
+      '<span class="chip' + (SQ.wrongState === "unmastered" ? ' on' : '') + '" data-qf="wrongState:unmastered">未掌握</span>' +
+      '<span class="chip' + (SQ.difficulty.includes("hard") ? ' on' : '') + '" data-qf="difficulty:hard">困难</span>' +
+      '<button class="btn s g" id="sq-filter">⚙️ 高级筛选' + (activeFilters ? " ●" : "") + '</button>' +
+      (activeFilters ? '<button class="btn s g" id="sq-clear">清空筛选</button>' : '') +
+    '</div>';
+  if(SQ.showFilters){
+    html += '<div style="margin-top:.7rem;border-top:1px solid var(--line);padding-top:.7rem">' +
+      '<div class="field"><label class="label">科目</label><div class="filters">' +
+        '<span class="chip' + (!SQ.subject ? ' on' : '') + '" data-qf="subject:">全部</span>' +
+        subjects.map(s => '<span class="chip' + (SQ.subject === s ? ' on' : '') + '" data-qf="subject:' + esc(s) + '">' + esc(s) + '</span>').join("") +
+      '</div></div>' +
+      '<div class="grid g2"><div class="field"><label class="label">试卷</label><select class="input" id="sq-paper"><option value="">全部试卷</option>' +
+        papers.map(p => '<option value="' + esc(p.id) + '"' + (SQ.paperId === p.id ? ' selected' : '') + '>' + esc(p.title) + '</option>').join("") + '</select></div>' +
+      '<div class="field"><label class="label">排序</label><select class="input" id="sq-sort">' +
+        [["relevance","默认相关"],["recent","最近做过"],["wrong","错得最多"],["accuracy","正确率最低"]].map(o => '<option value="' + o[0] + '"' + (SQ.sort === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join("") + '</select></div></div>' +
+      '<div class="field"><label class="label">题型（可多选）</label><div class="filters">' +
+        TYPE_ORDER.map(t => '<span class="chip' + (SQ.types.includes(t) ? ' on' : '') + '" data-qm="types:' + t + '">' + typeName(t) + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">个人难度</label><div class="filters">' +
+        [["easy","简单"],["medium","中等"],["hard","困难"],["unset","未设置"]].map(o => '<span class="chip' + (SQ.difficulty.includes(o[0]) ? ' on' : '') + '" data-qm="difficulty:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      (tags.length ? '<div class="field"><label class="label">标签（命中任一）</label><div class="filters">' +
+        tags.map(t => '<span class="chip' + (SQ.tags.includes(t) ? ' on' : '') + '" data-qm="tags:' + esc(t) + '">' + esc(t) + '</span>').join("") + '</div></div>' : '') +
+      '<div class="field"><label class="label">收藏</label><div class="filters">' +
+        [["","全部"],["yes","已收藏"],["no","未收藏"]].map(o => '<span class="chip' + (SQ.favorite === o[0] ? ' on' : '') + '" data-qs="favorite:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">错题状态</label><div class="filters">' +
+        [["","全部"],["wrong","错过"],["never","未错过"],["mastered","已掌握"],["unmastered","未掌握"]].map(o => '<span class="chip' + (SQ.wrongState === o[0] ? ' on' : '') + '" data-qs="wrongState:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">复习状态</label><div class="filters">' +
+        [["","全部"],["none","未加入"],["due","待复习"],["overdue","已逾期"],["mastered","已掌握"]].map(o => '<span class="chip' + (SQ.reviewState === o[0] ? ' on' : '') + '" data-qs="reviewState:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">做题状态</label><div class="filters">' +
+        [["","全部"],["undone","未做过"],["done","做过"],["correct","做对"],["wrong","做错"]].map(o => '<span class="chip' + (SQ.doneState === o[0] ? ' on' : '') + '" data-qs="doneState:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">正确率</label><div class="filters">' +
+        [["","全部"],["high","80% 以上"],["mid","60%–79%"],["low","60% 以下"]].map(o => '<span class="chip' + (SQ.accuracy === o[0] ? ' on' : '') + '" data-qs="accuracy:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">时间</label><div class="filters">' +
+        [["","全部"],["7d","最近 7 天做过"],["never","从未做过"]].map(o => '<span class="chip' + (SQ.recent === o[0] ? ' on' : '') + '" data-qs="recent:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+    '</div>';
+  }
+  html += '</div>';
+  if(!SQ.keyword && !SQ.favOnly && (DB.study.recentSearches || []).length){
+    html += '<div class="card pad" style="margin-bottom:.9rem"><div class="between"><span class="muted small">最近搜索</span><button class="btn s g" id="sq-clear-recent">清除</button></div>' +
+      '<div class="filters" style="margin-top:.5rem">' + DB.study.recentSearches.map(t => '<span class="chip" data-recent="' + esc(t) + '">' + esc(t) + '</span>').join("") + '</div></div>';
+  }
+  html += '<div class="between" style="margin-bottom:.6rem"><span class="muted small">共 ' + items.length + ' 道题' + (SQ.favOnly ? ' · 收藏夹' : '') + '</span>' +
+    '<span class="row" style="gap:.4rem"><button class="btn p s" id="sq-practice"' + (items.length ? '' : ' disabled') + '>▶ 开始练习</button>' +
+    '<button class="btn s" id="sq-exam"' + (items.length ? '' : ' disabled') + '>📝 考试</button></span></div>';
+  html += '<div id="sq-list">' + items.map(it => {
+    const stem = stripMarkup(it.question.question);
+    return '<div class="card pad" style="margin-bottom:.6rem" data-sref="' + esc(it.ref) + '">' +
+      '<div class="between" style="align-items:flex-start;gap:.5rem"><div style="flex:1;min-width:0">' +
+        '<div class="li-t clamp2" style="font-weight:600">' + highlightKeyword(stem.length > 140 ? stem.slice(0,140)+'…' : stem, SQ.keyword) + '</div>' +
+        '<div class="filters" style="margin-top:.4rem">' +
+          '<span class="badge ' + it.question.type + '">' + typeName(it.question.type) + '</span>' +
+          (it.difficulty ? '<span class="tag">' + difficultyLabel(it.difficulty) + '</span>' : '') +
+          (it.hasWrong ? '<span class="tag" style="color:var(--bad)">' + (it.wrongMastered ? '已掌握' : '错 ' + it.wrongCount) + '</span>' : '') +
+          (it.reviewState ? '<span class="tag">' + (isReviewDue(it.reviewState) ? '待复习' : '已排期') + '</span>' : '') +
+          (it.isFavorite ? '<span class="tag" style="color:var(--warn)">已收藏</span>' : '') +
+        '</div>' +
+        '<div class="muted small" style="margin-top:.35rem">' + esc(it.paperTitle) + ' · ' + (it.timesDone ? '正确率 ' + Math.round(it.correctRate*100) + '% · 做过 ' + it.timesDone + ' 次' : '未做过') + '</div>' +
+        (it.note ? '<div class="muted small ellipsis" style="margin-top:.2rem">笔记：' + esc(it.note.replace(/\n/g," ")) + '</div>' : '') +
+        (it.collectionNames.length ? '<div class="muted small ellipsis" style="margin-top:.2rem">专题：' + esc(it.collectionNames.join("、")) + '</div>' : '') +
+      '</div>' +
+      '<div class="row" style="gap:.3rem;flex:none">' +
+        '<button class="btn-icon" data-sfav="' + esc(it.ref) + '" title="收藏">' + (it.isFavorite ? '★' : '☆') + '</button>' +
+        '<button class="btn-icon" data-srev="' + esc(it.ref) + '" title="' + (it.reviewState ? '移出复习' : '加入复习') + '">' + (it.reviewState ? '📌' : '➕') + '</button>' +
+      '</div></div></div>';
+  }).join("") + '</div>';
+  $view.innerHTML = html;
+  const rerender = () => { SQ.keyword = ($("#sq-kw") || {}).value !== undefined ? $("#sq-kw").value : SQ.keyword; go("search", SQ.favOnly ? { fav:"1" } : {}) };
+  const $ = s => $view.querySelector(s);
+  $("#sq-go").onclick = () => { SQ.keyword = $("#sq-kw").value; addRecentSearchWeb(SQ.keyword); go("search", SQ.favOnly ? { fav:"1" } : {}) };
+  $("#sq-kw").onkeydown = e => { if(e.key === "Enter"){ $("#sq-go").onclick() } };
+  $("#sq-filter").onclick = () => { SQ.showFilters = !SQ.showFilters; rerender() };
+  if($("#sq-clear")) $("#sq-clear").onclick = () => { const kw = SQ.keyword; sqReset(); SQ.keyword = kw; SQ.favOnly = params.fav === "1"; if(SQ.favOnly) SQ.favorite = "yes"; rerender() };
+  if($("#sq-paper")) $("#sq-paper").onchange = e => { SQ.paperId = e.target.value; rerender() };
+  if($("#sq-sort")) $("#sq-sort").onchange = e => { SQ.sort = e.target.value; rerender() };
+  $view.querySelectorAll("[data-qf]").forEach(el => el.onclick = () => {
+    const [k, v] = el.dataset.qf.split(/:(.*)/s);
+    if(k === "subject") SQ.subject = SQ.subject === v ? "" : v;
+    else if(k === "difficulty") SQ.difficulty = SQ.difficulty.includes(v) ? [] : [v];
+    else SQ[k] = SQ[k] === v ? "" : v;
+    rerender();
+  });
+  $view.querySelectorAll("[data-qm]").forEach(el => el.onclick = () => {
+    const [k, v] = el.dataset.qm.split(/:(.*)/s);
+    const list = SQ[k]; const i = list.indexOf(v);
+    if(i >= 0) list.splice(i, 1); else list.push(v);
+    rerender();
+  });
+  $view.querySelectorAll("[data-qs]").forEach(el => el.onclick = () => {
+    const [k, v] = el.dataset.qs.split(/:(.*)/s);
+    SQ[k] = SQ[k] === v ? "" : v; rerender();
+  });
+  if($("#sq-clear-recent")) $("#sq-clear-recent").onclick = () => { DB.study.recentSearches = []; saveDB(); rerender() };
+  $view.querySelectorAll("[data-recent]").forEach(el => el.onclick = () => { SQ.keyword = el.dataset.recent; go("search", SQ.favOnly ? { fav:"1" } : {}) });
+  $view.querySelectorAll("[data-sref]").forEach(el => {
+    el.onclick = () => go("qdetail", { ref: el.dataset.sref });
+  });
+  $view.querySelectorAll("[data-sfav]").forEach(b => b.onclick = e => { e.stopPropagation(); toggleFavWeb(b.dataset.sfav); rerender() });
+  $view.querySelectorAll("[data-srev]").forEach(b => b.onclick = e => {
+    e.stopPropagation(); const ref = b.dataset.srev;
+    if(DB.study.reviewStates[ref]){ removeFromReviewWeb(ref); toast("已移出复习", "ok") }
+    else { addToReviewWeb(ref); toast("已加入复习队列", "ok") }
+    rerender();
+  });
+  const build = mode => {
+    const kind = SQ.favOnly ? "favorite" : "filtered";
+    const built = buildPracticeWeb(items, kind, sqPracticeFilter(), "", SQ.favOnly ? "收藏练习" : "专项练习", 0, "original", mode);
+    if(!built){ toast("没有可练习的题目", "warn"); return }
+    addRecentSearchWeb(SQ.keyword);
+    startBuiltPracticeWeb(built);
+  };
+  $("#sq-practice").onclick = () => build("practice");
+  $("#sq-exam").onclick = () => build("exam");
+};
+
+ROUTES.qdetail = function(params){
+  const ref = params.ref || "";
+  const hit = refQuestionWeb(ref);
+  if(!hit){ $view.innerHTML = emptyBox("🔍", "题目不存在", "原试卷可能已被删除", '<button class="btn p" onclick="go(\'home\')">返回首页</button>'); return }
+  const p = hit.paper, q = hit.question;
+  const st = uqState(ref);
+  const w = (DB.wrong || []).find(x => qref(x.paperId || "", (x.question && x.question.id) || "") === ref);
+  const rs = DB.study.reviewStates[ref] || null;
+  const cols = collectionsContaining(ref).map(c => c.id);
+  const ans = displayAnswer(q);
+  $view.innerHTML =
+    '<div class="row" style="margin-bottom:.7rem"><button class="btn s g" data-back>← 返回</button><span class="grow"></span>' +
+      '<button class="btn s g" data-ai>🤖 AI 讲解</button>' +
+      '<button class="btn s" data-fav>' + (st.isFavorite ? '★ 已收藏' : '☆ 收藏') + '</button></div>' +
+    '<div class="card pad" style="margin-bottom:.9rem">' +
+      '<div class="muted small" style="margin-bottom:.3rem">' + esc(p.title) + (p.subject ? ' · ' + esc(p.subject) : '') + '</div>' +
+      '<div class="filters" style="margin-bottom:.6rem"><span class="badge ' + q.type + '">' + typeName(q.type) + '</span>' +
+        '<span class="tag">' + (q.score || 5) + ' 分</span>' + (st.difficulty ? '<span class="tag">' + difficultyLabel(st.difficulty) + '</span>' : '') +
+        (w ? '<span class="tag">错 ' + (w.wrongCount||1) + ' 次 · ' + (w.mastered ? '已掌握' : '未掌握') + '</span>' : '') + '</div>' +
+      '<div style="line-height:1.75">' + rich(q.question) + '</div>' +
+      ((q.options && q.options.length) ? '<div style="margin-top:.6rem">' + q.options.map((o,i) => '<div class="row" style="gap:.5rem;padding:.2rem 0"><span class="badge gray">' + LETTERS[i] + '</span><span>' + rich(String(o)) + '</span></div>').join("") + '</div>' : '') +
+      (q.tags && q.tags.length ? '<div class="filters" style="margin-top:.6rem">' + q.tags.map(t => '<span class="tag">#' + esc(t) + '</span>').join("") + '</div>' : '') +
+    '</div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">答案与解析</h3>' +
+      '<div style="font-weight:700;color:var(--ok);margin-bottom:.4rem">参考答案：' + esc(ans) + '</div>' +
+      (q.explanation ? '<div class="muted" style="line-height:1.7">' + rich(q.explanation) + '</div>' : '<div class="muted small">这道题没有解析</div>') +
+    '</div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .6rem;font-size:.95rem">我的学习记录</h3>' +
+      '<div class="field"><label class="label">个人难度</label><div class="filters">' +
+        [["","未设置"],["easy","简单"],["medium","中等"],["hard","困难"]].map(o => '<span class="chip' + (st.difficulty === o[0] ? ' on' : '') + '" data-diff="' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">我的笔记（自动保存，不修改原解析）</label>' +
+        '<textarea class="textarea" id="q-note" placeholder="写下自己的理解、易错点…" style="min-height:6rem">' + esc(st.note || "") + '</textarea>' +
+        (st.updatedAt ? '<div class="hint">最近修改：' + fmtDateShort(Date.parse(st.updatedAt) || Date.now()) + '</div>' : '') + '</div>' +
+      '<div class="field"><label class="label">专题夹（可同时加入多个）</label><div class="filters">' +
+        (activeCollections().length ? activeCollections().map(c => '<span class="chip' + (cols.includes(c.id) ? ' on' : '') + '" data-col="' + c.id + '">' + esc(c.name) + '</span>').join("") : '<span class="muted small">还没有专题，可在「题库 → 专题夹」新建</span>') + '</div></div>' +
+      '<div class="field"><label class="label">间隔复习</label>' +
+        (rs ? '<div class="alert info"><span class="ai">🔁</span><div>' + (rs.lastReviewedAt ? '上次评价 ' + reviewRatingLabel(rs.lastRating) + ' · 间隔 ' + rs.intervalDays + ' 天 · 下次 ' + fmtDateShort(Date.parse(rs.nextReviewAt) || Date.now()) : '已加入复习队列，尚未评价') + '</div></div>' : '<div class="hint">任何题目都可以加入复习，不要求先做错；删除错题不会影响复习状态。</div>') +
+      '</div>' +
+      '<div class="btn-group">' +
+        (rs ? '<button class="btn d s" id="q-unreview">移出复习</button>' : '<button class="btn p s" id="q-addrev">➕ 加入复习</button>') +
+        (rs && isReviewDue(rs) ? '<button class="btn s" id="q-gorev">▶ 现在复习</button>' : '') +
+      '</div>' +
+    '</div>';
+  const $ = s => $view.querySelector(s);
+  $("[data-back]").onclick = () => history.length > 1 ? history.back() : go("home");
+  $("[data-fav]").onclick = () => { toggleFavWeb(ref); go("qdetail", { ref }) };
+  $("[data-ai]").onclick = () => openAIChat(q, { label: "题目 · " + p.title, question: q.question, userAnswer: "", answerText: ans });
+  $view.querySelectorAll("[data-diff]").forEach(el => el.onclick = () => { setDifficultyWeb(ref, el.dataset.diff); go("qdetail", { ref }) });
+  $("#q-note").onchange = e => { setNoteWeb(ref, e.target.value); toast("笔记已保存", "ok") };
+  $view.querySelectorAll("[data-col]").forEach(el => el.onclick = () => { toggleCollection(ref, el.dataset.col); go("qdetail", { ref }) });
+  if($("#q-addrev")) $("#q-addrev").onclick = () => { addToReviewWeb(ref); toast("已加入复习队列", "ok"); go("qdetail", { ref }) };
+  if($("#q-unreview")) $("#q-unreview").onclick = async () => {
+    const ok = await confirmBox({ title:"移出复习", text:"将同时清除这道题的复习历史，确定？", okText:"移出", danger:true });
+    if(!ok) return; removeFromReviewWeb(ref); toast("已移出复习", "ok"); go("qdetail", { ref });
+  };
+  if($("#q-gorev")) $("#q-gorev").onclick = () => startReviewWeb([ref], "单题复习");
+};
+
+ROUTES.collections = function(){
+  const items = searchItemsWeb();
+  const cols = activeCollections();
+  const cardHtml = cols.map(c => {
+    const refs = new Set(collectionRefs(c.id));
+    const inside = items.filter(it => refs.has(it.ref));
+    const done = inside.filter(it => it.timesDone > 0);
+    const rate = done.length ? done.reduce((n,it) => n + it.correctRate, 0) / done.length : 0;
+    return '<div class="card pad" style="margin-bottom:.6rem" data-col="' + c.id + '">' +
+      '<div class="between"><div><b>' + esc(c.name) + '</b><span class="badge gray" style="margin-left:.4rem">' + inside.length + ' 题</span></div>' +
+      '<div class="row" style="gap:.3rem"><button class="btn s g" data-cedit="' + c.id + '">编辑</button><button class="btn d s" data-cdel="' + c.id + '">删除</button></div></div>' +
+      (c.description ? '<div class="muted small" style="margin-top:.3rem">' + esc(c.description) + '</div>' : '') +
+      '<div class="muted small" style="margin-top:.35rem">已做 ' + done.length + ' 题 · 平均正确率 ' + Math.round(rate * 100) + '%</div>' +
+      '<div class="btn-group" style="margin-top:.5rem"><button class="btn p s" data-cprac="' + c.id + '">▶ 练习本专题</button></div>' +
+    '</div>';
+  }).join("");
+  $view.innerHTML =
+    '<div class="between" style="margin-bottom:.7rem"><span class="muted small">一题可同时属于多个专题；删除专题不删除题目与笔记。</span>' +
+      '<button class="btn p s" id="col-new">＋ 新建专题</button></div>' +
+    (cols.length ? cardHtml : emptyBox("📁", "还没有专题", "新建一个专题，把搜索到或做错的题收进来", '<button class="btn p" id="col-new2">新建专题</button>'));
+  const create = async () => {
+    const name = await promptBox({ title:"新建专题", placeholder:"如：考试重点" });
+    if(!name) return;
+    const desc = await promptBox({ title:"专题说明（可选）", placeholder:"这个专题收纳什么题" });
+    createCollection(name, desc || "", "orange"); toast("已新建专题", "ok"); go("collections");
+  };
+  if($("#col-new")) $("#col-new").onclick = create;
+  if($("#col-new2")) $("#col-new2").onclick = create;
+  $view.querySelectorAll("[data-cedit]").forEach(b => b.onclick = async e => {
+    e.stopPropagation(); const id = b.dataset.cedit; const c = DB.study.collections.find(x => x.id === id); if(!c) return;
+    const name = await promptBox({ title:"编辑专题名称", value:c.name });
+    if(!name) return;
+    const desc = await promptBox({ title:"编辑专题说明", value:c.description || "" });
+    updateCollection(id, name, desc || "", c.color); toast("已保存", "ok"); go("collections");
+  });
+  $view.querySelectorAll("[data-cdel]").forEach(b => b.onclick = async e => {
+    e.stopPropagation(); const id = b.dataset.cdel; const c = DB.study.collections.find(x => x.id === id);
+    const ok = await confirmBox({ title:"删除专题？", text:"只删除专题与成员关系，原始题目、收藏、笔记与复习状态都会保留。", okText:"删除", danger:true });
+    if(!ok) return; deleteCollection(id); toast("已删除专题", "ok"); go("collections");
+  });
+  $view.querySelectorAll("[data-cprac]").forEach(b => b.onclick = e => {
+    e.stopPropagation(); const id = b.dataset.cprac; const c = activeCollections().find(x => x.id === id); if(!c) return;
+    const refs = new Set(collectionRefs(id));
+    const inside = items.filter(it => refs.has(it.ref));
+    const built = buildPracticeWeb(inside, "collection", {}, id, "专题练习 · " + c.name, 0, "original", "practice");
+    if(!built){ toast("专题里还没有题目", "warn"); return }
+    startBuiltPracticeWeb(built);
+  });
+  $view.querySelectorAll("[data-col]").forEach(el => el.onclick = () => go("collection", { id: el.dataset.col }));
+};
+
+ROUTES.collection = function(params){
+  const id = params.id || "";
+  const c = activeCollections().find(x => x.id === id);
+  if(!c){ $view.innerHTML = emptyBox("📁", "专题不存在", "可能已被删除", '<button class="btn p" onclick="go(\'collections\')">返回专题夹</button>'); return }
+  const refs = new Set(collectionRefs(id));
+  const items = searchItemsWeb().filter(it => refs.has(it.ref));
+  const done = items.filter(it => it.timesDone > 0);
+  const rate = done.length ? done.reduce((n,it) => n + it.correctRate, 0) / done.length : 0;
+  $view.innerHTML =
+    '<div class="row" style="margin-bottom:.7rem"><button class="btn s g" id="c-back">← 专题夹</button><span class="grow"></span>' +
+      '<button class="btn s g" id="c-edit">编辑</button><button class="btn d s" id="c-del">删除</button></div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><h2 style="margin:0 0 .3rem;font-size:1.1rem">' + esc(c.name) + '</h2>' +
+      (c.description ? '<div class="muted small" style="margin-bottom:.5rem">' + esc(c.description) + '</div>' : '') +
+      '<div class="stat-grid" style="margin-bottom:.7rem"><div class="stat p"><div class="stat-v">' + items.length + '</div><div class="stat-l">题目</div></div>' +
+      '<div class="stat"><div class="stat-v">' + done.length + '</div><div class="stat-l">已做</div></div>' +
+      '<div class="stat ok"><div class="stat-v">' + Math.round(rate * 100) + '%</div><div class="stat-l">平均正确率</div></div></div>' +
+      '<button class="btn p" id="c-prac"' + (items.length ? '' : ' disabled') + '>▶ 练习本专题</button></div>' +
+    (items.length ? items.map(it => '<div class="card pad" style="margin-bottom:.6rem" data-ref="' + esc(it.ref) + '">' +
+      '<div class="between" style="gap:.5rem"><div style="flex:1;min-width:0"><div class="li-t clamp2">' + plain(it.question.question, 140) + '</div>' +
+      '<div class="filters" style="margin-top:.35rem"><span class="badge ' + it.question.type + '">' + typeName(it.question.type) + '</span>' +
+      (it.isFavorite ? '<span class="tag">已收藏</span>' : '') + (it.hasWrong ? '<span class="tag">错 ' + it.wrongCount + '</span>' : '') + '</div>' +
+      '<div class="muted small" style="margin-top:.25rem">' + esc(it.paperTitle) + ' · ' + (it.timesDone ? '正确率 ' + Math.round(it.correctRate*100) + '%' : '未做过') + '</div></div>' +
+      '<button class="btn s g" data-rm="' + esc(it.ref) + '">移出</button></div></div>').join("")
+      : emptyBox("📭", "专题里还没有题目", "在搜索页或题目详情里把题目加入这个专题"));
+  const $ = s => $view.querySelector(s);
+  $("#c-back").onclick = () => go("collections");
+  $("#c-edit").onclick = async () => {
+    const name = await promptBox({ title:"编辑专题名称", value:c.name }); if(!name) return;
+    const desc = await promptBox({ title:"编辑专题说明", value:c.description || "" });
+    updateCollection(id, name, desc || "", c.color); toast("已保存", "ok"); go("collection", { id });
+  };
+  $("#c-del").onclick = async () => {
+    const ok = await confirmBox({ title:"删除专题？", text:"只删除专题与成员关系，原始题目与个人数据都会保留。", okText:"删除", danger:true });
+    if(!ok) return; deleteCollection(id); toast("已删除专题", "ok"); go("collections");
+  };
+  $("#c-prac").onclick = () => {
+    const built = buildPracticeWeb(items, "collection", {}, id, "专题练习 · " + c.name, 0, "original", "practice");
+    if(!built){ toast("专题里还没有题目", "warn"); return }
+    startBuiltPracticeWeb(built);
+  };
+  $view.querySelectorAll("[data-rm]").forEach(b => b.onclick = e => {
+    e.stopPropagation(); removeFromCollection(b.dataset.rm, id); toast("已从专题移除", "ok"); go("collection", { id });
+  });
+  $view.querySelectorAll("[data-ref]").forEach(el => el.onclick = () => go("qdetail", { ref: el.dataset.ref }));
+};
+
+ROUTES.review = function(){
+  const snap = dailySnapshotWeb();
+  const states = Object.keys(DB.study.reviewStates).map(ref => ({ ref, st:DB.study.reviewStates[ref], hit:refQuestionWeb(ref) })).filter(x => x.hit);
+  const due = states.filter(x => isReviewDue(x.st)).sort((a,b) => (isReviewOverdue(b.st) ? 1 : 0) - (isReviewOverdue(a.st) ? 1 : 0) || (Date.parse(a.st.nextReviewAt)||0) - (Date.parse(b.st.nextReviewAt)||0));
+  const upcoming = states.filter(x => !isReviewDue(x.st)).sort((a,b) => (Date.parse(a.st.nextReviewAt)||0) - (Date.parse(b.st.nextReviewAt)||0)).slice(0, 10);
+  const events = (DB.study.reviewEvents || []).slice().sort((a,b) => (Date.parse(b.reviewedAt)||0) - (Date.parse(a.reviewedAt)||0)).slice(0, 30);
+  const label = ref => { const h = refQuestionWeb(ref); return h ? plain(h.question.question, 46) : ref };
+  $view.innerHTML =
+    '<div class="hero"><h2>间隔复习</h2><p>按记忆情况安排下次复习：先主动回忆，再看答案与解析，最后评价记得怎么样。</p>' +
+      '<div class="hs"><div><b>' + due.length + '</b><span>待复习</span></div><div><b>' + snap.overdueRefs.length + '</b><span>已逾期</span></div>' +
+      '<div><b>' + (snap.record.reviewedCount || 0) + '</b><span>今日已复习</span></div><div><b>' + snap.streakDays + '</b><span>连续天数</span></div></div></div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><div class="btn-group">' +
+      '<button class="btn p" id="rv-start"' + (due.length ? '' : ' disabled') + '>▶ 开始今日复习' + (due.length ? '（' + due.length + '）' : '') + '</button>' +
+      '<button class="btn" id="rv-addwrong">➕ 未掌握错题加入复习</button>' +
+      '<button class="btn g" id="rv-plan">⚙️ 学习计划</button></div>' +
+      (due.length ? '<div class="hint" style="margin-top:.5rem">到期题目 ' + due.length + ' 道' + (snap.overdueRefs.length ? '，其中逾期 ' + snap.overdueRefs.length + ' 道' : '') + '；每日复习上限 ' + snap.record.date + ' 计划。</div>' : '<div class="hint" style="margin-top:.5rem">今天没有到期复习，可以提前看看已排期的题，或把错题 / 收藏题加入复习。</div>') + '</div>' +
+    '<div class="section-title"><span class="bar"></span>到期题目 <span class="badge gray">' + due.length + '</span></div>' +
+    (due.length ? '<div id="rv-due">' + due.slice(0, 12).map(x => '<div class="card pad" style="margin-bottom:.5rem" data-rref="' + esc(x.ref) + '">' +
+      '<div class="between"><div style="flex:1;min-width:0"><div class="clamp2">' + plain(x.hit.question.question, 90) + '</div>' +
+      '<div class="muted small" style="margin-top:.25rem">' + esc(x.hit.paper.title) + ' · ' + (isReviewOverdue(x.st) ? '已逾期' : '今天到期') + ' · 上次 ' + reviewRatingLabel(x.st.lastRating || "") + '</div></div>' +
+      '<button class="btn s p" data-rgo="' + esc(x.ref) + '">复习</button></div></div>').join("") + '</div>' : '') +
+    (upcoming.length ? '<div class="section-title"><span class="bar"></span>已排期</div>' + '<div>' + upcoming.map(x => '<div class="card pad" style="margin-bottom:.5rem" data-rref="' + esc(x.ref) + '">' +
+      '<div class="between"><div style="flex:1;min-width:0"><div class="clamp2">' + plain(x.hit.question.question, 80) + '</div>' +
+      '<div class="muted small" style="margin-top:.25rem">' + esc(x.hit.paper.title) + ' · 下次 ' + fmtDateShort(Date.parse(x.st.nextReviewAt) || Date.now()) + ' · 间隔 ' + x.st.intervalDays + ' 天</div></div>' +
+      '<span class="badge gray">已排期</span></div></div>').join("") + '</div>' : '') +
+    '<div class="section-title"><span class="bar"></span>复习历史 <span class="badge gray">' + (DB.study.reviewEvents || []).length + '</span></div>' +
+    (events.length ? events.map(e => '<div class="card pad" style="margin-bottom:.5rem"><div class="between"><div style="flex:1;min-width:0">' +
+      '<div class="clamp2">' + esc(label(e.questionRef)) + '</div>' +
+      '<div class="muted small" style="margin-top:.25rem">' + fmtDateShort(Date.parse(e.reviewedAt) || Date.now()) + ' · 间隔 ' + (e.prevIntervalDays || 0) + ' → ' + (e.newIntervalDays || 0) + ' 天 · 阶段 ' + (e.prevStage || 0) + ' → ' + (e.newStage || 0) + '</div></div>' +
+      '<span class="badge ' + (e.rating === "again" ? "bad" : (e.rating === "hard" ? "warn" : (e.rating === "easy" ? "ok" : "p"))) + '">' + reviewRatingLabel(e.rating) + '</span></div></div>').join("")
+      : '<div class="muted small" style="padding:.6rem 0">还没有复习记录</div>');
+  const $ = s => $view.querySelector(s);
+  $("#rv-start").onclick = () => startReviewWeb(due.map(x => x.ref), "今日复习");
+  $("#rv-plan").onclick = () => go("plan");
+  $("#rv-addwrong").onclick = () => {
+    let added = 0;
+    (DB.wrong || []).forEach(w => { if(w.mastered) return; const ref = qref(w.paperId || "", (w.question && w.question.id) || ""); if(!DB.study.reviewStates[ref]){ DB.study.reviewStates[ref] = freshReviewState(ref, true); added++ } });
+    saveDB(true); toast(added ? "已把 " + added + " 道未掌握错题加入复习" : "未掌握错题都已在复习队列中", "ok"); go("review");
+  };
+  $view.querySelectorAll("[data-rgo]").forEach(b => b.onclick = e => { e.stopPropagation(); startReviewWeb([b.dataset.rgo], "单题复习") });
+  $view.querySelectorAll("[data-rref]").forEach(el => el.onclick = () => go("qdetail", { ref: el.dataset.rref }));
+};
+
+let RS_STATE = null;
+ROUTES.reviewSession = function(params){
+  let refs = [];
+  try{ refs = JSON.parse(params.refs || "[]") }catch(e){ refs = [] }
+  const key = (params.title || "") + "|" + refs.join(",");
+  if(!RS_STATE || RS_STATE.key !== key) RS_STATE = { key, refs, index:0, revealed:false, selected:[], doneCount:0, finished:false };
+  const st = RS_STATE;
+  if(!refs.length || st.index >= refs.length) st.finished = true;
+  const hit = st.finished ? null : refQuestionWeb(refs[st.index]);
+  if(!hit && !st.finished){ st.finished = true }
+  const rerender = () => render();
+  if(st.finished){
+    $view.innerHTML = '<div class="card pad" style="text-align:center;padding:2rem 1rem"><div style="font-size:2.2rem">✅</div>' +
+      '<h2 style="margin:.5rem 0">' + (st.doneCount ? "本次复习完成" : "没有可复习的题目") + '</h2>' +
+      '<p class="muted">' + (st.doneCount ? "共评价 " + st.doneCount + " 道题，新的复习时间已按评价排好。" : "到期题目可能已复习，或原试卷已被删除。") + '</p>' +
+      '<div class="btn-group" style="justify-content:center"><button class="btn p" id="rs-done">返回复习</button></div></div>';
+    $view.querySelector("#rs-done").onclick = () => { RS_STATE = null; go("review") };
+    return;
+  }
+  const p = hit.paper, q = hit.question;
+  const cur = st.index;
+  let optsHtml = "";
+  if(q.type === "single" || q.type === "multi" || q.type === "judge"){
+    const opts = q.type === "judge" ? [{ k:"A", v:"true", t:"正确" }, { k:"B", v:"false", t:"错误" }] : (q.options || []).map((t,i) => ({ k:LETTERS[i], v:LETTERS[i], t:String(t) }));
+    optsHtml = '<div class="opts">' + opts.map(o => '<button type="button" class="opt' + (q.type === "multi" ? " multi" : "") + (st.selected.includes(o.k) ? " sel" : "") + '" data-opt="' + o.k + '">' +
+      '<span class="k">' + o.k + '</span><span class="ot">' + rich(o.t) + '</span></button>').join("") + '</div>' +
+      '<div class="hint" style="margin-top:.4rem">可点选自测；也可以直接回忆后看答案。</div>';
+  } else {
+    optsHtml = '<div class="hint">填空题 / 简答题：先在草稿或心里作答，再查看参考答案。</div>';
+  }
+  let html = '<div class="row" style="margin-bottom:.7rem"><button class="btn s g" id="rs-exit">✕ 退出复习</button><span class="grow"></span><span class="badge p">第 ' + (cur + 1) + ' / ' + refs.length + ' 题</span></div>' +
+    '<div class="progress" style="margin-bottom:.8rem"><i style="width:' + Math.round(cur / Math.max(1, refs.length) * 100) + '%"></i></div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><div class="filters" style="margin-bottom:.4rem"><span class="badge ' + q.type + '">' + typeName(q.type) + '</span>' +
+      (isReviewOverdue(DB.study.reviewStates[refs[cur]]) ? '<span class="badge warn">已逾期</span>' : '') + '</div>' +
+      '<div class="muted small" style="margin-bottom:.4rem">' + esc(p.title) + '</div>' +
+      '<div style="line-height:1.75">' + rich(q.question) + '</div>' + optsHtml +
+      (q.tags && q.tags.length ? '<div class="filters" style="margin-top:.5rem">' + q.tags.map(t => '<span class="tag">#' + esc(t) + '</span>').join("") + '</div>' : '') +
+    '</div>';
+  if(!st.revealed){
+    html += '<div class="card pad" style="text-align:center"><button class="btn p l" id="rs-reveal">👁 显示答案与解析</button></div>';
+  } else {
+    html += '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .4rem;font-size:.95rem">参考答案</h3>' +
+      '<div style="font-weight:700;color:var(--ok);margin-bottom:.4rem">' + esc(displayAnswer(q)) + '</div>' +
+      (q.explanation ? '<div class="muted" style="line-height:1.7">' + rich(q.explanation) + '</div>' : '') + '</div>' +
+      '<div class="card pad"><h3 style="margin:0 0 .6rem;font-size:.95rem">这次记得怎么样？</h3><div class="grid g2">' +
+      [["again","忘记","完全不会，10 分钟后再来"],["hard","困难","很困难，间隔小幅增长"],["good","一般","基本记得，正常延长"],["easy","简单","非常熟悉，大幅延长"]].map(o =>
+        '<button class="btn ' + (o[0] === "again" ? "d" : (o[0] === "easy" ? "p" : "")) + '" data-rate="' + o[0] + '" style="flex-direction:column;gap:.15rem;padding:.8rem .5rem">' +
+        '<b>' + o[1] + '</b><span class="muted small" style="font-weight:400">' + o[2] + '</span></button>').join("") +
+      '</div><div class="hint" style="margin-top:.5rem">评价只影响这道题的下次复习时间，不会修改原题或错题集。</div></div>';
+  }
+  $view.innerHTML = html;
+  const $ = s => $view.querySelector(s);
+  $("#rs-exit").onclick = () => { RS_STATE = null; go("review") };
+  $view.querySelectorAll("[data-opt]").forEach(b => b.onclick = () => {
+    const k = b.dataset.opt;
+    if(q.type === "multi"){ const i = st.selected.indexOf(k); if(i >= 0) st.selected.splice(i,1); else st.selected.push(k); st.selected.sort() }
+    else st.selected = [k];
+    rerender();
+  });
+  if($("#rs-reveal")) $("#rs-reveal").onclick = () => { st.revealed = true; rerender() };
+  $view.querySelectorAll("[data-rate]").forEach(b => b.onclick = () => {
+    let correct = null;
+    if(st.selected.length && (q.type === "single" || q.type === "multi" || q.type === "judge")){
+      const ua = st.selected.join("");
+      const g = gradeOne(q, ua);
+      correct = g.correct === true;
+    }
+    reviewQuestionWeb(refs[st.index], b.dataset.rate, correct);
+    st.doneCount++;
+    st.index++;
+    st.revealed = false;
+    st.selected = [];
+    if(st.index >= refs.length) st.finished = true;
+    rerender();
+  });
+};
+
+ROUTES.plan = function(){
+  const plan = DB.study.dailyPlan || defaultDailyPlan();
+  const snap = dailySnapshotWeb();
+  const wdNames = ["一","二","三","四","五","六","日"];
+  $view.innerHTML =
+    '<div class="card pad" style="margin-bottom:.9rem"><h2 style="margin:0 0 .4rem;font-size:1.05rem">每日学习计划</h2>' +
+      '<div class="stat-grid"><div class="stat p"><div class="stat-v">' + Math.max(snap.record.uniqueQuestionCount || 0, snap.record.reviewedCount || 0) + '/' + snap.target + '</div><div class="stat-l">今日进度</div></div>' +
+      '<div class="stat warn"><div class="stat-v">' + snap.dueRefs.length + '</div><div class="stat-l">待复习</div></div>' +
+      '<div class="stat"><div class="stat-v">' + snap.newRefs.length + '</div><div class="stat-l">新题</div></div>' +
+      '<div class="stat ok"><div class="stat-v">' + snap.streakDays + '</div><div class="stat-l">连续天数</div></div></div></div>' +
+    '<div class="card pad" style="margin-bottom:.9rem">' +
+      '<div class="switch-row"><div class="sw-txt"><b>启用每日计划</b><span>按学习日生成今日任务</span></div><input type="checkbox" id="pl-enabled"' + (plan.enabled ? ' checked' : '') + '></div>' +
+      '<div class="field"><label class="label">每日题量（题）</label><input class="input" type="number" id="pl-target" min="1" max="300" value="' + (plan.dailyQuestionTarget || 30) + '"></div>' +
+      '<div class="field"><label class="label">每日学习时间（分钟）</label><input class="input" type="number" id="pl-min" min="1" max="300" value="' + (plan.dailyMinuteTarget || 20) + '"></div>' +
+      '<div class="field"><label class="label">每日新题上限</label><input class="input" type="number" id="pl-new" min="0" max="300" value="' + (plan.newQuestionLimit || 15) + '"></div>' +
+      '<div class="field"><label class="label">每日复习上限</label><input class="input" type="number" id="pl-review" min="1" max="300" value="' + (plan.reviewLimit || 50) + '"></div>' +
+      '<div class="field"><label class="label">考试日期（可选，yyyy-MM-dd）</label><input class="input" id="pl-exam" placeholder="2026-06-07" value="' + esc(plan.examDate || "") + '"></div>' +
+      '<div class="field"><label class="label">每周学习日</label><div class="filters" id="pl-days">' +
+        wdNames.map((n,i) => '<span class="chip' + ((plan.weekdays || []).includes(i+1) ? ' on' : '') + '" data-day="' + (i+1) + '">周' + n + '</span>').join("") + '</div></div>' +
+      '<button class="btn p" id="pl-save">保存学习计划</button>' +
+      '<div class="hint" style="margin-top:.5rem">每日任务按「逾期复习 → 当天到期复习 → 未掌握错题 → 从未做过的新题」动态生成；同一道题当天重复作答 / 复习只计一次。</div>' +
+    '</div>';
+  const $ = s => $view.querySelector(s);
+  $("#pl-save").onclick = () => {
+    const p = DB.study.dailyPlan || defaultDailyPlan();
+    p.enabled = $("#pl-enabled").checked;
+    p.dailyQuestionTarget = Math.max(1, toNum($("#pl-target").value, 30));
+    p.dailyMinuteTarget = Math.max(1, toNum($("#pl-min").value, 20));
+    p.newQuestionLimit = Math.max(0, toNum($("#pl-new").value, 15));
+    p.reviewLimit = Math.max(1, toNum($("#pl-review").value, 50));
+    p.examDate = String($("#pl-exam").value || "").trim();
+    p.weekdays = Array.from($view.querySelectorAll("#pl-days .chip.on")).map(el => +el.dataset.day);
+    if(!p.weekdays.length) p.weekdays = [1,2,3,4,5,6,7];
+    p.updatedAt = isoNow(); DB.study.dailyPlan = p; saveDB(true); toast("学习计划已保存", "ok"); go("plan");
+  };
+  $view.querySelectorAll("#pl-days .chip").forEach(el => el.onclick = () => el.classList.toggle("on"));
+};
+
+let BQ = { source:"all", collectionId:"", query:{ keyword:"", paperId:"", subject:"", types:[], tags:[], difficulty:[], wrongState:"", doneState:"" }, limit:20, order:"original", mode:"practice" };
+ROUTES.builder = function(){
+  const subjects = uniq(DB.papers.map(p => p.subject || "").filter(Boolean)).sort();
+  const tags = allTags();
+  const cols = activeCollections();
+  const items = searchFilterWeb(searchItemsWeb(), BQ.query, null).filter(it => {
+    if(BQ.source === "wrong") return it.hasWrong;
+    if(BQ.source === "favorite") return it.isFavorite;
+    if(BQ.source === "collection") return collectionRefs(BQ.collectionId).includes(it.ref);
+    return true;
+  });
+  const will = BQ.limit > 0 ? Math.min(BQ.limit, items.length) : items.length;
+  $view.innerHTML =
+    '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">练习来源</h3><div class="filters">' +
+      [["all","全部题库"],["wrong","错题"],["favorite","收藏"],["collection","专题"]].map(o => '<span class="chip' + (BQ.source === o[0] ? ' on' : '') + '" data-bsrc="' + o[0] + '">' + o[1] + '</span>').join("") + '</div>' +
+      (BQ.source === "collection" ? '<div class="filters" style="margin-top:.5rem">' + (cols.length ? cols.map(c => '<span class="chip' + (BQ.collectionId === c.id ? ' on' : '') + '" data-bcol="' + c.id + '">' + esc(c.name) + '</span>').join("") : '<span class="muted small">还没有专题</span>') + '</div>' : '') +
+    '</div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">筛选条件</h3>' +
+      '<div class="field"><label class="label">关键词</label><input class="input" id="bq-kw" placeholder="题干 / 答案 / 解析 / 标签" value="' + esc(BQ.query.keyword || "") + '"></div>' +
+      '<div class="grid g2"><div class="field"><label class="label">科目</label><select class="input" id="bq-subj"><option value="">全部科目</option>' +
+        subjects.map(s => '<option value="' + esc(s) + '"' + (BQ.query.subject === s ? ' selected' : '') + '>' + esc(s) + '</option>').join("") + '</select></div>' +
+      '<div class="field"><label class="label">试卷</label><select class="input" id="bq-paper"><option value="">全部试卷</option>' +
+        DB.papers.map(p => '<option value="' + esc(p.id) + '"' + (BQ.query.paperId === p.id ? ' selected' : '') + '>' + esc(p.title || "") + '</option>').join("") + '</select></div></div>' +
+      '<div class="field"><label class="label">题型（可多选）</label><div class="filters">' +
+        TYPE_ORDER.map(t => '<span class="chip' + (BQ.query.types.includes(t) ? ' on' : '') + '" data-bm="types:' + t + '">' + typeName(t) + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">个人难度</label><div class="filters">' +
+        [["easy","简单"],["medium","中等"],["hard","困难"],["unset","未设置"]].map(o => '<span class="chip' + (BQ.query.difficulty.includes(o[0]) ? ' on' : '') + '" data-bm="difficulty:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      (tags.length ? '<div class="field"><label class="label">标签（命中任一）</label><div class="filters">' +
+        tags.map(t => '<span class="chip' + (BQ.query.tags.includes(t) ? ' on' : '') + '" data-bm="tags:' + esc(t) + '">' + esc(t) + '</span>').join("") + '</div></div>' : '') +
+      '<div class="field"><label class="label">错题状态</label><div class="filters">' +
+        [["","全部"],["wrong","错过"],["unmastered","未掌握"],["mastered","已掌握"]].map(o => '<span class="chip' + (BQ.query.wrongState === o[0] ? ' on' : '') + '" data-bs="wrongState:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">做题状态</label><div class="filters">' +
+        [["","全部"],["undone","未做过"],["done","做过"],["wrong","做错"],["correct","做对"]].map(o => '<span class="chip' + (BQ.query.doneState === o[0] ? ' on' : '') + '" data-bs="doneState:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
+    '</div>' +
+    '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">组卷设置</h3>' +
+      '<div class="field"><label class="label">题目数量（0 = 全部）</label><input class="input" type="number" id="bq-limit" min="0" max="300" value="' + BQ.limit + '"></div>' +
+      '<div class="field"><label class="label">题目顺序</label><div class="seg" id="bq-order">' +
+        [["original","顺序"],["random","随机"],["weak","薄弱优先"]].map(o => '<button data-o="' + o[0] + '"' + (BQ.order === o[0] ? ' class="on"' : '') + '>' + o[1] + '</button>').join("") + '</div></div>' +
+      '<div class="field"><label class="label">答题模式</label><div class="seg" id="bq-mode">' +
+        [["practice","练习"],["exam","考试"]].map(o => '<button data-m="' + o[0] + '"' + (BQ.mode === o[0] ? ' class="on"' : '') + '>' + o[1] + '</button>').join("") + '</div></div>' +
+    '</div>' +
+    '<div class="sticky-act"><span class="muted small">将生成 <b>' + will + '</b> 题</span><span class="grow"></span>' +
+      '<button class="btn p" id="bq-go"' + (will ? '' : ' disabled') + '>生成并开始 →</button></div>';
+  const $ = s => $view.querySelector(s);
+  const syncFields = () => {
+    BQ.query.keyword = ($("#bq-kw") || {}).value || BQ.query.keyword || "";
+    if($("#bq-subj")) BQ.query.subject = $("#bq-subj").value;
+    if($("#bq-paper")) BQ.query.paperId = $("#bq-paper").value;
+    if($("#bq-limit")) BQ.limit = Math.max(0, toNum($("#bq-limit").value, 20));
+  };
+  const rerender = () => { syncFields(); go("builder") };
+  $view.querySelectorAll("[data-bsrc]").forEach(el => el.onclick = () => { BQ.source = el.dataset.bsrc; if(BQ.source === "collection" && !BQ.collectionId) BQ.collectionId = cols[0] ? cols[0].id : ""; rerender() });
+  $view.querySelectorAll("[data-bcol]").forEach(el => el.onclick = () => { BQ.collectionId = el.dataset.bcol; rerender() });
+  $view.querySelectorAll("[data-bm]").forEach(el => el.onclick = () => { const [k,v] = el.dataset.bm.split(/:(.*)/s); const list = BQ.query[k]; const i = list.indexOf(v); if(i>=0) list.splice(i,1); else list.push(v); rerender() });
+  $view.querySelectorAll("[data-bs]").forEach(el => el.onclick = () => { const [k,v] = el.dataset.bs.split(/:(.*)/s); BQ.query[k] = BQ.query[k] === v ? "" : v; rerender() });
+  $view.querySelectorAll("#bq-order button").forEach(b => b.onclick = () => { BQ.order = b.dataset.o; rerender() });
+  $view.querySelectorAll("#bq-mode button").forEach(b => b.onclick = () => { BQ.mode = b.dataset.m; rerender() });
+  if($("#bq-subj")) $("#bq-subj").onchange = rerender;
+  if($("#bq-paper")) $("#bq-paper").onchange = rerender;
+  if($("#bq-kw")) $("#bq-kw").onchange = rerender;
+  $("#bq-go").onclick = () => {
+    syncFields();
+    const filtered = searchFilterWeb(searchItemsWeb(), BQ.query, null).filter(it => {
+      if(BQ.source === "wrong") return it.hasWrong;
+      if(BQ.source === "favorite") return it.isFavorite;
+      if(BQ.source === "collection") return collectionRefs(BQ.collectionId).includes(it.ref);
+      return true;
+    });
+    const kind = BQ.source === "all" ? (BQ.order === "random" && !BQ.query.keyword ? "random" : "filtered") : BQ.source;
+    const titleMap = { wrong:"错题重练", favorite:"收藏练习", collection:"专题练习", filtered:"专项练习", random:"随机练习" };
+    const built = buildPracticeWeb(filtered, kind, BQ.query, BQ.collectionId, titleMap[kind] || "专项练习", BQ.limit, BQ.order, BQ.mode);
+    if(!built){ toast("当前条件下没有题目，放宽筛选试试", "warn"); return }
+    startBuiltPracticeWeb(built);
+  };
+};
+
+/* 学习数据云端合并（与原生 StudyMerge 同一策略） */
+function studyMergeState(a, b){
+  if(!a) return Object.assign({}, b);
+  const ua = Date.parse(a.updatedAt) || 0, ub = Date.parse(b.updatedAt) || 0;
+  const m = Object.assign({}, ub > ua ? b : a);
+  if(ua === ub){
+    m.isFavorite = !!(a.isFavorite || b.isFavorite);
+    if(a.note && b.note && a.note !== b.note) m.note = a.note + "\n\n【冲突副本】\n" + b.note;
+    else if(!m.note) m.note = a.note || b.note || "";
+  }
+  const created = [a.createdAt, b.createdAt].filter(Boolean).sort();
+  m.createdAt = created[0] || m.createdAt || isoNow();
+  const upd = [a.updatedAt, b.updatedAt].filter(Boolean).sort();
+  m.updatedAt = upd[upd.length-1] || m.updatedAt || isoNow();
+  m.id = m.id || a.id || b.id; m.paperId = m.paperId || a.paperId || b.paperId || ""; m.questionId = m.questionId || a.questionId || b.questionId || "";
+  return m;
+}
+function studyMergeCollections(localArr, remoteArr){
+  const out = (localArr || []).map(c => Object.assign({}, c)); let changed = false;
+  (remoteArr || []).forEach(r => {
+    if(!r || !r.id) return;
+    const i = out.findIndex(c => c.id === r.id);
+    if(i < 0){ out.push(Object.assign({}, r)); changed = true; return }
+    const l = out[i], ul = Date.parse(l.updatedAt) || 0, ur = Date.parse(r.updatedAt) || 0;
+    if(ur > ul || (ur === ul && r.deletedAt && !l.deletedAt)){ out[i] = Object.assign({}, r); changed = true }
+  });
+  return { list:out, changed };
+}
+function studyMergeItems(localObj, remoteArr){
+  const out = {}; Object.keys(localObj || {}).forEach(k => { out[k] = Object.assign({}, localObj[k]) }); let changed = false;
+  (remoteArr || []).forEach(r => {
+    if(!r) return;
+    const key = r.id || (r.collectionId + "|" + r.questionRef); if(!key) return;
+    const l = out[key];
+    if(!l){ out[key] = Object.assign({}, r, { id:key }); changed = true; return }
+    const ul = Date.parse(l.updatedAt) || 0, ur = Date.parse(r.updatedAt) || 0;
+    if(ur > ul || (ur === ul && r.deletedAt && !l.deletedAt)){ out[key] = Object.assign({}, r, { id:key }); changed = true }
+  });
+  return { items:out, changed };
+}
+function sameReviewState(a, b){
+  if(!a || !b) return false;
+  return a.stage === b.stage && a.repetitions === b.repetitions && a.intervalDays === b.intervalDays
+    && a.easeFactor === b.easeFactor && a.lastReviewedAt === b.lastReviewedAt && a.nextReviewAt === b.nextReviewAt
+    && a.lastRating === b.lastRating && a.lapseCount === b.lapseCount && a.updatedAt === b.updatedAt;
+}
+function studyMergeReview(localStates, localEvents, remoteStatesArr, remoteEventsArr){
+  const byId = {}; (localEvents || []).forEach(e => { if(e && e.id) byId[e.id] = e }); let changed = false;
+  (remoteEventsArr || []).forEach(e => { if(e && e.id && !byId[e.id]){ byId[e.id] = e; changed = true } });
+  const events = Object.values(byId).sort((a,b) => (Date.parse(a.reviewedAt)||0) - (Date.parse(b.reviewedAt)||0) || String(a.id).localeCompare(String(b.id)));
+  const states = Object.assign({}, localStates || {});
+  (remoteStatesArr || []).forEach(rs => {
+    if(!rs || !rs.questionRef) return;
+    const ls = states[rs.questionRef];
+    if(!ls){ states[rs.questionRef] = Object.assign({}, rs); changed = true; return }
+    if((Date.parse(rs.updatedAt) || 0) > (Date.parse(ls.updatedAt) || 0)){ states[rs.questionRef] = Object.assign({}, rs); changed = true }
+  });
+  const byRef = {}; events.forEach(e => { (byRef[e.questionRef] = byRef[e.questionRef] || []).push(e) });
+  Object.keys(byRef).forEach(ref => {
+    const replayed = replayReviewEvents(byRef[ref]);
+    if(replayed && !sameReviewState(states[ref], replayed)){ states[ref] = replayed; changed = true }
+  });
+  return { events, states, changed };
+}
+function studyMergeDaily(a, b){
+  if(!a) return Object.assign({}, b);
+  const m = Object.assign({}, (Date.parse(a.updatedAt) || 0) >= (Date.parse(b.updatedAt) || 0) ? a : b);
+  const refs = Array.from(new Set([].concat(a.refs || [], b.refs || []))).sort();
+  const rrefs = Array.from(new Set([].concat(a.reviewRefs || [], b.reviewRefs || []))).sort();
+  m.refs = refs; m.reviewRefs = rrefs;
+  m.reviewedCount = Math.max(a.reviewedCount || 0, b.reviewedCount || 0, rrefs.length);
+  m.newQuestionCount = Math.max(a.newQuestionCount || 0, b.newQuestionCount || 0);
+  m.practiceCount = Math.max(a.practiceCount || 0, b.practiceCount || 0);
+  m.answerCount = Math.max(a.answerCount || 0, b.answerCount || 0);
+  m.usedSeconds = Math.max(a.usedSeconds || 0, b.usedSeconds || 0);
+  m.uniqueQuestionCount = Math.max(a.uniqueQuestionCount || 0, b.uniqueQuestionCount || 0, refs.length);
+  m.completed = !!(a.completed || b.completed);
+  m.completedAt = (Date.parse(a.completedAt) || 0) >= (Date.parse(b.completedAt) || 0) ? (a.completedAt || "") : (b.completedAt || "");
+  m.updatedAt = String(a.updatedAt || "") >= String(b.updatedAt || "") ? a.updatedAt : b.updatedAt;
+  return m;
+}
+function studyMergePlan(localPlan, remotePlan){
+  if(!remotePlan) return localPlan;
+  return (Date.parse(remotePlan.updatedAt) || 0) > (Date.parse(localPlan.updatedAt) || 0) ? Object.assign({}, remotePlan) : localPlan;
+}
+
 /* ========== 8. 首页 ========== */
 ROUTES.home = function(){
   const st = bankStats();
+  const snap = dailySnapshotWeb();
   const papers = DB.papers.slice().reverse();
   $view.innerHTML =
     '<div class="hero">' +
@@ -1599,6 +2699,31 @@ ROUTES.home = function(){
         '<div><b>' + st.attempts + '</b><span>做题次数</span></div>' +
         '<div><b>' + (st.avg || 0) + '%</b><span>平均得分率</span></div>' +
         '<div><b>' + st.wrong + '</b><span>错题</span></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card pad" id="daily-home" style="margin-bottom:1rem">' +
+      '<div class="between" style="margin-bottom:.6rem"><h3 style="margin:0;font-size:.98rem">🎯 今日学习 · ' + esc(snap.date) + '</h3>' +
+        (snap.examDaysLeft !== null ? '<span class="badge ' + (snap.examDaysLeft >= 0 ? 'p' : 'bad') + '">' + (snap.examDaysLeft >= 0 ? '距考试 ' + snap.examDaysLeft + ' 天' : '考试已过') + '</span>' : '') + '</div>' +
+      '<div class="stat-grid" style="margin-bottom:.6rem">' +
+        '<div class="stat p"><div class="stat-v">' + Math.max(snap.record.uniqueQuestionCount || 0, snap.record.reviewedCount || 0) + '/' + snap.target + '</div><div class="stat-l">今日进度</div></div>' +
+        '<div class="stat warn"><div class="stat-v">' + snap.dueRefs.length + '</div><div class="stat-l">待复习</div></div>' +
+        '<div class="stat"><div class="stat-v">' + snap.newRefs.length + '</div><div class="stat-l">新题</div></div>' +
+        '<div class="stat ok"><div class="stat-v">' + snap.streakDays + '</div><div class="stat-l">连续天数</div></div>' +
+      '</div>' +
+      '<div class="progress" style="margin-bottom:.7rem"><i style="width:' + Math.min(100, Math.round((Math.max(snap.record.uniqueQuestionCount || 0, snap.record.reviewedCount || 0) / Math.max(1, snap.target)) * 100)) + '%"></i></div>' +
+      '<div class="btn-group">' +
+        '<button class="btn p s" id="home-review"' + (snap.dueRefs.length ? '' : ' disabled') + '>▶ 开始今日复习' + (snap.dueRefs.length ? '（' + snap.dueRefs.length + '）' : '') + '</button>' +
+        '<button class="btn s" id="home-new"' + ((snap.newRefs.length + snap.weakRefs.length) ? '' : ' disabled') + '>✨ 新题练习</button>' +
+        '<button class="btn s g" id="home-random">🎲 随机 20 题</button>' +
+        '<button class="btn s g" id="home-plan">⚙️ 学习计划</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card pad" style="margin-bottom:1rem">' +
+      '<div class="row" style="gap:.5rem;flex-wrap:wrap">' +
+        '<button class="btn g s" id="btn-go-search">🔍 搜索整个题库</button>' +
+        '<button class="btn g s" id="btn-go-fav">⭐ 收藏夹</button>' +
+        '<button class="btn g s" id="btn-go-cols">📁 专题夹</button>' +
+        '<button class="btn g s" id="btn-go-builder">🎯 专项练习</button>' +
       '</div>' +
     '</div>' +
     '<div class="card pad" style="margin-bottom:1rem">' +
@@ -1675,6 +2800,14 @@ ROUTES.home = function(){
   renderList("");
   const sInput = document.getElementById("q-search");
   sInput.oninput = () => renderList(sInput.value.trim());
+  document.getElementById("home-review").onclick = () => startReviewWeb(snap.dueRefs, "今日复习");
+  document.getElementById("home-new").onclick = () => startDailyNewWeb();
+  document.getElementById("home-random").onclick = () => startRandomPracticeWeb();
+  document.getElementById("home-plan").onclick = () => go("plan");
+  document.getElementById("btn-go-search").onclick = () => go("search");
+  document.getElementById("btn-go-fav").onclick = () => go("search", { fav:"1" });
+  document.getElementById("btn-go-cols").onclick = () => go("collections");
+  document.getElementById("btn-go-builder").onclick = () => go("builder");
 
   const $drop = document.getElementById("drop"), $file = document.getElementById("file-in");
   $drop.onclick = () => $file.click();
@@ -2226,7 +3359,8 @@ function startQuiz(o){
     instant:o.mode === "practice" && !!cfg("practice.instantFeedback"),
     durationSec:o.durationSec || 0,
     startAt:now(), endAt:o.durationSec ? now() + o.durationSec * 1000 : 0,
-    tabSwitch:0, copyBlocked:0, submitted:false, sourceWrong:!!o.sourceWrong
+    tabSwitch:0, copyBlocked:0, submitted:false, sourceWrong:!!o.sourceWrong,
+    source: o.source || (o.paper ? { kind:"paper", filters:{ paperIds:[o.paper.id], subjects:(o.paper.subject ? [o.paper.subject] : []), types:[], tags:[], difficulty:[] }, questionRefs:qs.map(q => qref(o.paper.id, q.id)), collectionId:"" } : null)
   };
   Quiz.s = s; Quiz.active = true;
   go("quiz");
@@ -2249,7 +3383,8 @@ Quiz.saveDraft = function(){
       id:s.id, paperId:s.paperId, paperTitle:s.paperTitle, mode:s.mode, title:s.title,
       questions:s.questions, answers:s.answers, flags:s.flags, locked:s.locked, instantRes:s.instantRes,
       idx:s.idx, layout:s.layout, instant:s.instant, durationSec:s.durationSec,
-      startAt:s.startAt, endAt:s.endAt, tabSwitch:s.tabSwitch, copyBlocked:s.copyBlocked, sourceWrong:s.sourceWrong
+      startAt:s.startAt, endAt:s.endAt, tabSwitch:s.tabSwitch, copyBlocked:s.copyBlocked, sourceWrong:s.sourceWrong,
+      source:s.source || null
     }));
   }catch(e){}
 };
@@ -2791,20 +3926,31 @@ Quiz.submit = async function(opt){
   const res = gradePaper(s.questions.map(stripDisplay), answers);
   await aiReviewPaper(s.questions, answers, res);
   const usedSec = Math.round(((s.endAt ? Math.min(s.endAt, Date.now()) : Date.now()) - s.startAt)/1000);
+  const originRefs = (s.source && Array.isArray(s.source.questionRefs) && s.source.questionRefs.length === s.questions.length)
+    ? s.source.questionRefs
+    : s.questions.map(q => qref(s.paperId, q._originQuestionId || q.id));
   const record = {
     id:s.id, paperId:s.paperId, paperTitle:s.paperTitle, mode:s.mode, title:s.title,
+    subject:(s.source && s.source.filters && Array.isArray(s.source.filters.subjects) && s.source.filters.subjects[0]) || ((findPaper(s.paperId) || {}).subject || ""),
     startAt:s.startAt, endTime:now(), usedSec, durationSec:s.durationSec,
     fullScore:res.fullScore, gotScore:res.gotScore, autoFull:res.autoFull, autoGot:res.autoGot,
     pending:res.pending, correctCount:res.correctCount, wrongCount:res.wrongCount,
     tabSwitch:s.tabSwitch, copyBlocked:s.copyBlocked, sourceWrong:!!s.sourceWrong,
     force:!!opt.force, reason:opt.reason || "",
-    items:res.details.map((d,i) => ({
-      q:Object.assign({}, stripDisplay(s.questions[i]), { options:(stripDisplay(s.questions[i]).options || []).slice() }),
-      opts:(s.questions[i]._opts ? s.questions[i]._opts.map(o => Object.assign({}, o)) : null),
-      userAnswer:answers[i] === undefined ? "" : answers[i],
-      r:d
-    }))
+    source: s.source || null,
+    items:res.details.map((d,i) => {
+      const rawQ = stripDisplay(s.questions[i]);
+      const qcopy = Object.assign({}, rawQ, { options:(rawQ.options || []).slice() });
+      delete qcopy._originPaperId; delete qcopy._originQuestionId;
+      return {
+        q:qcopy,
+        opts:(s.questions[i]._opts ? s.questions[i]._opts.map(o => Object.assign({}, o)) : null),
+        userAnswer:answers[i] === undefined ? "" : answers[i],
+        r:d
+      };
+    })
   };
+  recordDailyPracticeWeb(originRefs, usedSec);
   DB.records.push(record);
   while(DB.records.length > 60) DB.records.shift();
   DB.stats.totalAttempts = (DB.stats.totalAttempts || 0) + 1;
@@ -2812,7 +3958,7 @@ Quiz.submit = async function(opt){
   let collected = 0;
   if(cfg("wrong.autoCollect")){
     res.details.forEach((d,i) => {
-      if(d.correct === false && !s.sourceWrong){ if(addWrongItem(s.questions[i], answers[i], d, s)) collected++ }
+      if(d.correct === false && !s.sourceWrong){ if(addWrongItem(s.questions[i], answers[i], d, s, originRefs[i])) collected++ }
     });
   }
   saveDB(true);
@@ -2824,17 +3970,25 @@ Quiz.submit = async function(opt){
 function wrongKey(q, paperId){
   return (paperId || "") + "|" + (q.id || "") + "|" + String(q.question || "").replace(/\s+/g,"").slice(0,60);
 }
-function addWrongItem(q, userAnswer, d, s){
+function addWrongItem(q, userAnswer, d, s, originRef){
   const qo = stripDisplay(q);
-  const baseKey = wrongKey(qo, s ? s.paperId : "");
+  delete qo._originPaperId; delete qo._originQuestionId;
+  let originPaperId = (s && s.paperId) || "";
+  let originQid = qo.id || "";
+  const pr = parseQRef(originRef);
+  if(pr){ originPaperId = pr.paperId; originQid = pr.questionId }
+  else if(q._originPaperId){ originPaperId = q._originPaperId; originQid = q._originQuestionId || originQid }
+  qo.id = originQid;
+  const baseKey = wrongKey(qo, originPaperId);
   const dedupe = cfg("wrong.dedupe") !== false;
   const key = dedupe ? baseKey : baseKey + "@" + now();
   const it = dedupe ? DB.wrong.find(w => w.key === baseKey) : null;
+  const paperTitle = (findPaper(originPaperId) || {}).title || (s ? s.paperTitle : "手动添加");
   const payload = {
     type:qo.type, tags:qo.tags || [], question:qo,
     userAnswer:(userAnswer === undefined || userAnswer === null) ? "" : userAnswer,
     answer:qo.answer, got:d ? d.got : 0, full:d ? d.full : toNum(qo.score,5),
-    lastAt:now(), mastered:false
+    lastAt:now(), updatedAt:isoNow(), mastered:false
   };
   if(it){
     it.wrongCount = (it.wrongCount || 1) + 1;
@@ -2842,7 +3996,7 @@ function addWrongItem(q, userAnswer, d, s){
     return false;
   }
   DB.wrong.unshift(Object.assign({
-    id:uid("w"), key, paperId:s ? s.paperId : "", paperTitle:s ? s.paperTitle : "手动添加",
+    id:uid("w"), key, paperId:originPaperId, paperTitle:paperTitle,
     wrongCount:1, firstAt:now(), source:s ? "auto" : "manual"
   }, payload));
   const max = toNum(cfg("wrong.maxItems"), 1000);
@@ -3222,7 +4376,7 @@ ROUTES.wrong = function(){
     if(!list.length){ toast("当前没有可标记的错题","warn"); return }
     const ok = await confirmBox({ title:"标记已掌握", text:"将当前筛选出的 " + list.length + " 道错题标记为「已掌握」，之后默认不再出现在列表中。继续？", okText:"标记" });
     if(!ok) return;
-    list.forEach(w => w.mastered = true); saveDB(true); toast("已标记 " + list.length + " 题为已掌握","ok"); go("wrong");
+    list.forEach(w => { w.mastered = true; w.updatedAt = isoNow() }); saveDB(true); toast("已标记 " + list.length + " 题为已掌握","ok"); go("wrong");
   };
   document.getElementById("wb-clear").onclick = async () => {
     const n = DB.wrong.filter(w => w.mastered).length;
@@ -3385,11 +4539,11 @@ function retryOneWrong(w){
           '<div class="ans-line"><span class="you">你的答案：<b>' + esc(r.userDisplay) + '</b></span><span class="right-a">正确答案：<b>' + esc(r.answerDisplay) + '</b></span></div>' +
           (q.explanation ? '<div style="margin-top:.4rem"><b>📖 解析</b>' + rich(q.explanation) + '</div>' : "") + '</div>';
         if(r.correct){
-          w.mastered = true; w.lastAt = now();
+          w.mastered = true; w.lastAt = now(); w.updatedAt = isoNow();
           saveDB(true); toast("答对了，已标记为「已掌握」🎉","ok");
           setTimeout(() => { close(); if(CUR.route === "wrong") go("wrong") }, 1400);
         } else {
-          w.wrongCount = (w.wrongCount||1) + 1; w.mastered = false; w.lastAt = now(); w.userAnswer = ua;
+          w.wrongCount = (w.wrongCount||1) + 1; w.mastered = false; w.lastAt = now(); w.updatedAt = isoNow(); w.userAnswer = ua;
           saveDB(true);
         }
       };
@@ -3460,7 +4614,7 @@ function wrongEditor(w){
           const ex = DB.wrong.find(x => x.key === key);
           const item = { id:uid("w"), key, paperId:"", paperTitle:"手动添加", type:nq.type, tags:nq.tags,
             question:nq, userAnswer:"", answer:nq.answer, got:0, full:nq.score,
-            wrongCount:1, firstAt:now(), lastAt:now(), mastered:false, source:"manual" };
+            wrongCount:1, firstAt:now(), lastAt:now(), updatedAt:isoNow(), mastered:false, source:"manual" };
           if(ex) Object.assign(ex, { question:nq, answer:nq.answer, type:nq.type, tags:nq.tags });
           else DB.wrong.unshift(item);
         } else {
@@ -3480,15 +4634,26 @@ ROUTES.records = function(){
   if(REC.mode !== "all") list = list.filter(r => r.mode === REC.mode);
   if(REC.kw){ const k = REC.kw.toLowerCase(); list = list.filter(r => String(r.title||r.paperTitle).toLowerCase().includes(k)) }
   const st = bankStats();
+  const uqVals = Object.values(DB.study.userQuestionStates || {});
+  const favN = uqVals.filter(x => x && x.isFavorite).length;
+  const noteN = uqVals.filter(x => x && String(x.note || "").trim()).length;
+  const revN = Object.keys(DB.study.reviewStates || {}).length;
+  const colN = activeCollections().length;
   $view.innerHTML =
     '<div class="section-title"><span class="bar"></span>做题记录 <span class="badge gray">' + (DB.records||[]).length + '</span>' +
       '<span class="grow"></span><button class="btn s g" id="rc-ex">⬇️ 导出全部</button>' +
       '<button class="btn s d" id="rc-clear">清空</button></div>' +
-    '<div class="stat-grid" style="margin-bottom:.9rem">' +
+    '<div class="stat-grid" style="margin-bottom:.6rem">' +
       '<div class="stat p"><div class="stat-v">' + st.attempts + '</div><div class="stat-l">总做题次数</div></div>' +
       '<div class="stat"><div class="stat-v">' + st.avg + '%</div><div class="stat-l">平均得分率</div></div>' +
       '<div class="stat ok"><div class="stat-v">' + (DB.records||[]).filter(r=>r.fullScore && r.gotScore/r.fullScore>=0.6).length + '</div><div class="stat-l">及格次数</div></div>' +
       '<div class="stat warn"><div class="stat-v">' + st.wrong + '</div><div class="stat-l">错题本存量</div></div>' +
+    '</div>' +
+    '<div class="stat-grid" style="margin-bottom:.9rem">' +
+      '<div class="stat p"><div class="stat-v">' + favN + '</div><div class="stat-l">收藏</div></div>' +
+      '<div class="stat"><div class="stat-v">' + noteN + '</div><div class="stat-l">有笔记</div></div>' +
+      '<div class="stat warn"><div class="stat-v">' + revN + '</div><div class="stat-l">复习中</div></div>' +
+      '<div class="stat ok"><div class="stat-v">' + colN + '</div><div class="stat-l">专题</div></div>' +
     '</div>' +
     '<div class="toolbar"><input class="input" id="rc-kw" placeholder="🔍 搜索试卷名" value="' + esc(REC.kw) + '" style="max-width:16rem">' +
       '<div class="seg" id="rc-seg"><button data-m="all" class="' + (REC.mode==="all"?"on":"") + '">全部</button>' +
@@ -3632,6 +4797,16 @@ ROUTES.settings = function(){
   ];
   $view.innerHTML =
     '<div class="section-title"><span class="bar"></span>设置</div>' +
+    '<div class="card pad" style="margin-bottom:1rem"><h3 style="margin:0 0 .6rem;font-size:.95rem">📚 学习与复习</h3>' +
+      '<div class="btn-group">' +
+        '<button class="btn s g" id="set-plan">🎯 每日学习计划</button>' +
+        '<button class="btn s g" id="set-review">🔁 复习中心</button>' +
+        '<button class="btn s g" id="set-cols">📁 专题夹</button>' +
+        '<button class="btn s g" id="set-builder">🧩 专项练习</button>' +
+      '</div>' +
+      '<div class="switch-row" style="margin-top:.6rem"><div class="sw-txt"><b>保存最近搜索</b><span>只保存在本机，可随时关闭</span></div>' +
+      '<label class="switch"><input type="checkbox" id="set-sh"' + (cfg("studySearchHistory") !== false ? " checked" : "") + '><span class="sl"></span></label></div>' +
+    '</div>' +
     '<div class="card pad" style="margin-bottom:1rem"><h3 style="margin:0 0 .7rem;font-size:.95rem">🎨 外观主题</h3>' +
       '<div class="theme-grid">' + THEMES.map(t =>
         '<button class="theme-btn' + (S().theme===t.id?" on":"") + '" data-th="' + t.id + '"><span class="sw">' +
@@ -3673,6 +4848,11 @@ ROUTES.settings = function(){
   fs.oninput = () => { setCfg("fontSize", fs.value); applyTheme(); fs.previousElementSibling && 0;
     document.querySelector("#fs").parentElement.querySelector(".sw-txt span").textContent = "当前 " + fs.value + "px，适配手机 / 平板 / 电脑"; };
   document.getElementById("rm").onchange = e => { setCfg("reduceMotion", e.target.checked); applyTheme() };
+  document.getElementById("set-plan").onclick = () => go("plan");
+  document.getElementById("set-review").onclick = () => go("review");
+  document.getElementById("set-cols").onclick = () => go("collections");
+  document.getElementById("set-builder").onclick = () => go("builder");
+  document.getElementById("set-sh").onchange = e => { setCfg("studySearchHistory", e.target.checked); toast(e.target.checked ? "已开启最近搜索" : "已关闭最近搜索", "ok") };
   $view.querySelectorAll(".card.pad").forEach(c => bindCfg(c, p => { if(p.indexOf("sync.") === 0 || p === "theme") rerenderSettings(); }));
   bindSyncCard();
   bindVaultCard();
@@ -4257,6 +5437,15 @@ function cloudTree(){
   const byType = {};
   DB.wrong.forEach(w => { const t = (w.question && w.question.type) || "single"; (byType[t] = byType[t] || []).push(w); });
   Object.keys(byType).forEach(t => puts.push(["wrong/by-type/" + t + ".json", JSON.stringify({ type:t, items:byType[t] }, null, 2)]));
+  // 学习数据独立放 study/：旧客户端不会重写这些文件，避免收藏 / 笔记 / 复习被覆盖。
+  const st = DB.study || defaultStudy();
+  puts.push(["study/user-question-states.json", JSON.stringify(Object.values(st.userQuestionStates || {}).sort((a,b) => String(a.id).localeCompare(String(b.id))), null, 2)]);
+  puts.push(["study/collections.json", JSON.stringify(st.collections || [], null, 2)]);
+  puts.push(["study/collection-items.json", JSON.stringify(Object.values(st.collectionItems || {}).sort((a,b) => String(a.id).localeCompare(String(b.id))), null, 2)]);
+  puts.push(["study/review-states.json", JSON.stringify(Object.values(st.reviewStates || {}).sort((a,b) => String(a.questionRef).localeCompare(String(b.questionRef))), null, 2)]);
+  puts.push(["study/review-events.json", JSON.stringify(st.reviewEvents || [], null, 2)]);
+  puts.push(["study/daily-plan.json", JSON.stringify(st.dailyPlan || defaultDailyPlan(), null, 2)]);
+  puts.push(["study/daily-records.json", JSON.stringify(Object.values(st.dailyRecords || {}).sort((a,b) => String(a.date).localeCompare(String(b.date))), null, 2)]);
   return puts;
 }
 async function syncUpload(manual){
@@ -4300,9 +5489,43 @@ async function syncDownload(manual){
         else { if(w.mastered && !loc.mastered) loc.mastered = true; if((w.wrongCount || 0) > (loc.wrongCount || 0)) loc.wrongCount = w.wrongCount; }
       });
     }
-    if(addedP || addedW) saveDB(true);
-    if(manual) toast(cloudLabel() + " 合并完成：新增 " + addedP + " 套试卷 / " + addedW + " 条错题", "ok");
-    return { addedP:addedP, addedW:addedW };
+    let studyChanged = false;
+    const st = DB.study || (DB.study = defaultStudy());
+    const readJSONCloud = async (path) => { try{ const raw = await Cloud.read(path); return raw ? JSON.parse(raw) : null }catch(e){ return null } };
+    const rUQ = await readJSONCloud("study/user-question-states.json");
+    if(Array.isArray(rUQ)){
+      rUQ.forEach(r => {
+        if(!r || !r.id) return;
+        const m = studyMergeState(st.userQuestionStates[r.id], r);
+        if(JSON.stringify(m) !== JSON.stringify(st.userQuestionStates[r.id])){ st.userQuestionStates[r.id] = m; studyChanged = true }
+      });
+    }
+    const rCols = await readJSONCloud("study/collections.json");
+    if(Array.isArray(rCols)){ const r = studyMergeCollections(st.collections, rCols); if(r.changed){ st.collections = r.list; studyChanged = true } }
+    const rItems = await readJSONCloud("study/collection-items.json");
+    if(Array.isArray(rItems)){ const r = studyMergeItems(st.collectionItems, rItems); if(r.changed){ st.collectionItems = r.items; studyChanged = true } }
+    const rRS = await readJSONCloud("study/review-states.json");
+    const rRE = await readJSONCloud("study/review-events.json");
+    if(Array.isArray(rRS) || Array.isArray(rRE)){
+      const r = studyMergeReview(st.reviewStates, st.reviewEvents, Array.isArray(rRS) ? rRS : [], Array.isArray(rRE) ? rRE : []);
+      if(r.changed){ st.reviewStates = r.states; st.reviewEvents = r.events; studyChanged = true }
+    }
+    const rPlan = await readJSONCloud("study/daily-plan.json");
+    if(rPlan && typeof rPlan === "object"){
+      const mergedPlan = studyMergePlan(st.dailyPlan || defaultDailyPlan(), rPlan);
+      if((mergedPlan.updatedAt || "") !== ((st.dailyPlan || {}).updatedAt || "")){ st.dailyPlan = mergedPlan; studyChanged = true }
+    }
+    const rDaily = await readJSONCloud("study/daily-records.json");
+    if(Array.isArray(rDaily)){
+      rDaily.forEach(r => {
+        if(!r || !r.date) return;
+        const m = studyMergeDaily(st.dailyRecords[r.date], r);
+        if(JSON.stringify(m) !== JSON.stringify(st.dailyRecords[r.date])){ st.dailyRecords[r.date] = m; studyChanged = true }
+      });
+    }
+    if(addedP || addedW || studyChanged) saveDB(true);
+    if(manual) toast(cloudLabel() + " 合并完成：新增 " + addedP + " 套试卷 / " + addedW + " 条错题" + (studyChanged ? " / 学习数据已合并" : ""), "ok");
+    return { addedP:addedP, addedW:addedW, studyChanged:studyChanged };
   }catch(e){ if(manual) toast(cloudLabel() + " 下载失败：" + e.message, "bad", 5200); return null; }
 }
 async function syncTest(){
