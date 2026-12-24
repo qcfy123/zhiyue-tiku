@@ -244,12 +244,17 @@ enum QuestionSearchEngine {
         return out
     }
 
-    /// 把关键词命中的片段加粗（原生端用 AttributedString）。
-    static func highlighted(_ text: String, keyword: String) -> AttributedString {
+    struct HighlightSegment: Equatable {
+        let text: String
+        let hit: Bool
+    }
+
+    /// 把文本按关键词命中切成片段，原生端用 Text 拼接成命中加粗的效果。
+    static func highlightSegments(_ text: String, keyword: String) -> [HighlightSegment] {
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let tokens = kw.split(whereSeparator: { $0.isWhitespace }).map(String.init).filter { !$0.isEmpty }
-        guard !tokens.isEmpty else { return AttributedString(text) }
-        var out = AttributedString()
+        guard !tokens.isEmpty else { return [HighlightSegment(text: text, hit: false)] }
+        var out: [HighlightSegment] = []
         var rest = text
         while !rest.isEmpty {
             var best: Range<String.Index>?
@@ -259,15 +264,13 @@ enum QuestionSearchEngine {
                 }
             }
             guard let hit = best else {
-                out += AttributedString(rest)
+                out.append(HighlightSegment(text: rest, hit: false))
                 break
             }
             if hit.lowerBound > rest.startIndex {
-                out += AttributedString(String(rest[rest.startIndex..<hit.lowerBound]))
+                out.append(HighlightSegment(text: String(rest[rest.startIndex..<hit.lowerBound]), hit: false))
             }
-            var seg = AttributedString(String(rest[hit]))
-            seg.inlinePresentationIntent = .stronglyEmphasized
-            out += seg
+            out.append(HighlightSegment(text: String(rest[hit]), hit: true))
             rest = String(rest[hit.upperBound...])
         }
         return out
@@ -417,8 +420,8 @@ enum DailyPlanService {
             if $0.next != $1.next { return $0.next < $1.next }
             return $0.ref < $1.ref
         }
-        let overdueRefs = dueList.filter { $0.overdue }.map(\.ref)
-        let dueRefs = Array(dueList.prefix(max(1, plan.reviewLimit))).map(\.ref)
+        let overdueRefs = dueList.filter { $0.overdue }.map { $0.ref }
+        let dueRefs = Array(dueList.prefix(max(1, plan.reviewLimit))).map { $0.ref }
 
         // 做过的题（任意一次记录里出现过）。
         var doneRefs = Set<String>()

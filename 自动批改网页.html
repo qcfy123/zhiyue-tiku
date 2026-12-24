@@ -2253,7 +2253,7 @@ ROUTES.qdetail = function(params){
       '</div>' +
     '</div>';
   const $ = s => $view.querySelector(s);
-  $("[data-back]").onclick = () => history.length > 1 ? history.back() : go("home");
+  $("[data-back]").onclick = () => go("home");
   $("[data-fav]").onclick = () => { toggleFavWeb(ref); go("qdetail", { ref }) };
   $("[data-ai]").onclick = () => openAIChat(q, { label: "题目 · " + p.title, question: q.question, userAnswer: "", answerText: ans });
   $view.querySelectorAll("[data-diff]").forEach(el => el.onclick = () => { setDifficultyWeb(ref, el.dataset.diff); go("qdetail", { ref }) });
@@ -2287,6 +2287,7 @@ ROUTES.collections = function(){
     '<div class="between" style="margin-bottom:.7rem"><span class="muted small">一题可同时属于多个专题；删除专题不删除题目与笔记。</span>' +
       '<button class="btn p s" id="col-new">＋ 新建专题</button></div>' +
     (cols.length ? cardHtml : emptyBox("📁", "还没有专题", "新建一个专题，把搜索到或做错的题收进来", '<button class="btn p" id="col-new2">新建专题</button>'));
+  const $ = s => $view.querySelector(s);
   const create = async () => {
     const name = await promptBox({ title:"新建专题", placeholder:"如：考试重点" });
     if(!name) return;
@@ -3978,6 +3979,7 @@ function addWrongItem(q, userAnswer, d, s, originRef){
   const pr = parseQRef(originRef);
   if(pr){ originPaperId = pr.paperId; originQid = pr.questionId }
   else if(q._originPaperId){ originPaperId = q._originPaperId; originQid = q._originQuestionId || originQid }
+  else if(String(originQid).includes(":")){ const p2 = parseQRef(originQid); if(p2){ originPaperId = p2.paperId; originQid = p2.questionId } }
   qo.id = originQid;
   const baseKey = wrongKey(qo, originPaperId);
   const dedupe = cfg("wrong.dedupe") !== false;
@@ -5402,7 +5404,7 @@ const Cloud = {
   async ensure(){
     const m = cloudMode();
     if(m === "file") throw new Error("当前浏览器只能导入导出，无法直接写 iCloud");
-    await this.mkdir("papers"); await this.mkdir("wrong"); await this.mkdir("wrong/by-type");
+    await this.mkdir("papers"); await this.mkdir("wrong"); await this.mkdir("wrong/by-type"); await this.mkdir("study");
     return true;
   }
 };

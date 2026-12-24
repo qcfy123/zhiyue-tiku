@@ -267,7 +267,7 @@ struct WebDAVClient {
         return String(data: body, encoding: .utf8)
     }
 
-    /// 逐层建目录：root（可能多级）、papers、wrong、wrong/by-type、records、chats、attempts。
+    /// 逐层建目录：root（可能多级）、papers、wrong、wrong/by-type、records、chats、attempts、study。
     /// 必须自上而下逐级创建并验证：父目录不存在时 MKCOL 子目录会被服务端 409 拒绝。
     func ensureDirs() async throws {
         // root 可能是 "a/b" 这样的多级路径：用空 root 的副本从第一级开始建。
@@ -278,7 +278,7 @@ struct WebDAVClient {
             prefix += (prefix.isEmpty ? "" : "/") + seg
             try await up.mkcol(prefix)
         }
-        for dir in ["papers", "wrong", "wrong/by-type", "records", "chats", "attempts"] {
+        for dir in ["papers", "wrong", "wrong/by-type", "records", "chats", "attempts", "study"] {
             try await mkcol(dir)
         }
     }
