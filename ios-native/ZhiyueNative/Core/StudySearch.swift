@@ -452,7 +452,8 @@ enum DailyPlanService {
             }
             for w in sortedWrong {
                 let ref = QuestionRef.make(w.paperId, w.question.id)
-                guard existing.contains(ref), !blocked.contains(ref), !newRefs.contains(ref) else { continue }
+                guard existing.contains(ref), !blocked.contains(ref), !newRefs.contains(ref),
+                      !weakRefs.contains(ref) else { continue }
                 weakRefs.append(ref)
                 if weakRefs.count >= remainAfterNew { break }
             }
