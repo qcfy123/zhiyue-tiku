@@ -268,11 +268,10 @@ struct DocumentImportView: View {
         reparseXlsx()
     }
 
-    private func handlePick(_ res: Result<[URL], Error>) {
+    private func handlePick(_ res: Result<URL, Error>) {
         switch res {
         case .failure(let e): message = "选择文件失败：" + e.localizedDescription
-        case .success(let urls):
-            guard let url = urls.first else { return }
+        case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url) else { message = "读取文件失败"; return }

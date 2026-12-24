@@ -258,16 +258,21 @@ struct KnowledgeDetailView: View {
                 GlassTag(text: statusLabel(m.status), tone: statusTone(m.status))
             }
             GlassProgressBar(value: m.mastery, total: 1)
-            Text("正确率 " + String(format: "%.0f%%", m.accuracy * 100) + " · 复习表现 "
-                 + String(format: "%.0f%%", m.reviewScore * 100) + " · 覆盖 "
-                 + String(format: "%.0f%%", m.coverage * 100) + " · 样本 " + String(m.sampleCount) + " 题 · 遗忘风险 "
-                 + String(format: "%.0f%%", m.risk * 100))
+            Text(masteryCaption(m))
                 .font(.caption2).foregroundColor(.secondary)
             if m.sampleCount < 5 {
                 Text("样本不足 5 道题，暂不判定掌握程度").font(.caption2).foregroundColor(.orange)
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading).glassCard(14)
+    }
+
+    private func masteryCaption(_ m: KnowledgeMastery) -> String {
+        let acc = String(format: "%.0f%%", m.accuracy * 100)
+        let review = String(format: "%.0f%%", m.reviewScore * 100)
+        let coverage = String(format: "%.0f%%", m.coverage * 100)
+        let risk = String(format: "%.0f%%", m.risk * 100)
+        return "正确率 \(acc) · 复习表现 \(review) · 覆盖 \(coverage) · 样本 \(m.sampleCount) 题 · 遗忘风险 \(risk)"
     }
 
     private func statusLabel(_ s: String) -> String {

@@ -91,8 +91,7 @@ struct BackupView: View {
                                         Spacer()
                                         Text(String(rec.size / 1024) + " KB").font(.caption2).foregroundColor(.secondary)
                                     }
-                                    Text(Clock.display(rec.createdAt) + " · " + String(rec.counts.papers) + " 套卷 · "
-                                         + String(rec.counts.assets) + " 资源")
+                                    Text(historySummary(rec))
                                         .font(.caption2).foregroundColor(.secondary)
                                     HStack(spacing: 8) {
                                         GlassSmallButton(title: "恢复", icon: "arrow.counterclockwise") {
@@ -163,6 +162,13 @@ struct BackupView: View {
         } message: {
             Text("将用「" + pendingImportName + "」替换当前试卷、错题、记录、学习数据与图片资源；校验失败时不会修改现有数据。")
         }
+    }
+
+    private func historySummary(_ rec: BackupRecord) -> String {
+        let date = Clock.display(rec.createdAt)
+        let papers = String(rec.counts.papers)
+        let assets = String(rec.counts.assets)
+        return "\(date) · \(papers) 套卷 · \(assets) 资源"
     }
 
     private func makeBackup() {
