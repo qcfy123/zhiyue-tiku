@@ -2075,6 +2075,14 @@ function sqPracticeFilter(){
     difficulty:SQ.difficulty.slice(), favorite:SQ.favorite === "yes" ? "favorite" : (SQ.favorite === "no" ? "notFavorite" : ""),
     wrongState:SQ.wrongState, reviewState:SQ.reviewState, doneState:SQ.doneState, keyword:SQ.keyword };
 }
+function practiceFiltersWeb(q){
+  q = q || {};
+  return { paperIds: q.paperId ? [q.paperId] : [], subjects: q.subject ? [q.subject] : [],
+    types: (q.types || []).slice(), tags: (q.tags || []).slice(), difficulty: (q.difficulty || []).slice(),
+    favorite: q.favorite === "yes" ? "favorite" : (q.favorite === "no" ? "notFavorite" : (q.favorite || "")),
+    wrongState: q.wrongState || "", reviewState: q.reviewState || "", doneState: q.doneState || "",
+    keyword: q.keyword || "" };
+}
 function sqHasFilters(){
   return !!(SQ.paperId || SQ.subject || SQ.types.length || SQ.tags.length || SQ.difficulty.length || SQ.favorite || SQ.wrongState || SQ.reviewState || SQ.doneState || SQ.accuracy || SQ.recent);
 }
@@ -2090,7 +2098,7 @@ ROUTES.search = function(params){
   const tags = allTags();
   const activeFilters = sqHasFilters();
   let html = '<div class="card pad" style="margin-bottom:.9rem">' +
-    '<div class="row" style="gap:.4rem"><input class="input" id="sq-kw" placeholder="搜索题干 / 选项 / 答案 / 解析 / 标签 / 试卷 / 笔记" value="' + esc(SQ.keyword) + '" style="flex:1">' +
+    '<div class="row" style="gap:.4rem"><input class="input" id="sq-kw" aria-label="搜索题库" placeholder="搜索题干 / 选项 / 答案 / 解析 / 标签 / 试卷 / 笔记" value="' + esc(SQ.keyword) + '" style="flex:1">' +
     '<button class="btn p s" id="sq-go">搜索</button></div>' +
     '<div class="filters" style="margin-top:.6rem">' +
       (SQ.favOnly ? '' : '<span class="chip' + (SQ.favorite === "yes" ? ' on' : '') + '" data-qf="favorite:yes">★ 已收藏</span>') +
@@ -2156,8 +2164,8 @@ ROUTES.search = function(params){
         (it.collectionNames.length ? '<div class="muted small ellipsis" style="margin-top:.2rem">专题：' + esc(it.collectionNames.join("、")) + '</div>' : '') +
       '</div>' +
       '<div class="row" style="gap:.3rem;flex:none">' +
-        '<button class="btn-icon" data-sfav="' + esc(it.ref) + '" title="收藏">' + (it.isFavorite ? '★' : '☆') + '</button>' +
-        '<button class="btn-icon" data-srev="' + esc(it.ref) + '" title="' + (it.reviewState ? '移出复习' : '加入复习') + '">' + (it.reviewState ? '📌' : '➕') + '</button>' +
+        '<button class="btn-icon" data-sfav="' + esc(it.ref) + '" title="' + (it.isFavorite ? '取消收藏' : '收藏') + '" aria-label="' + (it.isFavorite ? '取消收藏' : '收藏') + '">' + (it.isFavorite ? '★' : '☆') + '</button>' +
+        '<button class="btn-icon" data-srev="' + esc(it.ref) + '" title="' + (it.reviewState ? '移出复习' : '加入复习') + '" aria-label="' + (it.reviewState ? '移出复习' : '加入复习') + '">' + (it.reviewState ? '📌' : '➕') + '</button>' +
       '</div></div></div>';
   }).join("") + '</div>';
   $view.innerHTML = html;
@@ -2239,8 +2247,8 @@ ROUTES.qdetail = function(params){
     '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .6rem;font-size:.95rem">我的学习记录</h3>' +
       '<div class="field"><label class="label">个人难度</label><div class="filters">' +
         [["","未设置"],["easy","简单"],["medium","中等"],["hard","困难"]].map(o => '<span class="chip' + (st.difficulty === o[0] ? ' on' : '') + '" data-diff="' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
-      '<div class="field"><label class="label">我的笔记（自动保存，不修改原解析）</label>' +
-        '<textarea class="textarea" id="q-note" placeholder="写下自己的理解、易错点…" style="min-height:6rem">' + esc(st.note || "") + '</textarea>' +
+      '<div class="field"><label class="label" for="q-note">我的笔记（自动保存，不修改原解析）</label>' +
+        '<textarea class="textarea" id="q-note" aria-label="我的笔记" placeholder="写下自己的理解、易错点…" style="min-height:6rem">' + esc(st.note || "") + '</textarea>' +
         (st.updatedAt ? '<div class="hint">最近修改：' + fmtDateShort(Date.parse(st.updatedAt) || Date.now()) + '</div>' : '') + '</div>' +
       '<div class="field"><label class="label">专题夹（可同时加入多个）</label><div class="filters">' +
         (activeCollections().length ? activeCollections().map(c => '<span class="chip' + (cols.includes(c.id) ? ' on' : '') + '" data-col="' + c.id + '">' + esc(c.name) + '</span>').join("") : '<span class="muted small">还没有专题，可在「题库 → 专题夹」新建</span>') + '</div></div>' +
@@ -2367,6 +2375,7 @@ ROUTES.collection = function(params){
 
 ROUTES.review = function(){
   const snap = dailySnapshotWeb();
+  const plan = DB.study.dailyPlan || defaultDailyPlan();
   const states = Object.keys(DB.study.reviewStates).map(ref => ({ ref, st:DB.study.reviewStates[ref], hit:refQuestionWeb(ref) })).filter(x => x.hit);
   const due = states.filter(x => isReviewDue(x.st)).sort((a,b) => (isReviewOverdue(b.st) ? 1 : 0) - (isReviewOverdue(a.st) ? 1 : 0) || (Date.parse(a.st.nextReviewAt)||0) - (Date.parse(b.st.nextReviewAt)||0));
   const upcoming = states.filter(x => !isReviewDue(x.st)).sort((a,b) => (Date.parse(a.st.nextReviewAt)||0) - (Date.parse(b.st.nextReviewAt)||0)).slice(0, 10);
@@ -2380,7 +2389,7 @@ ROUTES.review = function(){
       '<button class="btn p" id="rv-start"' + (due.length ? '' : ' disabled') + '>▶ 开始今日复习' + (due.length ? '（' + due.length + '）' : '') + '</button>' +
       '<button class="btn" id="rv-addwrong">➕ 未掌握错题加入复习</button>' +
       '<button class="btn g" id="rv-plan">⚙️ 学习计划</button></div>' +
-      (due.length ? '<div class="hint" style="margin-top:.5rem">到期题目 ' + due.length + ' 道' + (snap.overdueRefs.length ? '，其中逾期 ' + snap.overdueRefs.length + ' 道' : '') + '；每日复习上限 ' + snap.record.date + ' 计划。</div>' : '<div class="hint" style="margin-top:.5rem">今天没有到期复习，可以提前看看已排期的题，或把错题 / 收藏题加入复习。</div>') + '</div>' +
+      (due.length ? '<div class="hint" style="margin-top:.5rem">到期题目 ' + due.length + ' 道' + (snap.overdueRefs.length ? '，其中逾期 ' + snap.overdueRefs.length + ' 道' : '') + '；每日复习上限 ' + (plan.reviewLimit || 50) + ' 道。</div>' : '<div class="hint" style="margin-top:.5rem">今天没有到期复习，可以提前看看已排期的题，或把错题 / 收藏题加入复习。</div>') + '</div>' +
     '<div class="section-title"><span class="bar"></span>到期题目 <span class="badge gray">' + due.length + '</span></div>' +
     (due.length ? '<div id="rv-due">' + due.slice(0, 12).map(x => '<div class="card pad" style="margin-bottom:.5rem" data-rref="' + esc(x.ref) + '">' +
       '<div class="between"><div style="flex:1;min-width:0"><div class="clamp2">' + plain(x.hit.question.question, 90) + '</div>' +
@@ -2497,11 +2506,11 @@ ROUTES.plan = function(){
       '<div class="stat ok"><div class="stat-v">' + snap.streakDays + '</div><div class="stat-l">连续天数</div></div></div></div>' +
     '<div class="card pad" style="margin-bottom:.9rem">' +
       '<div class="switch-row"><div class="sw-txt"><b>启用每日计划</b><span>按学习日生成今日任务</span></div><input type="checkbox" id="pl-enabled"' + (plan.enabled ? ' checked' : '') + '></div>' +
-      '<div class="field"><label class="label">每日题量（题）</label><input class="input" type="number" id="pl-target" min="1" max="300" value="' + (plan.dailyQuestionTarget || 30) + '"></div>' +
-      '<div class="field"><label class="label">每日学习时间（分钟）</label><input class="input" type="number" id="pl-min" min="1" max="300" value="' + (plan.dailyMinuteTarget || 20) + '"></div>' +
-      '<div class="field"><label class="label">每日新题上限</label><input class="input" type="number" id="pl-new" min="0" max="300" value="' + (plan.newQuestionLimit || 15) + '"></div>' +
-      '<div class="field"><label class="label">每日复习上限</label><input class="input" type="number" id="pl-review" min="1" max="300" value="' + (plan.reviewLimit || 50) + '"></div>' +
-      '<div class="field"><label class="label">考试日期（可选，yyyy-MM-dd）</label><input class="input" id="pl-exam" placeholder="2026-06-07" value="' + esc(plan.examDate || "") + '"></div>' +
+      '<div class="field"><label class="label" for="pl-target">每日题量（题）</label><input class="input" type="number" id="pl-target" min="1" max="300" value="' + (plan.dailyQuestionTarget || 30) + '"></div>' +
+      '<div class="field"><label class="label" for="pl-min">每日学习时间（分钟）</label><input class="input" type="number" id="pl-min" min="1" max="300" value="' + (plan.dailyMinuteTarget || 20) + '"></div>' +
+      '<div class="field"><label class="label" for="pl-new">每日新题上限</label><input class="input" type="number" id="pl-new" min="0" max="300" value="' + (plan.newQuestionLimit || 15) + '"></div>' +
+      '<div class="field"><label class="label" for="pl-review">每日复习上限</label><input class="input" type="number" id="pl-review" min="1" max="300" value="' + (plan.reviewLimit || 50) + '"></div>' +
+      '<div class="field"><label class="label" for="pl-exam">考试日期（可选，yyyy-MM-dd）</label><input class="input" id="pl-exam" placeholder="2026-06-07" value="' + esc(plan.examDate || "") + '"></div>' +
       '<div class="field"><label class="label">每周学习日</label><div class="filters" id="pl-days">' +
         wdNames.map((n,i) => '<span class="chip' + ((plan.weekdays || []).includes(i+1) ? ' on' : '') + '" data-day="' + (i+1) + '">周' + n + '</span>').join("") + '</div></div>' +
       '<button class="btn p" id="pl-save">保存学习计划</button>' +
@@ -2541,10 +2550,10 @@ ROUTES.builder = function(){
       (BQ.source === "collection" ? '<div class="filters" style="margin-top:.5rem">' + (cols.length ? cols.map(c => '<span class="chip' + (BQ.collectionId === c.id ? ' on' : '') + '" data-bcol="' + c.id + '">' + esc(c.name) + '</span>').join("") : '<span class="muted small">还没有专题</span>') + '</div>' : '') +
     '</div>' +
     '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">筛选条件</h3>' +
-      '<div class="field"><label class="label">关键词</label><input class="input" id="bq-kw" placeholder="题干 / 答案 / 解析 / 标签" value="' + esc(BQ.query.keyword || "") + '"></div>' +
-      '<div class="grid g2"><div class="field"><label class="label">科目</label><select class="input" id="bq-subj"><option value="">全部科目</option>' +
+      '<div class="field"><label class="label" for="bq-kw">关键词</label><input class="input" id="bq-kw" placeholder="题干 / 答案 / 解析 / 标签" value="' + esc(BQ.query.keyword || "") + '"></div>' +
+      '<div class="grid g2"><div class="field"><label class="label" for="bq-subj">科目</label><select class="input" id="bq-subj"><option value="">全部科目</option>' +
         subjects.map(s => '<option value="' + esc(s) + '"' + (BQ.query.subject === s ? ' selected' : '') + '>' + esc(s) + '</option>').join("") + '</select></div>' +
-      '<div class="field"><label class="label">试卷</label><select class="input" id="bq-paper"><option value="">全部试卷</option>' +
+      '<div class="field"><label class="label" for="bq-paper">试卷</label><select class="input" id="bq-paper"><option value="">全部试卷</option>' +
         DB.papers.map(p => '<option value="' + esc(p.id) + '"' + (BQ.query.paperId === p.id ? ' selected' : '') + '>' + esc(p.title || "") + '</option>').join("") + '</select></div></div>' +
       '<div class="field"><label class="label">题型（可多选）</label><div class="filters">' +
         TYPE_ORDER.map(t => '<span class="chip' + (BQ.query.types.includes(t) ? ' on' : '') + '" data-bm="types:' + t + '">' + typeName(t) + '</span>').join("") + '</div></div>' +
@@ -2558,7 +2567,7 @@ ROUTES.builder = function(){
         [["","全部"],["undone","未做过"],["done","做过"],["wrong","做错"],["correct","做对"]].map(o => '<span class="chip' + (BQ.query.doneState === o[0] ? ' on' : '') + '" data-bs="doneState:' + o[0] + '">' + o[1] + '</span>').join("") + '</div></div>' +
     '</div>' +
     '<div class="card pad" style="margin-bottom:.9rem"><h3 style="margin:0 0 .5rem;font-size:.95rem">组卷设置</h3>' +
-      '<div class="field"><label class="label">题目数量（0 = 全部）</label><input class="input" type="number" id="bq-limit" min="0" max="300" value="' + BQ.limit + '"></div>' +
+      '<div class="field"><label class="label" for="bq-limit">题目数量（0 = 全部）</label><input class="input" type="number" id="bq-limit" min="0" max="300" value="' + BQ.limit + '"></div>' +
       '<div class="field"><label class="label">题目顺序</label><div class="seg" id="bq-order">' +
         [["original","顺序"],["random","随机"],["weak","薄弱优先"]].map(o => '<button data-o="' + o[0] + '"' + (BQ.order === o[0] ? ' class="on"' : '') + '>' + o[1] + '</button>').join("") + '</div></div>' +
       '<div class="field"><label class="label">答题模式</label><div class="seg" id="bq-mode">' +
@@ -2593,7 +2602,7 @@ ROUTES.builder = function(){
     });
     const kind = BQ.source === "all" ? (BQ.order === "random" && !BQ.query.keyword ? "random" : "filtered") : BQ.source;
     const titleMap = { wrong:"错题重练", favorite:"收藏练习", collection:"专题练习", filtered:"专项练习", random:"随机练习" };
-    const built = buildPracticeWeb(filtered, kind, BQ.query, BQ.collectionId, titleMap[kind] || "专项练习", BQ.limit, BQ.order, BQ.mode);
+    const built = buildPracticeWeb(filtered, kind, practiceFiltersWeb(BQ.query), BQ.collectionId, titleMap[kind] || "专项练习", BQ.limit, BQ.order, BQ.mode);
     if(!built){ toast("当前条件下没有题目，放宽筛选试试", "warn"); return }
     startBuiltPracticeWeb(built);
   };
