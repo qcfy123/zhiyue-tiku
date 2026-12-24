@@ -167,7 +167,7 @@ private struct SearchPage: View {
     private func row(_ item: QuestionSearchItem) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(QuestionSearchEngine.highlighted(plain(item), keyword: vm.query.keyword))
+                highlightedText(plain(item), keyword: vm.query.keyword)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
@@ -258,6 +258,14 @@ private struct SearchPage: View {
     private func plain(_ item: QuestionSearchItem) -> String {
         let s = Markup.plain(item.question.question, imageHint: false)
         return s.count > 140 ? String(s.prefix(140)) + "…" : s
+    }
+
+    private func highlightedText(_ text: String, keyword: String) -> Text {
+        var out = Text("")
+        for seg in QuestionSearchEngine.highlightSegments(text, keyword: keyword) {
+            out = out + (seg.hit ? Text(seg.text).bold() : Text(seg.text))
+        }
+        return out
     }
 
     // 小包装：避免在 ViewBuilder 里写太多 store 调用。
