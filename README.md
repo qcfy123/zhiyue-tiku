@@ -337,13 +337,13 @@ xcodebuild -project ZhiyueTikuNative.xcodeproj -scheme ZhiyueNative \
 
 ### 装到手机（手上没有 Mac 也行）
 
-1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 `ZhiyueNative-1.5.0-unsigned.ipa`）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
-2. 体积参考：IPA 约 3.8 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 8.7 MB（内联了 picoc C 解释器）。
+1. 直接下载：打开 [Releases](https://github.com/qcfy123/zhiyue-tiku/releases/latest) 取最新未签名 IPA（当前为 [`ZhiyueNative-1.6.0-unsigned.ipa`](https://github.com/qcfy123/zhiyue-tiku/releases/download/v1.6.0/ZhiyueNative-1.6.0-unsigned.ipa)，5,198,574 字节）。想自己跑一遍构建，也可以走 **Actions** → 左侧「构建 iOS 原生安装包」→ 最近一次绿色运行，页面底部 **Artifacts** 下载 `ZhiyueNative-ipa-rN.zip`，解压后得到 `ZhiyueNative-unsigned.ipa`。
+2. 体积参考：IPA 约 5.0 MB，内部 `Payload/ZhiyueNative.app` 可执行文件约 13.1 MB（内联了 picoc C 解释器），内嵌 `PlugIns/ZhiyueWidget.appex` 小组件约 0.23 MB。
 3. Windows 上装 [Sideloadly](https://sideloadly.io/)，用数据线连 iPhone，把 ipa 拖进去，填自己的 Apple ID 自签（免费账号签名 7 天到期，付费开发者账号 1 年）。
 4. 手机上首次打开会提示不受信任：**设置 → 通用 → VPN 与设备管理 → 开发者 App** 里信任一次。
 5. 打开 App，「文件」App 的 **我的 iPhone → ZhiyueTiku** 里就能看到 `data.json`，可以直接拷进拷出。
 
-已核对的产物信息：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 26.0（1.3.0 起界面全部改用苹果官方 Liquid Glass API，从 17.0 提到 26.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 仅放行局域网明文（1.4.4 起收紧：局域网 http 的群晖仍能连，公网地址必须 HTTPS，AI / WebDAV 填公网 http 会被拦下并提示）。
+已核对的产物信息（1.6.0 / build 31）：Bundle ID `com.zhiyue.tiku`（与网页壳一致，装到手机上会覆盖升级而不是并存；想并存就把 `ios-native/project.yml` 里的 `PRODUCT_BUNDLE_IDENTIFIER` 改回 `com.zhiyue.tiku.native` 再出包），最低系统 iOS 26.0（1.3.0 起界面全部改用苹果官方 Liquid Glass API，从 17.0 提到 26.0），支持 iPhone 与 iPad，`UIFileSharingEnabled` 已开，ATS 仅放行局域网明文（1.4.4 起收紧：局域网 http 的群晖仍能连，公网地址必须 HTTPS，AI / WebDAV 填公网 http 会被拦下并提示）；Info.plist 已声明多场景（`UIApplicationSupportsMultipleScenes`）与 `zhiyue://` URL Scheme，内嵌小组件 Bundle ID `com.zhiyue.tiku.widget`（版本 1.6.0 / 31）。未签名 IPA 中小组件、App Group 与 iCloud 需自签并配置相应能力后生效，免费 Apple ID 不支持 App Group / iCloud。
 
 ## 目录结构
 
