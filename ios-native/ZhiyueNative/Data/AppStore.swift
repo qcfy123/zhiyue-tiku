@@ -57,11 +57,17 @@ final class AppStore {
     }
     /// 做题记录：一变就顺手重算平均正确率，首页统计卡重绘时不再遍历全部记录。
     var records: [ExamRecord] = [] {
-        didSet { recomputeAccuracy() }
+        didSet { recomputeAccuracy(); recordsRevision &+= 1 }
     }
+    private(set) var recordsRevision = 0
     var chats: [String: ChatSession] = [:]
     var attempts: [String: Attempt] = [:]
     var settings = Settings()
+    /// 独立学习数据层（收藏 / 笔记 / 难度 / 专题 / 复习 / 每日计划）。
+    var study = StudyData()
+    /// 学习数据每变一次 +1，搜索索引、专题统计、复习队列等缓存靠它判断过期。
+    private(set) var studyRevision = 0
+    func touchStudy() { studyRevision &+= 1 }
 
     // MARK: - 界面状态
 
@@ -164,7 +170,10 @@ final class AppStore {
             chats = p.chats
             attempts = p.attempts
             settings = p.settings
+            study = p.study
+            studyRevision &+= 1
         }
+        ensureDefaultCollections()
         if r.locked { saveLocked = true }
         isLoading = false
         // 旧版把 WebDAV 密码明文写在 data.json 里：搬进钥匙串并清掉内存值。
@@ -207,7 +216,7 @@ final class AppStore {
         saveRunning = true
         saveDirty = false
         let payload = DataPayload(papers: paperStore, wrong: wrong, records: records, settings: settings,
-                                  chats: chats, attempts: attempts)
+                                  chats: chats, attempts: attempts, study: study)
         let url = DataFile.dataURL
         saveQueue.async { [weak self] in
             var failure: String?
@@ -435,17 +444,29 @@ final class AppStore {
     func collectWrong(_ q: Question, _ userAnswer: String, _ r: GradeResult,
                       paperId: String, paperTitle: String, subject: String = "",
                       photos: [String] = []) -> Bool {
-        let out = collectWrongBatch([(q: q, userAnswer: userAnswer, r: r, photos: photos)],
-                                    paperId: paperId, paperTitle: paperTitle, subject: subject)
+        let out = collectWrongBatch([WrongEntry(paperId: paperId, paperTitle: paperTitle, subject: subject,
+                                                question: q, originQuestionId: q.id,
+                                                userAnswer: userAnswer, r: r, photos: photos)])
         return out.added > 0
+    }
+
+    /// 交卷待收错题的一条：保留原始 paperId / questionId，生成的临时练习卷也能合并回原错题。
+    private struct WrongEntry {
+        var paperId: String
+        var paperTitle: String
+        var subject: String
+        var question: Question
+        var originQuestionId: String
+        var userAnswer: String
+        var r: GradeResult
+        var photos: [String]
     }
 
     /// 批量收错题：先用 key → 下标哈希索引（O(W)）判断重复，新题先放进临时数组，
     /// 全部处理完再一次性插入头部、按上限裁剪并清理孤儿照片。
     /// 把交卷去重从 O(Q×W) 降到 O(Q+W)，也避免每道新题都往数组头部搬一次元素。
     @discardableResult
-    private func collectWrongBatch(_ entries: [(q: Question, userAnswer: String, r: GradeResult, photos: [String])],
-                                   paperId: String, paperTitle: String, subject: String) -> (added: Int, merged: Int) {
+    private func collectWrongBatch(_ entries: [WrongEntry]) -> (added: Int, merged: Int) {
         guard !entries.isEmpty else { return (0, 0) }
         let now = Clock.iso()
         let dedupe = settings.wrong.dedupe
@@ -461,7 +482,9 @@ final class AppStore {
         var merged = 0
         var dirty = false
         for e in entries {
-            let key = wrongKey(paperId, e.q)
+            var originQ = e.question
+            originQ.id = e.originQuestionId
+            let key = wrongKey(e.paperId, originQ)
             if dedupe, let i = indexByKey[key] {
                 wrongStore[i].wrongCount += 1
                 wrongStore[i].userAnswer = e.userAnswer
@@ -474,7 +497,7 @@ final class AppStore {
                 let old = wrongStore[i].photos
                 wrongStore[i].photos = e.photos
                 if old != e.photos { orphan.append(contentsOf: old) }
-                if wrongStore[i].subject.isEmpty { wrongStore[i].subject = subject }
+                if wrongStore[i].subject.isEmpty { wrongStore[i].subject = e.subject }
                 merged += 1
                 dirty = true
             } else if dedupe, let j = pendingByKey[key] {
@@ -489,14 +512,15 @@ final class AppStore {
                 let old = pending[j].photos
                 pending[j].photos = e.photos
                 if old != e.photos { orphan.append(contentsOf: old) }
-                if pending[j].subject.isEmpty { pending[j].subject = subject }
+                if pending[j].subject.isEmpty { pending[j].subject = e.subject }
                 merged += 1
                 dirty = true
             } else {
-                let item = WrongItem(key: key, paperId: paperId, paperTitle: paperTitle, question: e.q,
-                                     userAnswer: e.userAnswer, got: e.r.got, full: e.r.full,
+                let item = WrongItem(key: key, paperId: e.paperId, paperTitle: e.paperTitle,
+                                     question: originQ, userAnswer: e.userAnswer,
+                                     got: e.r.got, full: e.r.full,
                                      firstAt: now, lastAt: now, updatedAt: now,
-                                     subject: subject, photos: e.photos)
+                                     subject: e.subject, photos: e.photos)
                 if dedupe { pendingByKey[key] = pending.count }
                 pending.append(item)
                 added += 1
@@ -520,14 +544,15 @@ final class AppStore {
     }
 
     /// 交卷：逐题判分（overrides 里是 AI 复核过的结果，preGraded 是后台预先算好的本地判分）、
-    /// 批量收错题、写记录、清进度。
+    /// 批量收错题、写记录、更新每日学习统计、清进度。
     /// photos：题目 id → 拍照作答的照片文件名，随记录与错题一起留档（照片文件本身只在本机）。
+    /// source：练习来源；临时练习卷的 questionRefs 与 paper.questions 一一对应，用于还原原始 paperId / questionId。
     func submit(paper: Paper, mode: String, answers: [String: String], startAt: Date, usedSec: Int,
                 overrides: [String: GradeResult] = [:], photos: [String: [String]] = [:],
-                preGraded: [String: GradeResult] = [:]) -> ExamRecord {
+                preGraded: [String: GradeResult] = [:], source: PracticeSource? = nil) -> ExamRecord {
         let grader = Grader(settings.grading)
         var items: [RecordItem] = []
-        var wrongEntries: [(q: Question, userAnswer: String, r: GradeResult, photos: [String])] = []
+        var wrongEntries: [WrongEntry] = []
         var got = 0.0
         var full = 0.0
         var autoGot = 0.0
@@ -536,7 +561,10 @@ final class AppStore {
         var wrongCount = 0
         var pending = 0
         let autoCollect = settings.wrong.autoCollect
-        for q in paper.questions {
+        let sourceRefs = source?.questionRefs ?? []
+        var dailyRefs: [String] = []
+
+        for (idx, q) in paper.questions.enumerated() {
             let ua = answers[q.id] ?? ""
             let r = overrides[q.id] ?? preGraded[q.id] ?? grader.grade(q, ua)
             got += r.got
@@ -550,23 +578,34 @@ final class AppStore {
             if r.correct == true { correctCount += 1 }
             if r.correct == false { wrongCount += 1 }
             let shots = photos[q.id] ?? []
+            let ref = idx < sourceRefs.count ? sourceRefs[idx] : QuestionRef.make(paper.id, q.id)
+            dailyRefs.append(ref)
             items.append(RecordItem(id: q.id, question: q.question, type: q.type, userAnswer: ua,
                                     answerDisplay: r.answerDisplay, got: r.got, full: r.full,
                                     correct: r.correct, note: r.note,
                                     options: q.options, answer: q.answer, explanation: q.explanation,
                                     photos: shots))
             if autoCollect && r.correct == false {
-                wrongEntries.append((q: q, userAnswer: ua, r: r, photos: shots))
+                let parsed = QuestionRef.parse(ref)
+                let originPaperId = parsed?.paperId ?? paper.id
+                let originQid = parsed?.questionId ?? q.id
+                let orig = indexOfPaper(originPaperId).map { paperStore[$0] }
+                let pTitle = orig?.title ?? paper.title
+                let pSubject = (orig?.subject.isEmpty == false ? orig!.subject : paper.subject)
+                wrongEntries.append(WrongEntry(paperId: originPaperId, paperTitle: pTitle, subject: pSubject,
+                                               question: q, originQuestionId: originQid,
+                                               userAnswer: ua, r: r, photos: shots))
             }
         }
         if !wrongEntries.isEmpty {
-            collectWrongBatch(wrongEntries, paperId: paper.id, paperTitle: paper.title, subject: paper.subject)
+            collectWrongBatch(wrongEntries)
         }
+        recordDailyPractice(refs: dailyRefs, usedSec: usedSec)
         let rec = ExamRecord(id: UUID().uuidString, paperId: paper.id, paperTitle: paper.title,
                              mode: mode, startAt: Clock.string(from: startAt), endAt: Clock.string(), usedSec: usedSec,
                              fullScore: full, gotScore: got, autoFull: autoFull, autoGot: autoGot,
                              pending: pending, correctCount: correctCount, wrongCount: wrongCount, items: items,
-                             subject: paper.subject)
+                             subject: paper.subject, source: source)
         attempts.removeValue(forKey: AppStore.attemptId(paper.id, mode))
         records.insert(rec, at: 0)
         if records.count > 60 {
@@ -693,7 +732,7 @@ final class AppStore {
     /// 导出整库 JSON（密码与 API Key 不在内）。
     func backupText() -> String {
         let payload = DataPayload(papers: papers, wrong: wrong, records: records, settings: settings,
-                                  chats: chats, attempts: attempts)
+                                  chats: chats, attempts: attempts, study: study)
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let d = try? e.encode(payload), let s = String(data: d, encoding: .utf8) else { return "{}" }
@@ -711,6 +750,9 @@ final class AppStore {
         chats = p.chats
         attempts = p.attempts
         settings = p.settings
+        study = p.study
+        studyRevision &+= 1
+        ensureDefaultCollections()
         if !settings.sync.davPass.isEmpty {
             SecretStore.webdavPassword = settings.sync.davPass
             settings.sync.davPass = ""

@@ -12,14 +12,16 @@ import UIKit
 struct QuizView: View {
     let paper: Paper
     let mode: String
+    let source: PracticeSource?
 
     @Environment(AppStore.self) private var store
     /// 视图模型要拿 store 才能建：环境值在 body 之后才有，只能进页时创建。
     @State private var vm: QuizViewModel?
 
-    init(paper: Paper, mode: String) {
+    init(paper: Paper, mode: String, source: PracticeSource? = nil) {
         self.paper = paper
         self.mode = mode
+        self.source = source
     }
 
     var body: some View {
@@ -31,7 +33,7 @@ struct QuizView: View {
             }
         }
         .onAppear {
-            if vm == nil { vm = QuizViewModel(paper: paper, mode: mode, store: store) }
+            if vm == nil { vm = QuizViewModel(paper: paper, mode: mode, store: store, source: source) }
             vm?.onAppear()
         }
         .onDisappear {

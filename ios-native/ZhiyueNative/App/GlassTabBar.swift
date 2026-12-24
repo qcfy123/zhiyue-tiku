@@ -10,7 +10,7 @@ import UIKit
 final class TabState {
     /// 当前选中的标签。
     var tab: Int = 0
-    /// 镜头中心，单位是「标签序号」：0 = 第 1 个标签正中，3 = 第 4 个标签正中。
+    /// 镜头中心，单位是「标签序号」：0 = 第 1 个标签正中，4 = 第 5 个标签正中。
     var lensCenter: CGFloat = 0
     /// 正在长按拖动（镜头跟手，不走弹性动画）。
     var dragging = false
@@ -46,10 +46,11 @@ struct GlassTabBar: View {
     var onDragEnd: () -> Void
 
     private let items: [(String, String)] = [
+        ("首页", "house"),
         ("题库", "books.vertical"),
-        ("错题集", "exclamationmark.bubble"),
-        ("记录", "chart.bar.xaxis"),
-        ("设置", "gearshape"),
+        ("复习", "arrow.triangle.2.circlepath"),
+        ("报告", "chart.bar.xaxis"),
+        ("我的", "person.crop.circle"),
     ]
     private var count: CGFloat { CGFloat(items.count) }
 

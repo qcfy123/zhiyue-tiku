@@ -32,8 +32,7 @@ private struct WrongBookContent: View {
 
     var body: some View {
         @Bindable var vm = vm
-        NavigationStack {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
                 GlassSegmented(values: [0, 1, 2], label: { vm.filterTitle($0) }, selection: $vm.filter)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -131,10 +130,9 @@ private struct WrongBookContent: View {
                 WrongDetailView(item: item)
                     .environment(\.flowBG, false)
             }
-            .navigationDestination(item: $vm.redoPaper) { p in
-                QuizView(paper: p, mode: "practice")
+            .navigationDestination(item: $vm.redoRun) { run in
+                QuizView(paper: run.paper, mode: run.mode, source: run.source)
             }
-        }
     }
 
     /// 多选底栏：第一行全选与已选计数，第二行批量删除 / 批量 AI 同类题 / 重做。

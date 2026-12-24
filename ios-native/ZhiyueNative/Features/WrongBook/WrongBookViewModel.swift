@@ -25,8 +25,8 @@ final class WrongBookViewModel {
     /// 批量生成进度：已完成 / 总数。
     var genDone = 0
     var genTotal = 0
-    /// 待重做的临时试卷；非 nil 时推入练习页。
-    var redoPaper: Paper?
+    /// 待重做的临时练习；非 nil 时推入答题页。
+    var redoRun: BuiltPractice?
 
     init(store: AppStore) {
         self.store = store
@@ -127,19 +127,24 @@ final class WrongBookViewModel {
 
     // MARK: - 重做
 
-    /// 选中错题组成临时试卷，练习模式重做（交卷照常计入记录）。
-    func startRedo(_ qs: [Question]) {
-        guard !qs.isEmpty else { return }
-        redoPaper = Paper(title: "错题重做（" + String(qs.count) + " 题）",
-                          subject: subjectFilter,
-                          duration: max(5, qs.count * 2),
-                          summary: "来自错题集的重做练习",
-                          questions: qs)
+    /// 选中错题组成临时练习，练习模式重做（交卷照常计入记录，原始 paperId / questionId 不丢）。
+    func startRedo(refs: [String]) {
+        let wanted = Set(refs)
+        guard !wanted.isEmpty else { return }
+        let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
+                                             wrong: store.wrong, records: store.records)
+        let picked = all.filter { wanted.contains($0.ref) }
+        guard let run = PracticeBuilder.build(items: picked, kind: "wrong",
+                                              title: "错题重做（" + String(picked.count) + " 题）") else { return }
+        redoRun = run
         selecting = false
         selected = []
     }
 
-    func redoSelected() { startRedo(selectedQuestions) }
+    func redoSelected() {
+        guard !selected.isEmpty else { return }
+        startRedo(refs: Array(selected))
+    }
 
     /// 菜单里的重做：多选时重做选中题，否则重做当前列表。
     var redoMenuTitle: String { selecting ? "重做选中题" : "重做当前列表" }
@@ -147,7 +152,8 @@ final class WrongBookViewModel {
     var canRedoFromMenu: Bool { !((selecting && selected.isEmpty) || items.isEmpty) }
 
     func redoFromMenu() {
-        startRedo(selectedQuestions.isEmpty ? items.map { $0.question } : selectedQuestions)
+        let refs = selected.isEmpty ? items.map { QuestionRef.make($0.paperId, $0.question.id) } : Array(selected)
+        startRedo(refs: refs)
     }
 
     // MARK: - 错题操作
@@ -232,13 +238,20 @@ final class WrongDetailViewModel {
         AIContext(question: item.question, userAnswer: item.userAnswer, label: "错题", answerText: answerText)
     }
 
-    /// 单题重做用的临时试卷。
+    /// 单题重做用的临时试卷：题号用 questionRef，原始 paperId / questionId 通过 source 保留。
     var redoPaper: Paper {
-        Paper(title: "错题重做",
-              subject: item.subject,
-              duration: 5,
-              summary: "单题重做",
-              questions: [item.question])
+        let ref = QuestionRef.make(item.paperId, item.question.id)
+        var q = item.question
+        q.id = ref
+        return Paper(title: "错题重做",
+                     subject: item.subject,
+                     duration: 5,
+                     summary: "单题重做",
+                     questions: [q])
+    }
+
+    var redoSource: PracticeSource {
+        PracticeSource(kind: "wrong", questionRefs: [QuestionRef.make(item.paperId, item.question.id)])
     }
 
     /// 标为已掌握 / 未掌握，并给出提示。

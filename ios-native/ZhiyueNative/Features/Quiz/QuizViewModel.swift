@@ -18,6 +18,7 @@ final class QuizViewModel {
     private let store: AppStore
     private let paper: Paper
     private let mode: String
+    private let source: PracticeSource?
     /// 向根视图申请收起标签栏的标识：每个会话一份，离开时只归还自己那一份。
     private let tabBarOwner = "quiz-" + UUID().uuidString
 
@@ -63,10 +64,11 @@ final class QuizViewModel {
     /// 正在识别文字的题目 id；空串 = 空闲。
     private(set) var ocrBusyId = ""
 
-    init(paper: Paper, mode: String, store: AppStore) {
+    init(paper: Paper, mode: String, store: AppStore, source: PracticeSource? = nil) {
         self.paper = paper
         self.mode = mode
         self.store = store
+        self.source = source
     }
 
     // MARK: - 派生
@@ -428,7 +430,7 @@ final class QuizViewModel {
             if let e = firstError { store.toast(e) }
             let rec = store.submit(paper: p, mode: mode, answers: ans,
                                    startAt: started, usedSec: sec, overrides: overrides,
-                                   photos: shots, preGraded: localResults)
+                                   photos: shots, preGraded: localResults, source: source)
             aiOverrides.merge(overrides) { a, _ in a }
             result = rec
             store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")

@@ -38,6 +38,7 @@ private struct SettingsPage: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    studyGroup
                     appearanceGroup
                     practiceGroup
                     examGroup
@@ -112,6 +113,28 @@ private struct SettingsPage: View {
     /// 恢复结果有内容才弹提示。
     private var restoreAlert: Binding<Bool> {
         Binding(get: { vm.restoreMsg != nil }, set: { if !$0 { vm.restoreMsg = nil } })
+    }
+
+    // MARK: - 学习
+
+    private var studyGroup: some View {
+        GlassGroup(title: "学习与复习") {
+            NavigationLink {
+                DailyPlanView()
+            } label: {
+                GlassRow(label: "每日学习计划") {
+                    HStack(spacing: 6) {
+                        Text("目标 " + String(vm.draft.dailyQuestionTarget) + " 题 / 天")
+                            .font(.footnote).foregroundColor(.secondary)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+            }
+            GlassToggleRow(label: "保存最近搜索",
+                           isOn: Binding(get: { vm.draft.studySearchHistory },
+                                         set: { vm.setSearchHistory($0) }),
+                           divider: false)
+        }
     }
 
     // MARK: - 外观

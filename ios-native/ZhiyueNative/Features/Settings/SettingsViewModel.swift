@@ -113,6 +113,12 @@ final class SettingsViewModel {
         store.save()
     }
 
+    func setSearchHistory(_ on: Bool) {
+        draft.studySearchHistory = on
+        store.settings.studySearchHistory = on
+        store.save()
+    }
+
     /// 手写板「仅用 Apple Pencil」：改了立刻落库，不等「保存」——做题页要马上按它切换书写方式。
     func setHandPenOnly(_ on: Bool) {
         draft.handPenOnly = on

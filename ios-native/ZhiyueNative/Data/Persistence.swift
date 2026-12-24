@@ -13,21 +13,25 @@ struct DataPayload: Codable, Sendable {
     var chats: [String: ChatSession] = [:]
     /// 已保存的作答进度：key = paperId|mode。
     var attempts: [String: Attempt] = [:]
+    /// 独立的学习数据层：收藏 / 笔记 / 难度 / 专题 / 复习 / 每日计划与记录。
+    var study: StudyData = StudyData()
 
     init() {}
 
     init(papers: [Paper], wrong: [WrongItem], records: [ExamRecord], settings: Settings,
-         chats: [String: ChatSession] = [:], attempts: [String: Attempt] = [:]) {
+         chats: [String: ChatSession] = [:], attempts: [String: Attempt] = [:],
+         study: StudyData = StudyData()) {
         self.papers = papers
         self.wrong = wrong
         self.records = records
         self.settings = settings
         self.chats = chats
         self.attempts = attempts
+        self.study = study
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, papers, wrong, records, settings, chats, attempts
+        case version, papers, wrong, records, settings, chats, attempts, study
     }
 
     init(from decoder: Decoder) throws {
@@ -38,6 +42,7 @@ struct DataPayload: Codable, Sendable {
         records = c.lenient("records", [ExamRecord]())
         settings = c.lenient("settings", Settings())
         attempts = c.lenient("attempts", [String: Attempt]())
+        study = c.lenient("study", StudyData())
         // chats：兼容旧格式 [String: [AIChatMessage]]
         if let sessions = try? c.decode([String: ChatSession].self, forKey: .chats) {
             chats = sessions

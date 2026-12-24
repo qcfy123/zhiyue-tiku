@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-struct RecordsView: View {
+struct ReportView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -39,6 +39,14 @@ private struct RecordsContent: View {
                 } else {
                     // 用 List 才能拿到左滑删除。
                     List {
+                        overview.glassListRow()
+                        masteryRow.glassListRow()
+                        if !vm.subjectStats.isEmpty {
+                            statsCard("科目正确率", list: Array(vm.subjectStats.prefix(6))).glassListRow()
+                        }
+                        if !vm.tagStats.isEmpty {
+                            statsCard("知识点正确率", list: Array(vm.tagStats.prefix(8))).glassListRow()
+                        }
                         if !vm.subjects.isEmpty {
                             SubjectChips(subjects: vm.subjects, selected: $vm.subjectFilter)
                                 .glassListRow()
@@ -75,7 +83,7 @@ private struct RecordsContent: View {
                 }
             }
             .pageBG()
-            .navigationTitle("做题记录")
+            .navigationTitle("学习报告")
             .sheet(item: $detail) { rec in
                 NavigationStack {
                     ResultView(record: rec, onDone: { detail = nil })
@@ -88,6 +96,50 @@ private struct RecordsContent: View {
                 .environment(\.flowBG, false)
             }
         }
+    }
+
+    private var overview: some View {
+        HStack(spacing: 0) {
+            GlassStat(value: String(vm.totalQuestions), label: "题目总数")
+            GlassStat(value: String(vm.doneQuestionCount), label: "已做题数")
+            GlassStat(value: String(vm.favoriteCount), label: "收藏")
+            GlassStat(value: String(vm.reviewTotal), label: "复习中")
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .glassCard(14)
+    }
+
+    private var masteryRow: some View {
+        HStack(spacing: 0) {
+            GlassStat(value: String(vm.masteredWrong), label: "已掌握错题")
+            GlassStat(value: String(vm.unmasteredWrong), label: "未掌握错题")
+            GlassStat(value: String(vm.dueReview), label: "待复习")
+            GlassStat(value: vm.avgText, label: "平均得分率")
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .glassCard(14)
+    }
+
+    private func statsCard(_ title: String, list: [RecordsViewModel.NamedRate]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+            ForEach(list) { s in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(s.name).font(.caption.weight(.medium)).lineLimit(1)
+                        Spacer()
+                        Text(String(s.correct) + "/" + String(s.total) + " · " + String(format: "%.0f%%", s.rate * 100))
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                    GlassProgressBar(value: Double(s.correct), total: Double(max(1, s.total)))
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
     }
 
     private var summary: some View {

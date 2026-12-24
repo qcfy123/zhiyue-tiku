@@ -1,0 +1,267 @@
+import SwiftUI
+
+/// 题目详情：原始题目内容 + 个人学习记录（收藏 / 难度 / 笔记 / 专题 / 复习 / AI 讲解）。
+struct QuestionDetailView: View {
+    let ref: String
+
+    @Environment(AppStore.self) private var store
+    @Environment(\.pal) private var pal
+    @State private var noteText = ""
+    @State private var noteLoadedFor = ""
+    @State private var showAI = false
+    @State private var aiCtx: AIContext?
+    @State private var showExplanation = true
+
+    private var parsed: (paperId: String, questionId: String)? { QuestionRef.parse(ref) }
+
+    private var paper: Paper? {
+        guard let parsed, let i = store.indexOfPaper(parsed.paperId), i < store.papers.count else { return nil }
+        return store.papers[i]
+    }
+
+    private var question: Question? {
+        guard let parsed else { return nil }
+        return paper?.questions.first { $0.id == parsed.questionId }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let paper, let q = question {
+                    headerCard(paper: paper, q: q)
+                    questionCard(q)
+                    answerCard(q)
+                    studyCard(q)
+                    reviewCard
+                } else {
+                    GlassEmptyState(icon: "questionmark.folder",
+                                    title: "题目已不存在",
+                                    hint: "原试卷可能已被删除；它的个人笔记、收藏与复习历史仍保留在数据里。")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, TabBarMetrics.scrollClearance)
+        }
+        .pageBG()
+        .navigationTitle("题目详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    store.toggleFavorite(ref)
+                } label: {
+                    Image(systemName: store.isFavorite(ref) ? "star.fill" : "star")
+                        .foregroundColor(store.isFavorite(ref) ? pal.warn : nil)
+                }
+                .accessibilityLabel(store.isFavorite(ref) ? "取消收藏" : "收藏")
+            }
+        }
+        .onAppear { loadNoteIfNeeded() }
+        .onChange(of: ref) { _, _ in loadNoteIfNeeded() }
+        .sheet(isPresented: $showAI) {
+            if let ctx = aiCtx {
+                AITutorView(ctx: ctx, settings: store.settings)
+                    .environment(\.flowBG, false)
+            }
+        }
+    }
+
+    private func loadNoteIfNeeded() {
+        guard noteLoadedFor != ref else { return }
+        noteText = store.questionNote(ref)
+        noteLoadedFor = ref
+    }
+
+    // MARK: - 头部
+
+    private func headerCard(paper: Paper, q: Question) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(paper.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(2)
+            FlowRow(spacing: 6, lineSpacing: 6) {
+                GlassTag(text: q.type.short, tone: .primary)
+                if !paper.subject.isEmpty { GlassTag(text: paper.subject) }
+                GlassTag(text: String(format: "%.0f 分", q.score > 0 ? q.score : 5))
+                let d = store.questionDifficulty(ref)
+                if !d.isEmpty { GlassTag(text: StudyDifficulty.label(d), tone: .warn) }
+                if store.isFavorite(ref) { GlassTag(text: "已收藏", tone: .ok) }
+            }
+            if let w = store.wrong.first(where: { QuestionRef.make($0.paperId, $0.question.id) == ref }) {
+                Text("错 " + String(w.wrongCount) + " 次 · " + (w.mastered ? "已掌握" : "未掌握"))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
+    }
+
+    // MARK: - 题干
+
+    private func questionCard(_ q: Question) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MarkupText(raw: q.question, size: store.settings.fontSize, weight: .medium, imageHint: false)
+                .fixedSize(horizontal: false, vertical: true)
+            MarkupImages(raw: q.question)
+            if !q.options.isEmpty {
+                ForEach(Array(q.options.enumerated()), id: \.offset) { pair in
+                    let letter = Grader.letters[min(pair.offset, Grader.letters.count - 1)]
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(String(letter))
+                            .font(.caption.weight(.bold))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(pal.fill))
+                        MarkupText(raw: pair.element, size: store.settings.fontSize)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            if !q.tags.isEmpty {
+                FlowRow(spacing: 6, lineSpacing: 6) {
+                    ForEach(q.tags, id: \.self) { GlassTag(text: "#" + $0) }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
+    }
+
+    // MARK: - 答案与解析
+
+    private func answerCard(_ q: Question) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("答案与解析").font(.subheadline.weight(.semibold))
+                Spacer()
+                GlassSmallButton(title: showExplanation ? "收起" : "展开",
+                                 icon: showExplanation ? "chevron.up" : "chevron.down") {
+                    withAnimation(.easeInOut(duration: 0.2)) { showExplanation.toggle() }
+                }
+            }
+            if showExplanation {
+                Text("参考答案：" + Grader(store.settings.grading).displayAnswer(q))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(pal.ok)
+                if !q.explanation.isEmpty {
+                    MarkupText(raw: q.explanation, size: store.settings.fontSize)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
+    }
+
+    // MARK: - 我的学习记录
+
+    private func studyCard(_ q: Question) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("我的学习记录").font(.subheadline.weight(.semibold))
+            Text("个人难度（只表示自己的掌握感受，不影响原题）")
+                .font(.caption).foregroundColor(.secondary)
+            FlowRow(spacing: 6, lineSpacing: 6) {
+                ForEach(["", "easy", "medium", "hard"], id: \.self) { d in
+                    GlassChip(text: d.isEmpty ? "未设置" : StudyDifficulty.label(d),
+                              on: store.questionDifficulty(ref) == d) {
+                        store.setQuestionDifficulty(ref, d)
+                    }
+                }
+            }
+            Text("我的笔记（自动保存，不修改原始解析）")
+                .font(.caption).foregroundColor(.secondary)
+            TextEditor(text: $noteText)
+                .font(.subheadline)
+                .frame(minHeight: 88, maxHeight: 160)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .glassField(12)
+                .onChange(of: noteText) { _, newValue in
+                    guard noteLoadedFor == ref else { return }
+                    if newValue != store.questionNote(ref) {
+                        store.setQuestionNote(ref, newValue)
+                    }
+                }
+            let st = store.userState(ref)
+            if !st.updatedAt.isEmpty && (!st.note.isEmpty || !st.difficulty.isEmpty || st.isFavorite) {
+                Text("最近修改：" + Clock.display(st.updatedAt))
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            if !noteText.isEmpty {
+                GlassSmallButton(title: "清空笔记", icon: "xmark.circle", destructive: true) {
+                    noteText = ""
+                    store.setQuestionNote(ref, "")
+                }
+            }
+            Divider().opacity(0.4)
+            Text("专题夹（可同时加入多个）")
+                .font(.caption).foregroundColor(.secondary)
+            if store.activeCollections().isEmpty {
+                Text("还没有专题，可在「题库 → 专题夹」新建")
+                    .font(.caption2).foregroundColor(.secondary)
+            } else {
+                FlowRow(spacing: 6, lineSpacing: 6) {
+                    ForEach(store.activeCollections()) { c in
+                        let on = store.collectionsContaining(ref).contains { $0.id == c.id }
+                        GlassChip(text: (on ? "✓ " : "") + c.name, on: on) {
+                            store.toggleQuestion(ref, inCollection: c.id)
+                        }
+                    }
+                }
+            }
+            Divider().opacity(0.4)
+            HStack(spacing: 10) {
+                GlassSmallButton(title: "AI 讲解", icon: "sparkles") {
+                    aiCtx = AIContext(question: q, userAnswer: "", label: "题目",
+                                      answerText: Grader(store.settings.grading).displayAnswer(q))
+                    showAI = true
+                }
+                Spacer()
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
+    }
+
+    // MARK: - 复习
+
+    private var reviewCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("间隔复习").font(.subheadline.weight(.semibold))
+            if let rs = store.study.reviewStates[ref] {
+                if rs.isNew {
+                    Text("已加入复习队列，尚未评价；到期后会出现在今日复习。")
+                        .font(.caption).foregroundColor(.secondary)
+                } else {
+                    Text("上次评价：" + (ReviewRating(rawValue: rs.lastRating)?.label ?? rs.lastRating)
+                         + " · 当前间隔 " + String(format: "%.0f", rs.intervalDays) + " 天")
+                        .font(.caption).foregroundColor(.secondary)
+                    Text("下次复习：" + Clock.display(rs.nextReviewAt)
+                         + (ReviewScheduler.isDue(rs) ? "（已到期）" : ""))
+                        .font(.caption).foregroundColor(ReviewScheduler.isDue(rs) ? pal.warn : .secondary)
+                }
+                HStack(spacing: 10) {
+                    Spacer()
+                    GlassSmallButton(title: "移出复习", icon: "minus.circle", destructive: true) {
+                        store.removeFromReview(ref)
+                    }
+                }
+            } else {
+                Text("任何题目都可以加入复习，不要求先做错；删除错题不会影响复习状态。")
+                    .font(.caption).foregroundColor(.secondary)
+                GlassSmallButton(title: "加入复习", icon: "plus.circle") {
+                    let added = store.addToReview(ref)
+                    store.toast(added ? "已加入复习队列" : "已在复习队列中")
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(14)
+    }
+}

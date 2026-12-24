@@ -1,0 +1,100 @@
+import SwiftUI
+
+/// 每日学习计划设置：目标题量 / 时长 / 新题与复习上限 / 学习日 / 考试日期。
+struct DailyPlanView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.pal) private var pal
+    @State private var draft = DailyPlanConfig()
+    @State private var loaded = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GlassGroup(title: "学习目标") {
+                    GlassToggleRow(label: "启用每日计划",
+                                   isOn: Binding(get: { draft.enabled }, set: { draft.enabled = $0; persist() }))
+                    GlassStepperRow(label: "每日题量", value: $draft.dailyQuestionTarget, range: 5...200, step: 5) {
+                        String($0) + " 题"
+                    }
+                    .onChange(of: draft.dailyQuestionTarget) { _, _ in persist() }
+                    GlassStepperRow(label: "每日学习时间", value: $draft.dailyMinuteTarget, range: 5...180, step: 5) {
+                        String($0) + " 分钟"
+                    }
+                    .onChange(of: draft.dailyMinuteTarget) { _, _ in persist() }
+                    GlassStepperRow(label: "每日新题上限", value: $draft.newQuestionLimit, range: 0...100, step: 5) {
+                        String($0) + " 题"
+                    }
+                    .onChange(of: draft.newQuestionLimit) { _, _ in persist() }
+                    GlassStepperRow(label: "每日复习上限", value: $draft.reviewLimit, range: 5...200, step: 5, divider: false) {
+                        String($0) + " 题"
+                    }
+                    .onChange(of: draft.reviewLimit) { _, _ in persist() }
+                }
+
+                GlassGroup(title: "考试与学习日") {
+                    GlassRow(label: "考试日期", divider: true) {
+                        TextField("yyyy-MM-dd", text: $draft.examDate)
+                            .multilineTextAlignment(.trailing)
+                            .font(.footnote)
+                            .frame(width: 120)
+                            .onChange(of: draft.examDate) { _, _ in persist() }
+                    }
+                    GlassBlock(divider: false) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("每周学习日").font(.footnote)
+                            FlowRow(spacing: 6, lineSpacing: 6) {
+                                ForEach(1...7, id: \.self) { d in
+                                    GlassChip(text: weekdayName(d), on: draft.weekdays.contains(d)) {
+                                        var w = draft.weekdays
+                                        if let i = w.firstIndex(of: d) { w.remove(at: i) } else { w.append(d) }
+                                        draft.weekdays = w.sorted()
+                                        persist()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                GlassNote(text: "每日任务按「逾期复习 → 当天到期复习 → 未掌握错题 → 从未做过的新题」动态生成；同一道题当天重复作答只计一次。考试日期留空表示不设置。", divider: false)
+
+                HStack {
+                    Spacer()
+                    GlassSmallButton(title: "保存计划", icon: "checkmark", prominent: true) {
+                        persist()
+                        store.toast("学习计划已保存")
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, TabBarMetrics.scrollClearance)
+        }
+        .pageBG()
+        .navigationTitle("学习计划")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            draft = store.study.dailyPlan
+        }
+    }
+
+    private func weekdayName(_ d: Int) -> String {
+        ["一", "二", "三", "四", "五", "六", "日"][max(0, min(6, d - 1))] + ""
+    }
+
+    private func persist() {
+        guard loaded else { return }
+        let snapshot = draft
+        store.updateDailyPlan { p in
+            p.enabled = snapshot.enabled
+            p.dailyQuestionTarget = snapshot.dailyQuestionTarget
+            p.dailyMinuteTarget = snapshot.dailyMinuteTarget
+            p.newQuestionLimit = snapshot.newQuestionLimit
+            p.reviewLimit = snapshot.reviewLimit
+            p.weekdays = snapshot.weekdays
+            p.examDate = snapshot.examDate
+        }
+    }
+}

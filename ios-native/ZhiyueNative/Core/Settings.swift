@@ -167,6 +167,8 @@ struct Settings: Codable, Sendable {
     var flowBackground = true
     /// 性能模式：背景静态化，列表卡片 / 标签 / 选项改用轻量底色，减少玻璃折射与动画开销。
     var performanceMode = false
+    /// 搜索页保存最近搜索词（可关闭）。
+    var studySearchHistory = true
     /// 手写板：仅用 Apple Pencil 书写，手指用来滑动平移画布；关掉时手指也能写。
     var handPenOnly = false
     var practice = PracticeCfg()
@@ -179,7 +181,7 @@ struct Settings: Codable, Sendable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case theme, fontSize, reduceMotion, flowBackground, performanceMode, handPenOnly
+        case theme, fontSize, reduceMotion, flowBackground, performanceMode, studySearchHistory, handPenOnly
         case practice, exam, grading, wrong, sync, ai
     }
 
@@ -192,6 +194,7 @@ struct Settings: Codable, Sendable {
         reduceMotion = c.lenient("reduceMotion", false)
         flowBackground = c.lenient("flowBackground", true)
         performanceMode = c.lenient("performanceMode", false)
+        studySearchHistory = c.lenient("studySearchHistory", true)
         handPenOnly = c.lenient("handPenOnly", false)
         practice = c.lenient("practice", PracticeCfg())
         exam = c.lenient("exam", ExamCfg())
