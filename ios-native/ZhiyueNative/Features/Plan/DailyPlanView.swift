@@ -29,7 +29,7 @@ struct DailyPlanView: View {
             VStack(alignment: .leading, spacing: 14) {
                 GlassGroup(title: "学习目标") {
                     GlassToggleRow(label: "启用每日计划",
-                                   isOn: Binding(get: { draft.enabled }, set: { draft.enabled = $0; persist() }))
+                                   isOn: Binding(get: { draft.enabled }, set: { draft.enabled = $0; persistNow() }))
                     GlassStepperRow(label: "每日题量", value: $draft.dailyQuestionTarget, range: 5...200, step: 5) {
                         String($0) + " 题"
                     }

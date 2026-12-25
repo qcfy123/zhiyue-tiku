@@ -505,6 +505,7 @@ final class QuizViewModel {
         let handAnswer = hand.answerData
         let attempt = attemptId
         let gen = startGeneration
+        let alreadyReviewed = aiOverrides
         submitTask?.cancel()
         submitTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -523,7 +524,8 @@ final class QuizViewModel {
                     let ua = ans[q.id] ?? ""
                     let r = grader.grade(q, ua)
                     results[q.id] = r
-                    if AIGrade.eligible(q, r, settings: settingsSnap) { pending += 1 }
+                    // 已确认题已做过 AI 复核的不再重复请求（A19）。
+                    if AIGrade.eligible(q, r, settings: settingsSnap) && alreadyReviewed[q.id] == nil { pending += 1 }
                 }
                 return (results, pending)
             }.value

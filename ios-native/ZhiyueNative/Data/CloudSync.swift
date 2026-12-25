@@ -214,13 +214,12 @@ extension AppStore {
             }
             settings.sync.lastUpload = Clock.iso()
             save()
-            var msg = "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
-                + String(wrong.count) + " 条错题 / " + String(records.count) + " 条记录 / "
-                + String(chats.count) + " 个会话 / " + String(attempts.count) + " 份进度 / "
-                + String(study.userQuestionStates.count) + " 条学习状态 / "
-                + String(study.activeCollections.count) + " 个专题 / "
-                + String(study.reviewStates.count) + " 条复习状态 / "
-                + String(uploadedAssets) + " 个资源"
+            var msg = "已上传 " + String(tree.count) + " 个文件"
+            msg += "：" + String(papers.count) + " 套试卷 / " + String(wrong.count) + " 条错题"
+            msg += " / " + String(records.count) + " 条记录 / " + String(chats.count) + " 个会话"
+            msg += " / " + String(attempts.count) + " 份进度 / " + String(study.userQuestionStates.count) + " 条学习状态"
+            msg += " / " + String(study.activeCollections.count) + " 个专题 / " + String(study.reviewStates.count) + " 条复习状态"
+            msg += " / " + String(uploadedAssets) + " 个资源"
             if !warnings.isEmpty { msg += "\n⚠️ " + warnings.prefix(5).joined(separator: "\n⚠️ ") }
             return msg
         } catch {
@@ -507,12 +506,12 @@ extension AppStore {
                 invalidateSearchCache()
                 save()
             }
-            var report = "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
-                + String(addedW) + " 条错题" + (updatedW > 0 ? "（更新 " + String(updatedW) + " 条）" : "") + " / "
-                + String(addedR) + " 条记录 / "
-                + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
-                + (studyChanged ? " / 学习数据已合并（" + String(studyTouched) + " 类）" : "")
-                + (v16Changed ? " / 扩展学习数据已合并" : "")
+            var report = "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套"
+            report += " / " + String(addedW) + " 条错题"
+            if updatedW > 0 { report += "（更新 " + String(updatedW) + " 条）" }
+            report += " / " + String(addedR) + " 条记录 / " + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
+            if studyChanged { report += " / 学习数据已合并（" + String(studyTouched) + " 类）" }
+            if v16Changed { report += " / 扩展学习数据已合并" }
             if !warnings.isEmpty { report += "\n⚠️ " + warnings.prefix(6).joined(separator: "\n⚠️ ") }
             return report
         } catch {

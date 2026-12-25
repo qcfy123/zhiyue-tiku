@@ -458,7 +458,6 @@ private final class LineNumberTextView: UITextView {
             .paragraphStyle: para
         ]
         var lineNo = 1
-        var countedTo = 0
         var lineStarts: [Int] = [0]
         // 预计算每行起始字符（代码通常几十到几百行，线性扫描足够）
         var i = 0

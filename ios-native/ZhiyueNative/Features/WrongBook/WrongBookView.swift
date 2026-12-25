@@ -168,17 +168,25 @@ private struct WrongBookContent: View {
 
     /// 多选底栏：第一行全选与已选计数，第二行批量删除 / 批量 AI 同类题 / 重做。
     private var selectBar: some View {
-        VStack(spacing: 8) {
+        let genText: String = "正在生成同类题 " + String(vm.genDone) + "/" + String(vm.genTotal)
+            + (vm.genFailed > 0 ? " · 失败 " + String(vm.genFailed) : "")
+        let analysisText: String = "正在 AI 分析 " + String(vm.analysisDone) + "/" + String(vm.analysisTotal)
+            + (vm.analysisFailed > 0 ? " · 失败 " + String(vm.analysisFailed) : "")
+        let analysisButtonTitle: String = vm.analysisBusy
+            ? "分析中 " + String(vm.analysisDone) + "/" + String(vm.analysisTotal)
+            : "AI 分析"
+        let genButtonTitle: String = vm.genBusy
+            ? "生成中 " + String(vm.genDone) + "/" + String(vm.genTotal)
+            : "AI 同类题"
+        return VStack(spacing: 8) {
             if vm.genBusy {
                 GlassProgressBar(value: Double(vm.genDone), total: Double(max(1, vm.genTotal)))
-                Text("正在生成同类题 " + String(vm.genDone) + "/" + String(vm.genTotal)
-                     + (vm.genFailed > 0 ? " · 失败 " + String(vm.genFailed) : ""))
+                Text(genText)
                     .font(.caption2).foregroundColor(.secondary)
             }
             if vm.analysisBusy {
                 GlassProgressBar(value: Double(vm.analysisDone), total: Double(max(1, vm.analysisTotal)))
-                Text("正在 AI 分析 " + String(vm.analysisDone) + "/" + String(vm.analysisTotal)
-                     + (vm.analysisFailed > 0 ? " · 失败 " + String(vm.analysisFailed) : ""))
+                Text(analysisText)
                     .font(.caption2).foregroundColor(.secondary)
             }
             HStack(spacing: 10) {
@@ -194,14 +202,10 @@ private struct WrongBookContent: View {
             FlowRow(spacing: 8, lineSpacing: 8) {
                 GlassSmallButton(title: "删除", icon: "trash", destructive: true,
                                  disabled: vm.selected.isEmpty || vm.genBusy || vm.analysisBusy) { confirmBatchDelete = true }
-                GlassSmallButton(title: vm.analysisBusy
-                                 ? "分析中 " + String(vm.analysisDone) + "/" + String(vm.analysisTotal)
-                                 : "AI 分析",
+                GlassSmallButton(title: analysisButtonTitle,
                                  icon: "sparkles",
                                  disabled: vm.selected.isEmpty || vm.analysisBusy || vm.genBusy) { vm.batchAnalyze() }
-                GlassSmallButton(title: vm.genBusy
-                                 ? "生成中 " + String(vm.genDone) + "/" + String(vm.genTotal)
-                                 : "AI 同类题",
+                GlassSmallButton(title: genButtonTitle,
                                  icon: "wand.and.stars",
                                  disabled: vm.selected.isEmpty || vm.genBusy || vm.analysisBusy) { vm.batchGenerate() }
                 GlassSmallButton(title: "重做", icon: "arrow.counterclockwise", prominent: true,

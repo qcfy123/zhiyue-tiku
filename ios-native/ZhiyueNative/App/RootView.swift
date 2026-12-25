@@ -186,7 +186,6 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    @ViewBuilder
     private func tabView<V: View>(_ i: Int, @ViewBuilder _ v: () -> V) -> some View {
         v()
             .environment(\.flowBG, store.settings.flowBackground)

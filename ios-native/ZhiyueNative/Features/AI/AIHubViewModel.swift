@@ -69,10 +69,13 @@ final class AIHubViewModel {
         if !key.paperId.isEmpty, let hit = store.question(for: QuestionRef.make(key.paperId, qid)) {
             return hit.question
         }
+        // 旧会话无 paperId：同题号可能出现在多套试卷，只有唯一匹配时才敢绑定（A50）。
+        var matches: [Question] = []
         for p in store.papers {
-            if let q = p.questions.first(where: { $0.id == qid }) { return q }
+            if let q = p.questions.first(where: { $0.id == qid }) { matches.append(q) }
         }
-        if let w = store.wrong.first(where: { $0.question.id == qid }) { return w.question }
+        if matches.count == 1 { return matches[0] }
+        if matches.isEmpty, let w = store.wrong.first(where: { $0.question.id == qid }) { return w.question }
         return nil
     }
 
