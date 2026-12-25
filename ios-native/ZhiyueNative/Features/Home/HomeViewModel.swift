@@ -86,9 +86,8 @@ final class HomeViewModel {
     // MARK: - 动作
 
     func loadSamples() {
-        let samples = SampleBank.papers()
-        store.addPapers(samples)
-        store.toast("已载入 " + String(samples.count) + " 套示例试卷")
+        let n = store.loadSampleBankIfNeeded()
+        store.toast(n > 0 ? "已载入 " + String(n) + " 套示例试卷" : "示例题库已经在题库中，无需重复载入")
     }
 
     func deletePaper(_ paper: Paper) {
@@ -131,6 +130,10 @@ final class PaperDetailViewModel {
     /// 有已保存进度时按钮改成「继续…」。
     func hasAttempt(_ mode: String) -> Bool {
         store.attempt(paper.id, mode) != nil
+    }
+
+    var isDeleted: Bool {
+        store.indexOfPaper(snapshot.id) == nil
     }
 
     func deletePaper() {

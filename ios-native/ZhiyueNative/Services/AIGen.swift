@@ -62,11 +62,7 @@ enum AIGen {
             if s.hasPrefix("json") { s = String(s.dropFirst(4)) }
             s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let a = s.firstIndex(of: "{"), let b = s.lastIndex(of: "}"), a < b {
-            s = String(s[a...b])
-        }
-        guard let data = s.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let obj = AIAnalysisService.extractJSONObject(s) else {
             throw GenError.badJSON(String(text.prefix(120)))
         }
         let typeStr = (obj["type"] as? String) ?? "single"
@@ -95,9 +91,10 @@ enum AIGen {
         }
         let explanation = (obj["explanation"] as? String) ?? ""
         var score = 5.0
-        if let n = obj["score"] as? Double { score = n }
+        if let n = obj["score"] as? Double, n.isFinite { score = n }
         else if let n = obj["score"] as? Int { score = Double(n) }
-        if score <= 0 { score = 5 }
+        else if let s = obj["score"] as? String, let n = Double(s), n.isFinite { score = n }
+        if score <= 0 || !score.isFinite { score = 5 }
         let tags = (obj["tags"] as? [String]) ?? []
         return Question(id: "ai-" + UUID().uuidString, type: qtype, question: question,
                         options: options, answer: answer, score: score,

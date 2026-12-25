@@ -6,6 +6,7 @@
 //  视图只排版与绑定：记录反查、讲解上下文与出题动作都在 ResultViewModel 里。
 //
 
+import PencilKit
 import SwiftUI
 
 struct ResultView: View {
@@ -28,6 +29,8 @@ private struct ResultContent: View {
     @Environment(\.pal) private var pal
     @State private var vm: ResultViewModel
     @State private var analysisReq: WrongAnalysisRequest?
+    @State private var showHandwriting = false
+    @Environment(\.scenePhase) private var scenePhase
     var onDone: () -> Void
     var onRetry: (() -> Void)?
 
@@ -51,12 +54,22 @@ private struct ResultContent: View {
             VStack(spacing: 14) {
                 scoreCard
                 statCard
+                if record.handwritingAnswer != nil || record.handwritingDraft != nil {
+                    handwritingCard
+                }
                 detailCard
                 actions
             }
             .padding(16)
         }
         .pageBG()
+        .onDisappear { vm.cancelAll() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { vm.cancelAll() }
+        }
+        .sheet(isPresented: $showHandwriting) {
+            HandwritingReviewSheet(record: record)
+        }
         .navigationTitle("成绩单")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: aiSheet) { ctx in
@@ -170,10 +183,12 @@ private struct ResultContent: View {
                 GlassIconButton(system: "sparkles") {
                     vm.askAI(it, index: i)
                 }
-                GlassIconButton(system: "wand.and.stars", busy: vm.genBusyId == it.id) {
+                .accessibilityLabel("AI 讲解")
+                GlassIconButton(system: "wand.and.stars", busy: vm.genBusyIds.contains(it.id)) {
                     vm.genSimilar(it)
                 }
-                .disabled(vm.genBusyId == it.id)
+                .disabled(vm.genBusyIds.contains(it.id))
+                .accessibilityLabel("AI 同类题")
                 if it.correct == false {
                     GlassIconButton(system: "lightbulb") {
                         analysisReq = makeAnalysisRequest(i, it)
@@ -196,6 +211,27 @@ private struct ResultContent: View {
         return WrongAnalysisRequest(ref: ref, question: q, userAnswer: it.userAnswer, attemptId: record.id)
     }
 
+    private var handwritingCard: some View {
+        Button {
+            showHandwriting = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "pencil.and.outline").foregroundColor(pal.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手写答题记录").font(.subheadline.weight(.semibold))
+                    Text(record.handwritingAnswer != nil ? "已随本次交卷保存，可点开回看" : "已随本次交卷保存草稿")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard(14)
+        }
+        .buttonStyle(GlassPressStyle(scale: 0.985))
+    }
+
     // MARK: 底部按钮
 
     private var actions: some View {
@@ -215,5 +251,50 @@ private struct ResultContent: View {
             }
             .buttonStyle(GlassCTAStyle(prominent: true))
         }
+    }
+}
+
+/// 手写答题回看：按交卷时保存的 PKDrawing 数据渲染缩略图。
+private struct HandwritingReviewSheet: View {
+    let record: ExamRecord
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.pal) private var pal
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let d = record.handwritingAnswer, let img = render(d) {
+                        Text("答题画布").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                        Image(uiImage: img).resizable().scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .background(pal.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    if let d = record.handwritingDraft, let img = render(d) {
+                        Text("草稿画布").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                        Image(uiImage: img).resizable().scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .background(pal.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                .padding(16)
+            }
+            .pageBG()
+            .navigationTitle("手写答题记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func render(_ data: Data) -> UIImage? {
+        guard let drawing = try? PKDrawing(data: data) else { return nil }
+        let b = drawing.bounds.isEmpty ? CGRect(x: 0, y: 0, width: 800, height: 600) : drawing.bounds.insetBy(dx: -20, dy: -20)
+        return drawing.image(from: b, scale: 1)
     }
 }

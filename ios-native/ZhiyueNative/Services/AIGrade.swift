@@ -69,11 +69,16 @@ enum AIGrade {
             if line.isEmpty { continue }
             let flat = line.replacingOccurrences(of: " ", with: "")
             if flat.hasPrefix("判定") || flat.hasPrefix("结论") || flat.hasPrefix("判断") {
-                // 先判否定：「判定：不正确」「判定：错误」都含「正确」二字，顺序不能反。
-                if flat.contains("不正确") || flat.contains("错误") || flat.contains("错") { correct = false }
-                else if flat.contains("正确") || flat.contains("对") { correct = true }
+                // 先判否定：「不正确」「不对」「错误」都含「正确 / 对」字样，必须先判否定。
+                if flat.contains("不正确") || flat.contains("不对") || flat.contains("错误")
+                    || flat.contains("错") || flat.contains("否") || flat.contains("false") {
+                    correct = false
+                } else if flat.contains("正确") || flat.contains("对") || flat.contains("是")
+                            || flat.contains("true") {
+                    correct = true
+                }
             } else if flat.hasPrefix("得分") || flat.hasPrefix("分数") || flat.hasPrefix("给分") {
-                score = firstNumber(flat)
+                score = firstNumber(stripLabel(line))
             } else if flat.hasPrefix("理由") || flat.hasPrefix("原因") || flat.hasPrefix("说明") {
                 reason = stripLabel(line)
             } else if reason.isEmpty {
@@ -89,13 +94,14 @@ enum AIGrade {
         return AIVerdict(correct: c, score: s, reason: reason.isEmpty ? "AI 复核" : String(reason.prefix(80)))
     }
 
+    /// 分数解析：支持负数、小数、科学计数法（如 -2.5、1e2、+3），并校验有限值。
     private static func firstNumber(_ s: String) -> Double? {
-        var buf = ""
-        for ch in s {
-            if ch.isNumber || ch == "." { buf.append(ch) }
-            else if !buf.isEmpty { break }
-        }
-        return Double(buf)
+        guard let re = try? NSRegularExpression(pattern: "[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?") else { return nil }
+        let ns = s as NSString
+        guard let m = re.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let raw = ns.substring(with: m.range)
+        guard let v = Double(raw), v.isFinite else { return nil }
+        return v
     }
 
     private static func stripLabel(_ line: String) -> String {

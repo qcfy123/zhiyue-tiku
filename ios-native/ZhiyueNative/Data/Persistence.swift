@@ -24,6 +24,8 @@ struct DataPayload: Codable, Sendable {
     var notifications = NotificationPrefs.defaults()
     var questionMerges: [String: QuestionMerge] = [:]
     var importTemplates: [String: [String: String]] = [:]
+    /// JSON 备份内嵌的资源文件（assetId → base64）：完整备份不丢题图（A69）。
+    var assetBlobs: [String: String] = [:]
 
     init() {}
 
@@ -34,7 +36,8 @@ struct DataPayload: Codable, Sendable {
          aiAnalyses: [WrongAnswerAnalysis] = [], examPlans: ExamPlanData = ExamPlanData(),
          notifications: NotificationPrefs = NotificationPrefs.defaults(),
          questionMerges: [String: QuestionMerge] = [:],
-         importTemplates: [String: [String: String]] = [:]) {
+         importTemplates: [String: [String: String]] = [:],
+         assetBlobs: [String: String] = [:]) {
         self.papers = papers
         self.wrong = wrong
         self.records = records
@@ -49,11 +52,13 @@ struct DataPayload: Codable, Sendable {
         self.notifications = notifications
         self.questionMerges = questionMerges
         self.importTemplates = importTemplates
+        self.assetBlobs = assetBlobs
     }
 
     enum CodingKeys: String, CodingKey {
         case version, questionSchemaVersion, papers, wrong, records, settings, chats, attempts, study
         case assets, knowledge, aiAnalyses, examPlans, notifications, questionMerges, importTemplates
+        case assetBlobs
     }
 
     init(from decoder: Decoder) throws {
@@ -73,6 +78,7 @@ struct DataPayload: Codable, Sendable {
         notifications = c.lenient("notifications", NotificationPrefs.defaults())
         questionMerges = c.lenient("questionMerges", [String: QuestionMerge]())
         importTemplates = c.lenient("importTemplates", [String: [String: String]]())
+        assetBlobs = c.lenient("assetBlobs", [String: String]())
         // chats：兼容旧格式 [String: [AIChatMessage]]
         if let sessions = try? c.decode([String: ChatSession].self, forKey: .chats) {
             chats = sessions

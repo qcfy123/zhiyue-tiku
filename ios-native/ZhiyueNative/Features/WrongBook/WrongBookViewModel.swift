@@ -31,6 +31,11 @@ final class WrongBookViewModel {
     var analysisTotal = 0
     /// 待重做的临时练习；非 nil 时推入答题页。
     var redoRun: BuiltPractice?
+    /// 批量任务失败数量与可取消任务句柄。
+    var analysisFailed = 0
+    var genFailed = 0
+    @ObservationIgnored private var analysisTask: Task<Void, Never>?
+    @ObservationIgnored private var genTask: Task<Void, Never>?
 
     init(store: AppStore) {
         self.store = store
@@ -51,6 +56,9 @@ final class WrongBookViewModel {
     var items: [WrongItem] {
         let rev = store.wrongRevision
         if itemsRevision != rev || itemsFilter != filter || itemsSubject != subjectFilter {
+            // 错题被别的窗口 / 批量操作删除后，把已选集合里失效的 ID 清掉（029）。
+            let alive = Set(store.wrong.map(\.id))
+            if !selected.isSubset(of: alive) { selected.formIntersection(alive) }
             var list = store.wrong
             if !subjectFilter.isEmpty { list = list.filter { $0.subject == subjectFilter } }
             switch filter {
@@ -99,12 +107,16 @@ final class WrongBookViewModel {
 
     func isSelected(_ item: WrongItem) -> Bool { selected.contains(item.id) }
 
+    var batchBusy: Bool { genBusy || analysisBusy }
+
     func toggleSelection(_ item: WrongItem) {
+        guard !batchBusy else { return }
         if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
     }
 
     /// 进入 / 退出多选；退出时清空已选，避免残留的选中态误导下一次批量操作。
     func toggleSelecting() {
+        guard !batchBusy else { return }
         selecting.toggle()
         if !selecting { selected = [] }
     }
@@ -120,6 +132,7 @@ final class WrongBookViewModel {
 
     /// 全选 / 取消全选只动当前筛选可见的 ID，保留其他筛选下的已选项。
     func toggleSelectAll() {
+        guard !batchBusy else { return }
         let ids = items.map(\.id)
         guard !ids.isEmpty else { return }
         if ids.allSatisfy({ selected.contains($0) }) {
@@ -135,9 +148,8 @@ final class WrongBookViewModel {
     func startRedo(refs: [String]) {
         let wanted = Set(refs)
         guard !wanted.isEmpty else { return }
-        let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                             wrong: store.wrong, records: store.records)
-        let picked = all.filter { wanted.contains($0.ref) }
+        let all = store.searchItems()
+        let picked = all.filter { wanted.contains(store.resolveRef($0.ref)) || wanted.contains($0.ref) }
         guard let run = PracticeBuilder.build(items: picked, kind: "wrong",
                                               title: "错题重做（" + String(picked.count) + " 题）") else { return }
         redoRun = run
@@ -181,10 +193,10 @@ final class WrongBookViewModel {
 
     // MARK: - 批量 AI 同类题
 
-    /// 批量分析选中错题（顺序调用，避免并发限流；最多 20 题/批）。
+    /// 批量分析选中错题：稳定使用已选的全部题目（不随筛选变化），逐题进度、可取消（027 / 031 / 049）。
     func batchAnalyze() {
-        let targets = items.filter { selected.contains($0.id) }
-        guard !analysisBusy, !targets.isEmpty else { return }
+        let targets = store.wrong.filter { selected.contains($0.id) }
+        guard !analysisBusy, !genBusy, !targets.isEmpty else { return }
         if SecretStore.aiKey.isEmpty {
             store.toast("请先在设置 → AI 辅导 配置 API Key 与模型")
             return
@@ -193,53 +205,89 @@ final class WrongBookViewModel {
             store.toast("请先在设置 → AI 辅导 选择模型")
             return
         }
-        let batch = Array(targets.prefix(20))
         analysisBusy = true
         analysisDone = 0
-        analysisTotal = batch.count
-        Task { @MainActor in
+        analysisTotal = targets.count
+        analysisFailed = 0
+        analysisTask?.cancel()
+        analysisTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.analysisBusy = false
+                self.analysisTask = nil
+            }
             var ok = 0
             var fail = 0
-            for w in batch {
+            for w in targets {
+                if Task.isCancelled { break }
                 let ref = QuestionRef.make(w.paperId, w.question.id)
                 let res = await self.store.analyzeWrong(questionRef: ref, userAnswer: w.userAnswer)
+                if Task.isCancelled { break }
                 switch res {
                 case .success: ok += 1
                 case .failure: fail += 1
                 }
                 self.analysisDone += 1
+                self.analysisFailed = fail
             }
-            self.analysisBusy = false
+            guard !Task.isCancelled else {
+                self.store.toast("已取消批量 AI 分析：完成 " + String(ok) + " 题")
+                return
+            }
             var msg = "AI 分析完成：" + String(ok) + " 题"
             if fail > 0 { msg += "，失败 " + String(fail) + " 题" }
-            if targets.count > batch.count { msg += "（本次最多分析前 20 题）" }
             self.store.toast(msg)
             self.selecting = false
             self.selected = []
         }
     }
 
-    /// 逐题生成后汇总进「AI 同类题」试卷；进度写进 genDone / genTotal 供底栏显示。
+    /// 取消批量分析 / 批量同类题（049）。
+    func cancelBatch() {
+        if analysisBusy { analysisTask?.cancel() }
+        if genBusy { genTask?.cancel() }
+    }
+
+    /// 逐题生成后汇总进「AI 同类题」试卷；进度写进 genDone / genTotal，可取消（049 / 071）。
     func batchGenerate() {
-        let qs = selectedQuestions
-        guard !genBusy, !qs.isEmpty else { return }
+        let picked = store.wrong.filter { selected.contains($0.id) }
+        let qs = picked.map { $0.question }
+        guard !genBusy, !analysisBusy, !qs.isEmpty else { return }
+        // 科目取所选题目自身（唯一时），不再受当前 subjectFilter 影响（071）。
+        let subjects = Set(picked.map { $0.subject }.filter { !$0.isEmpty })
+        let subject = subjects.count == 1 ? (subjects.first ?? "") : ""
         genBusy = true
         genDone = 0
         genTotal = qs.count
-        Task { @MainActor in
-            defer { self.genBusy = false }
+        genFailed = 0
+        genTask?.cancel()
+        genTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.genBusy = false
+                self.genTask = nil
+            }
             var made: [Question] = []
             var fail = 0
             for q in qs {
+                if Task.isCancelled { break }
                 do {
                     made.append(try await AIGen.generate(q, settings: self.store.settings))
                 } catch {
                     fail += 1
                 }
                 self.genDone += 1
+                self.genFailed = fail
+            }
+            if Task.isCancelled {
+                if !made.isEmpty {
+                    _ = self.store.addSimilarQuestions(made, subject: subject)
+                }
+                self.store.toast("已取消批量同类题：已生成 " + String(made.count) + " 道")
+                return
             }
             if !made.isEmpty {
-                _ = self.store.addSimilarQuestions(made, subject: self.subjectFilter)
+                _ = self.store.addSimilarQuestions(made, subject: subject)
                 self.store.toast("已生成 " + String(made.count) + " 道同类题"
                                  + (fail > 0 ? "（" + String(fail) + " 道失败）" : "")
                                  + "，见试卷「AI 同类题」")
@@ -277,12 +325,13 @@ final class WrongDetailViewModel {
     var aiTitle: String { store.settings.ai.model.isEmpty ? "AI 讲解（先在设置里配置）" : "AI 讲解" }
 
     func makeAIContext() -> AIContext {
-        AIContext(question: item.question, userAnswer: item.userAnswer, label: "错题", answerText: answerText)
+        AIContext(question: item.question, userAnswer: item.userAnswer, label: "错题",
+                  answerText: answerText, paperId: item.paperId)
     }
 
-    /// 单题重做用的临时试卷：题号用 questionRef，原始 paperId / questionId 通过 source 保留。
+    /// 单题重做用的临时试卷：题号用规范 questionRef，原始 paperId / questionId 通过 source 保留（045 / 104）。
     var redoPaper: Paper {
-        let ref = QuestionRef.make(item.paperId, item.question.id)
+        let ref = store.resolveRef(QuestionRef.make(item.paperId, item.question.id))
         var q = item.question
         q.id = ref
         return Paper(title: "错题重做",
@@ -293,7 +342,8 @@ final class WrongDetailViewModel {
     }
 
     var redoSource: PracticeSource {
-        PracticeSource(kind: "wrong", questionRefs: [QuestionRef.make(item.paperId, item.question.id)])
+        let ref = store.resolveRef(QuestionRef.make(item.paperId, item.question.id))
+        return PracticeSource(kind: "wrong", questionRefs: [ref])
     }
 
     /// 标为已掌握 / 未掌握，并给出提示。

@@ -188,6 +188,8 @@ struct ReviewSessionView: View {
     @State private var revealed = false
     @State private var selected = Set<String>()
     @State private var doneCount = 0
+    @State private var skippedCount = 0
+    @State private var rated = false
     @State private var finished = false
 
     private var current: ReviewCardItem? { index < queue.count ? queue[index] : nil }
@@ -239,8 +241,10 @@ struct ReviewSessionView: View {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 42))
                 .foregroundColor(pal.ok)
-            Text(doneCount > 0 ? "本次复习完成" : "没有可复习的题目").font(.headline)
-            Text(doneCount > 0 ? "共评价 " + String(doneCount) + " 道题，新的复习时间已按评价排好。" : "到期题目可能在另一台设备上已复习，或原试卷已删除。")
+            Text(doneCount > 0 || skippedCount > 0 ? "本次复习完成" : "没有可复习的题目").font(.headline)
+            Text(doneCount > 0 || skippedCount > 0
+                 ? "共评价 " + String(doneCount) + " 道题" + (skippedCount > 0 ? "，跳过 " + String(skippedCount) + " 道题" : "") + "，新的复习时间已按评价排好。"
+                 : "到期题目可能在另一台设备上已复习，或原试卷已删除。")
                 .font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
             Button("完成") { dismiss() }
                 .buttonStyle(GlassCTAStyle(prominent: true))
@@ -299,14 +303,17 @@ struct ReviewSessionView: View {
                                    fontSize: store.settings.fontSize) {
                         choose(letter, multi: q.type == .multi)
                     }
+                    .disabled(revealed)
                 }
             }
         case .judge:
             VStack(spacing: 8) {
                 GlassOptionRow(letter: "A", text: "正确", chosen: selected.contains("A"),
                                fontSize: store.settings.fontSize) { choose("A", multi: false) }
+                    .disabled(revealed)
                 GlassOptionRow(letter: "B", text: "错误", chosen: selected.contains("B"),
                                fontSize: store.settings.fontSize) { choose("B", multi: false) }
+                    .disabled(revealed)
             }
         default:
             Text("填空题 / 简答题：先在草稿或心里作答，再查看参考答案。")
@@ -315,6 +322,8 @@ struct ReviewSessionView: View {
     }
 
     private func choose(_ letter: String, multi: Bool) {
+        // 答案揭晓后锁定选项，避免事后改答案污染复习记录（048 / A22）。
+        guard !revealed, !rated else { return }
         if multi {
             if selected.contains(letter) { selected.remove(letter) } else { selected.insert(letter) }
         } else {
@@ -364,6 +373,7 @@ struct ReviewSessionView: View {
                                      in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(GlassPressStyle(scale: 0.97))
+                    .disabled(rated)
                 }
             }
             Text("评价只影响这道题的下次复习时间，不会修改原题或错题集。")
@@ -393,6 +403,8 @@ struct ReviewSessionView: View {
     }
 
     private func rate(_ card: ReviewCardItem, _ r: ReviewRating) {
+        guard !rated else { return }
+        rated = true
         let q = card.question
         var correct: Bool? = nil
         if !selected.isEmpty, q.type == .single || q.type == .multi || q.type == .judge {
@@ -405,7 +417,7 @@ struct ReviewSessionView: View {
     }
 
     private func skip() {
-        doneCount += 0
+        skippedCount += 1
         advance()
     }
 
@@ -413,6 +425,7 @@ struct ReviewSessionView: View {
         if index + 1 < queue.count {
             index += 1
             revealed = false
+            rated = false
             selected = []
         } else {
             finished = true
@@ -458,7 +471,7 @@ private struct ReviewHistoryPage: View {
                                     hint: "在「复习」里完成一次评价后，这里会留下每次的间隔变化")
                 } else {
                     LazyVStack(spacing: 8) {
-                        ForEach(vm.historyEvents.prefix(300)) { e in
+                        ForEach(vm.historyEvents) { e in
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack(spacing: 8) {
                                     Text(vm.questionLabel(for: e.questionRef))

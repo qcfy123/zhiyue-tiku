@@ -43,16 +43,9 @@ enum V16Merge {
                 if ru > lu {
                     out.links[ref] = rl
                     changed = true
-                } else if ru == lu {
-                    var ids = ll.knowledgePointIds
-                    for id in rl.knowledgePointIds where !ids.contains(id) { ids.append(id) }
-                    if ids.count != ll.knowledgePointIds.count {
-                        var nl = ll
-                        nl.knowledgePointIds = ids
-                        out.links[ref] = nl
-                        changed = true
-                    }
                 }
+                // 同时间戳不合并（A46）：删除关联后与旧设备同秒合并会把已删除关联加回来，
+                // 保持本地版本，等下一次明确编辑用更新的 updatedAt 覆盖。
             } else {
                 out.links[ref] = rl
                 changed = true
@@ -74,7 +67,6 @@ enum V16Merge {
                 changed = true
             }
         }
-        if out.count > 1000 { out = Array(out.suffix(1000)) }
         return (out, changed)
     }
 
@@ -122,7 +114,11 @@ enum V16Merge {
         out.assetSchemaVersion = max(out.assetSchemaVersion, remote.assetSchemaVersion)
         for rm in remote.items where !rm.assetId.isEmpty {
             if let i = out.items.firstIndex(where: { $0.assetId == rm.assetId }) {
-                if out.items[i] != rm { out.items[i] = rm; changed = true }
+                // 资源元数据按 createdAt 取新，避免旧远端覆盖本地较新信息（A36）。
+                let l = out.items[i]
+                let lc = Clock.date(l.createdAt) ?? .distantPast
+                let rc = Clock.date(rm.createdAt) ?? .distantPast
+                if rc > lc, l != rm { out.items[i] = rm; changed = true }
             } else {
                 out.items.append(rm)
                 changed = true

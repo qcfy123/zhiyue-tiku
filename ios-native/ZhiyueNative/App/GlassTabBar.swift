@@ -99,14 +99,23 @@ struct GlassTabBar: View {
         .foregroundStyle(highlight ? pal.primary : .secondary)
     }
 
-    /// 底下那一行四个标签。
+    /// 底下那一行五个标签：使用真实 Button 提供完整按钮语义（125），手势层只负责拖动镜头。
     private var row: some View {
         HStack(spacing: 0) {
             ForEach(0..<items.count, id: \.self) { i in
-                item(i, highlight: false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button {
+                    onTap(i)
+                } label: {
+                    item(i, highlight: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(items[i].0)
+                .accessibilityAddTraits(tabs.tab == i ? [.isButton, .isSelected] : [.isButton])
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
     /// 镜头：玻璃块 + 里面那份放大的标签内容。
@@ -141,6 +150,7 @@ struct GlassTabBar: View {
             // 长按放大：内容连同玻璃一起绕镜头中心放大，之后才挪到镜头位置
             .scaleEffect(tabs.lensScale)
             .offset(x: lensX)
+            .accessibilityHidden(true)
             .animation(.spring(response: 0.3, dampingFraction: 0.68), value: tabs.lensScale)
     }
 

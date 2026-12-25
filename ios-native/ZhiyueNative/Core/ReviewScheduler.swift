@@ -42,8 +42,8 @@ enum ReviewScheduler {
     static func freshState(questionRef: String, dueNow: Bool = true) -> ReviewState {
         ReviewState(questionRef: questionRef, stage: 0, repetitions: 0, intervalDays: 0,
                     easeFactor: newEase, lastReviewedAt: "",
-                    nextReviewAt: dueNow ? Clock.iso() : "", lastRating: "",
-                    lapseCount: 0, updatedAt: Clock.iso(), algorithmVersion: algorithmVersion)
+                    nextReviewAt: dueNow ? Clock.isoMillis() : "", lastRating: "",
+                    lapseCount: 0, updatedAt: Clock.isoMillis(), algorithmVersion: algorithmVersion)
     }
 
     /// 根据上次状态与本次评价计算新状态，并生成一条可合并的复习事件。
@@ -87,10 +87,10 @@ enum ReviewScheduler {
             next = reviewedAt.addingTimeInterval(interval * 86_400)
         }
 
-        let atText = Clock.iso(reviewedAt)
+        let atText = Clock.isoMillis(reviewedAt)
         let state = ReviewState(questionRef: base.questionRef, stage: stage, repetitions: reps,
                                 intervalDays: interval, easeFactor: ease,
-                                lastReviewedAt: atText, nextReviewAt: Clock.iso(next),
+                                lastReviewedAt: atText, nextReviewAt: Clock.isoMillis(next),
                                 lastRating: rating.rawValue, lapseCount: lapse,
                                 updatedAt: atText, algorithmVersion: algorithmVersion)
         let event = ReviewEvent(questionRef: base.questionRef, rating: rating.rawValue,
@@ -111,7 +111,16 @@ enum ReviewScheduler {
             return $0.id < $1.id
         }
         guard let first = sorted.first else { return nil }
-        var state = ReviewState(questionRef: first.questionRef)
+        // 事件被历史上限裁剪后，首条事件的 prev* 字段仍保留裁剪前的状态：
+        // 用它作为重放起点，避免从零重放导致间隔/难度回退。
+        var state = ReviewState(questionRef: first.questionRef,
+                                stage: max(0, first.prevStage),
+                                repetitions: max(0, first.prevStage),
+                                intervalDays: max(0, first.prevIntervalDays),
+                                easeFactor: first.prevEase > 0 ? first.prevEase : newEase,
+                                lastReviewedAt: "", nextReviewAt: "",
+                                lastRating: "", lapseCount: 0,
+                                updatedAt: first.reviewedAt)
         for e in sorted {
             guard let rating = ReviewRating(rawValue: e.rating) else { continue }
             let at = Clock.date(e.reviewedAt) ?? Date()

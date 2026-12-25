@@ -73,8 +73,10 @@ final class ReviewViewModel {
     }
 
     var snapshot: DailyPlanSnapshot {
+        let minute = Int(Date().timeIntervalSince1970 / 60)
         let key = String(store.papersRevision) + "|" + String(store.wrongRevision) + "|"
             + String(store.studyRevision) + "|" + String(store.recordsRevision) + "|" + Clock.dayKey()
+            + "|" + String(minute)
         if cachedSnapshot == nil || snapshotKey != key {
             cachedSnapshot = store.dailySnapshot()
             snapshotKey = key
@@ -119,17 +121,29 @@ final class ReviewViewModel {
     }
 
     func questionLabel(for ref: String) -> String {
-        guard let parsed = QuestionRef.parse(ref),
-              let i = store.indexOfPaper(parsed.paperId), i < store.papers.count else { return ref }
-        let p = store.papers[i]
-        guard let q = p.questions.first(where: { $0.id == parsed.questionId }) else { return p.title }
-        let plain = Markup.plain(q.question, imageHint: false)
-        return plain.count > 46 ? String(plain.prefix(46)) + "…" : plain
+        let resolved = store.resolveRef(ref)
+        if let parsed = QuestionRef.parse(resolved),
+           let i = store.indexOfPaper(parsed.paperId), i < store.papers.count {
+            let p = store.papers[i]
+            if let q = p.questions.first(where: { $0.id == parsed.questionId }) {
+                let plain = Markup.plain(q.question, imageHint: false)
+                return plain.count > 46 ? String(plain.prefix(46)) + "…" : plain
+            }
+        }
+        // 原题删除：用事件里保存的题目快照摘要，而不是只显示内部 ref（151）。
+        if let e = historyEvents.first(where: { $0.questionRef == ref || $0.questionRef == resolved }),
+           !e.questionPreview.isEmpty { return e.questionPreview }
+        return "题目已删除"
     }
 
     func paperTitle(for ref: String) -> String {
-        guard let parsed = QuestionRef.parse(ref),
-              let i = store.indexOfPaper(parsed.paperId), i < store.papers.count else { return "" }
-        return store.papers[i].title
+        let resolved = store.resolveRef(ref)
+        if let parsed = QuestionRef.parse(resolved),
+           let i = store.indexOfPaper(parsed.paperId), i < store.papers.count {
+            return store.papers[i].title
+        }
+        if let e = historyEvents.first(where: { $0.questionRef == ref || $0.questionRef == resolved }),
+           !e.paperTitle.isEmpty { return e.paperTitle }
+        return ""
     }
 }

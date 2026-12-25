@@ -31,6 +31,10 @@ private struct WrongDetailContent: View {
     @State private var analysisError = ""
     @State private var confirmAnalyze = false
     @State private var practiceRun: BuiltPractice?
+    @State private var analysisTask: Task<Void, Never>?
+    @State private var showCollectionPicker = false
+    @State private var learnKp: KnowledgePoint?
+    @State private var practiceBusy = false
 
     private var questionRef: String { QuestionRef.make(vm.item.paperId, vm.item.question.id) }
 
@@ -125,6 +129,42 @@ private struct WrongDetailContent: View {
             .navigationDestination(item: $practiceRun) { run in
                 QuizView(paper: run.paper, mode: run.mode, source: run.source)
             }
+            .navigationDestination(item: $learnKp) { kp in
+                KnowledgeDetailView(kpId: kp.id)
+            }
+            .sheet(isPresented: $showCollectionPicker) {
+                NavigationStack {
+                    List {
+                        if store.activeCollections().isEmpty {
+                            Text("还没有专题，可先在「题库 → 专题夹」新建").font(.footnote).foregroundColor(.secondary)
+                        }
+                        ForEach(store.activeCollections()) { c in
+                            let on = store.collectionsContaining(questionRef).contains { $0.id == c.id }
+                            Button {
+                                if on { store.removeQuestion(questionRef, fromCollection: c.id) }
+                                else { store.addQuestion(questionRef, toCollection: c.id) }
+                                store.toast(on ? "已从专题「" + c.name + "」移除" : "已加入专题「" + c.name + "」")
+                                showCollectionPicker = false
+                            } label: {
+                                HStack {
+                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    Text(c.name)
+                                    Spacer()
+                                    Text(String(store.collectionRefs(c.id).count) + " 题").font(.caption2).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("加入专题夹")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { showCollectionPicker = false }
+                        }
+                    }
+                }
+                .environment(\.flowBG, false)
+            }
             .onAppear {
                 analysis = store.findAnalysis(questionRef: questionRef, question: vm.item.question,
                                               userAnswer: vm.item.userAnswer)
@@ -135,9 +175,13 @@ private struct WrongDetailContent: View {
             } message: {
                 Text("将把题目、选项、标准答案与你的作答发送到已配置的 AI 接口；历史作答摘要发送受设置开关控制。AI 不会修改标准答案。")
             }
+            .onDisappear { analysisTask?.cancel() }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    GlassIconButton(system: "xmark", inToolbar: true) { dismiss() }
+                    GlassIconButton(system: "xmark", inToolbar: true) {
+                        analysisTask?.cancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     GlassIconButton(system: vm.item.mastered ? "checkmark.circle.fill" : "checkmark.circle",
@@ -207,8 +251,11 @@ private struct WrongDetailContent: View {
                 Spacer()
                 let linked = store.knowledgePoints(for: questionRef).contains { $0.name == a.analysis.knowledgePoint }
                 GlassSmallButton(title: linked ? "已关联" : "确认关联", icon: "link", disabled: linked) {
-                    _ = store.confirmSuggestedKnowledge(ref: questionRef, name: a.analysis.knowledgePoint)
-                    store.toast("已关联知识点：" + a.analysis.knowledgePoint)
+                    if store.confirmSuggestedKnowledge(ref: questionRef, name: a.analysis.knowledgePoint) != nil {
+                        store.toast("已关联知识点：" + a.analysis.knowledgePoint)
+                    } else {
+                        store.toast("关联失败：知识点名称可能重复或已删除")
+                    }
                 }
             }
         }
@@ -216,7 +263,7 @@ private struct WrongDetailContent: View {
             FlowRow(spacing: 6, lineSpacing: 6) {
                 ForEach(a.analysis.suggestedActions, id: \.self) { act in
                     Button {
-                        runSuggestedAction(act)
+                        runSuggestedAction(act, analysis: a)
                     } label: {
                         Text("✓ " + AIAnalysisService.actionLabel(act)).font(.caption)
                     }
@@ -227,8 +274,10 @@ private struct WrongDetailContent: View {
             }
         }
         HStack(spacing: 8) {
-            GlassSmallButton(title: "重新分析", icon: "arrow.clockwise") { runAnalysis(force: true) }
+            GlassSmallButton(title: analysisLoading ? "分析中…" : "重新分析", icon: "arrow.clockwise",
+                             disabled: analysisLoading) { runAnalysis(force: true) }
             GlassSmallButton(title: "删除", icon: "trash", destructive: true) {
+                analysisTask?.cancel()
                 store.deleteAnalysis(a.id)
                 analysis = nil
                 analysisError = ""
@@ -248,9 +297,13 @@ private struct WrongDetailContent: View {
         guard !analysisLoading else { return }
         analysisLoading = true
         analysisError = ""
-        Task { @MainActor in
-            let res = await store.analyzeWrong(questionRef: questionRef, userAnswer: vm.item.userAnswer,
+        analysisTask?.cancel()
+        let ref = questionRef
+        let ua = vm.item.userAnswer
+        analysisTask = Task { @MainActor in
+            let res = await store.analyzeWrong(questionRef: ref, userAnswer: ua,
                                                attemptId: "", force: force)
+            guard !Task.isCancelled else { return }
             analysisLoading = false
             switch res {
             case .success(let a): analysis = a
@@ -259,21 +312,43 @@ private struct WrongDetailContent: View {
         }
     }
 
-    private func runSuggestedAction(_ act: String) {
+    private func runSuggestedAction(_ act: String, analysis a: WrongAnswerAnalysis) {
         switch act {
         case "review":
             let added = store.addToReview(questionRef)
             store.toast(added ? "已加入间隔复习" : "已在复习队列中")
         case "practice_similar":
-            let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                                 wrong: store.wrong, records: store.records)
-            let items = all.filter { $0.ref == questionRef || $0.question.tags.contains { vm.item.question.tags.contains($0) && !$0.isEmpty } }
-            guard let built = PracticeBuilder.build(items: items, kind: "wrong", title: "巩固练习 · 相似题", limit: 10) else {
-                store.toast("没有可用的相关题目"); return
+            guard !practiceBusy else { return }
+            practiceBusy = true
+            let target = store.resolveRef(questionRef)
+            let tags = vm.item.question.tags
+            Task { @MainActor in
+                let all = await store.searchItemsAsync()
+                // 先按同标签 / 原题筛，数量不足时逐步放宽到同题型，仍不足则取全部候选。
+                var items = all.filter { $0.ref == target || $0.question.tags.contains { tags.contains($0) && !$0.isEmpty } }
+                if items.count < 2 {
+                    items = all.filter { $0.ref == target || $0.question.type == vm.item.question.type }
+                }
+                if items.count < 2 { items = all }
+                practiceBusy = false
+                guard let built = PracticeBuilder.build(items: items, kind: "wrong",
+                                                        title: "巩固练习 · 相似题", limit: 10) else {
+                    store.toast("没有可用的相关题目")
+                    return
+                }
+                practiceRun = built
             }
-            practiceRun = built
         case "add_collection":
-            store.toast("可在题目详情页加入专题夹")
+            showCollectionPicker = true
+        case "re_learn":
+            if let kp = store.findKnowledgePoint(named: a.analysis.knowledgePoint) {
+                learnKp = kp
+            } else if let first = store.knowledgePoints(for: questionRef).first {
+                learnKp = first
+            } else {
+                let added = store.addToReview(questionRef)
+                store.toast(added ? "未找到对应知识点，已加入间隔复习" : "未找到对应知识点，可在知识点管理中创建")
+            }
         default:
             store.toast("可在知识点页查看相关内容")
         }

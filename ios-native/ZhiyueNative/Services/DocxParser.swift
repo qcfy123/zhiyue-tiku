@@ -19,6 +19,11 @@ enum DocxParser {
         var inText = false
         var paragraphIndex = -1
         var embeds: [(rid: String, paragraph: Int)] = []
+        // 自动编号（A59）：按 numId + 层级维护计数器，把 Word 列表序号写回段落文本。
+        var numberingCounters: [String: Int] = [:]
+        var paragraphHasNumber = false
+        var currentNumId = ""
+        var currentLevel = 0
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -26,7 +31,16 @@ enum DocxParser {
             switch name {
             case "p":
                 current = ""
+                paragraphHasNumber = false
+                currentNumId = ""
+                currentLevel = 0
                 paragraphIndex += 1
+            case "numPr":
+                paragraphHasNumber = true
+            case "numId":
+                if let v = attributeDict["w:val"] ?? attributeDict["val"] { currentNumId = v }
+            case "ilvl":
+                if let v = attributeDict["w:val"] ?? attributeDict["val"], let n = Int(v) { currentLevel = n }
             case "t":
                 inText = true
             case "tab":
@@ -52,6 +66,24 @@ enum DocxParser {
             let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
             if name == "t" { inText = false }
             if name == "p" {
+                if paragraphHasNumber {
+                    let key = (currentNumId.isEmpty ? "1" : currentNumId) + "-" + String(currentLevel)
+                    // 进入更深层级时重置该层及更深的计数器；同级递增。
+                    var n = (numberingCounters[key] ?? 0) + 1
+                    for k in Array(numberingCounters.keys) where k.hasPrefix((currentNumId.isEmpty ? "1" : currentNumId) + "-") {
+                        if let lv = Int(k.split(separator: "-").last ?? ""), lv > currentLevel { numberingCounters[k] = 0 }
+                    }
+                    if n < 1 { n = 1 }
+                    numberingCounters[key] = n
+                    let indent = String(repeating: "  ", count: max(0, currentLevel))
+                    let marker: String
+                    if currentLevel == 0 {
+                        marker = String(n) + ". "
+                    } else {
+                        marker = "(" + String(n) + ") "
+                    }
+                    current = indent + marker + current
+                }
                 paragraphs.append(current)
                 current = ""
             }
@@ -118,6 +150,7 @@ enum DocxParser {
             case "gif": mime = "image/gif"
             case "jpg", "jpeg": mime = "image/jpeg"
             case "webp": mime = "image/webp"
+            case "svg": mime = "image/svg+xml"
             default: mime = "application/octet-stream"
             }
             images.append(ImportImage(data: d, mimeType: mime, paragraphIndex: emb.paragraph, name: (normalized as NSString).lastPathComponent))

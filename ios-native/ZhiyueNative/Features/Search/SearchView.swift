@@ -36,7 +36,12 @@ private struct SearchPage: View {
                     recentBar
                 }
                 resultHeader
-                if vm.results.isEmpty {
+                if vm.loadingIndex && vm.results.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在构建搜索索引…").font(.footnote).foregroundColor(.secondary)
+                    }.padding(.top, 8)
+                } else if vm.results.isEmpty {
                     GlassEmptyState(icon: "magnifyingglass",
                                     title: "没有找到匹配的题目",
                                     hint: vm.query.isEmpty ? "输入关键词，或点右上角「筛选」按科目 / 题型 / 难度 / 收藏 / 复习状态查找" : "试试减少筛选条件，或换一个关键词")
@@ -76,28 +81,34 @@ private struct SearchPage: View {
         .navigationDestination(item: $vm.run) { run in
             QuizView(paper: run.paper, mode: run.mode, source: run.source)
         }
+        .task(id: vm.indexKey) { await vm.loadIndex() }
     }
 
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-            TextField("搜索题干、选项、答案、解析、标签、备注", text: $vm.query.keyword)
+            TextField("搜索题干、选项、答案、解析、标签、备注", text: $vm.keywordDraft)
                 .font(.subheadline)
                 .submitLabel(.search)
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
-                .onSubmit { vm.commitSearch() }
-            if !vm.query.keyword.isEmpty {
+                .onSubmit {
+                    vm.query.keyword = vm.keywordDraft
+                    vm.commitSearch()
+                }
+            if !vm.keywordDraft.isEmpty {
                 Button {
-                    vm.query.keyword = ""
+                    vm.setKeyword("")
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                 }
+                .accessibilityLabel("清空搜索词")
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .glassField(14)
+        .task(id: vm.keywordDraft) { await vm.applyKeywordDebounce() }
     }
 
     private var quickBar: some View {
@@ -138,7 +149,15 @@ private struct SearchPage: View {
             FlowRow(spacing: 6, lineSpacing: 6) {
                 ForEach(vm.recentSearches, id: \.self) { term in
                     GlassChip(text: term, on: false) {
-                        vm.query.keyword = term
+                        vm.setKeyword(term)
+                    }
+                    .contextMenu {
+                        Button {
+                            vm.setKeyword(term)
+                        } label: { Label("使用这个词", systemImage: "magnifyingglass") }
+                        Button(role: .destructive) {
+                            vm.removeRecent(term)
+                        } label: { Label("删除这条历史", systemImage: "trash") }
                     }
                 }
             }
@@ -292,18 +311,16 @@ private struct SearchFilterSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     group("科目") {
                         FlowRow(spacing: 6, lineSpacing: 6) {
-                            GlassChip(text: "全部", on: vm.query.subject.isEmpty) { vm.query.subject = "" }
+                            GlassChip(text: "全部", on: vm.query.subject.isEmpty) { vm.setSubject("") }
                             ForEach(vm.subjects, id: \.self) { s in
-                                GlassChip(text: s, on: vm.query.subject == s) { vm.query.subject = s }
+                                GlassChip(text: s, on: vm.query.subject == s) { vm.setSubject(s) }
                             }
                         }
                     }
                     group("试卷") {
-                        GlassMenuRow(label: "指定试卷", selection: Binding(get: { vm.query.paperId }, set: { vm.query.paperId = $0 }),
+                        GlassMenuRow(label: "指定试卷", selection: Binding(get: { vm.query.paperId }, set: { vm.setPaperId($0) }),
                                      options: [""] + vm.papers.map(\.id),
-                                     name: { id in
-                                         id.isEmpty ? "全部试卷" : (vm.papers.first { $0.id == id }?.title ?? id)
-                                     })
+                                     name: { id in vm.paperOptionName(id) })
                     }
                     multiGroup("题型", options: QType.allCases.map { ($0.rawValue, $0.short) }, selection: $vm.query.types)
                     if !vm.allTags.isEmpty {

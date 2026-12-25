@@ -21,7 +21,15 @@ enum PhotoOCR {
                 let req = VNRecognizeTextRequest()
                 req.recognitionLevel = .accurate
                 req.usesLanguageCorrection = true
-                req.recognitionLanguages = ["zh-Hans", "en-US"]
+                // 扩展语言覆盖：简体 / 繁体中文、英文、日文、韩文；系统不支持的语言自动剔除（A58）。
+                let desired = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
+                if let supported = try? VNRecognizeTextRequest.supportedRecognitionLanguages(
+                    for: .accurate, revision: VNRecognizeTextRequestRevision3) {
+                    let picked = desired.filter { supported.contains($0) }
+                    req.recognitionLanguages = picked.isEmpty ? ["zh-Hans", "en-US"] : picked
+                } else {
+                    req.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+                }
                 let handler = VNImageRequestHandler(cgImage: cg, orientation: orientation, options: [:])
                 var text = ""
                 do {

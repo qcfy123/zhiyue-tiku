@@ -34,7 +34,7 @@ enum QuestionTextParser {
     }
 
     private static func optionLine(_ line: String) -> (letter: String, text: String)? {
-        let p = "^\\s*[（(]?\\s*([A-Ha-h])\\s*[\\)）]?\\s*[\\.、．:：]\\s*(.+)$"
+        let p = "^\\s*[（(]?\\s*([A-Za-z])\\s*[\\)）]?\\s*[\\.、．:：]\\s*(.+)$"
         guard let re = try? NSRegularExpression(pattern: p),
               let m = re.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
               m.numberOfRanges >= 3 else { return nil }
@@ -89,6 +89,8 @@ enum QuestionTextParser {
             paragraphIndex += 1
             let line = lineRaw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { continue }
+            // 内容行保留行首缩进（代码题 / 程序输出缩进不能丢，A61），只去掉行尾空白。
+            let contentLine = lineRaw.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             // 页眉页脚常见噪声
             if line.count <= 12, (line.contains("第 ") || line.contains("第")), line.contains("页") && line.contains("/") { continue }
             let (isQ, stemRest) = isQuestionStart(line)
@@ -119,11 +121,18 @@ enum QuestionTextParser {
                                               sourceParagraph: sourceParagraphBase.map { $0 + paragraphIndex } ?? paragraphIndex,
                                               type: "single", question: "")
                 }
-                // 选项字母按出现顺序入列，忽略字母本身
-                cur?.options.append(opt.text)
-                if (cur?.options.count ?? 0) > 8 { cur?.options.removeLast() }
+                // 按原始选项字母定位（A=0, B=1…），不再限制 A-H，也保留原文顺序（A24 / A64）。
+                if let scalar = opt.letter.uppercased().unicodeScalars.first {
+                    let idx = Int(scalar.value) - 65
+                    if idx >= 0, idx < 26 {
+                        var arr = cur?.options ?? []
+                        while arr.count <= idx { arr.append("") }
+                        if arr[idx].isEmpty { arr[idx] = opt.text } else { arr[idx] += "\n" + opt.text }
+                        cur?.options = arr
+                    }
+                }
                 mode = "option"
-                if cur?.options.count == 1 { cur?.type = "single" }
+                if (cur?.options.filter { !$0.isEmpty }.count ?? 0) == 1 { cur?.type = "single" }
                 continue
             }
             if let v = labelValue(line, labels: ["参考答案", "正确答案", "答案"]) {
@@ -164,22 +173,22 @@ enum QuestionTextParser {
             switch mode {
             case "stem":
                 if var d = cur {
-                    d.question += (d.question.isEmpty ? "" : "\n") + line
+                    d.question += (d.question.isEmpty ? "" : "\n") + contentLine
                     cur = d
                 }
             case "option":
-                if var d = cur, let last = d.options.indices.last, !line.isEmpty {
-                    d.options[last] += " " + line
+                if var d = cur, let last = d.options.lastIndex(where: { !$0.isEmpty }), !contentLine.isEmpty {
+                    d.options[last] += (d.options[last].isEmpty ? "" : " ") + contentLine.trimmingCharacters(in: .whitespaces)
                     cur = d
                 }
             case "answer":
                 if var d = cur {
-                    d.answer += " " + line
+                    d.answer += " " + contentLine.trimmingCharacters(in: .whitespaces)
                     cur = d
                 }
             case "explanation":
                 if var d = cur {
-                    d.explanation += (d.explanation.isEmpty ? "" : "\n") + line
+                    d.explanation += (d.explanation.isEmpty ? "" : "\n") + contentLine
                     cur = d
                 }
             case "tags":
@@ -190,7 +199,7 @@ enum QuestionTextParser {
                 }
             default:
                 if var d = cur {
-                    d.question += "\n" + line
+                    d.question += "\n" + contentLine
                     cur = d
                 }
             }
@@ -199,15 +208,21 @@ enum QuestionTextParser {
         // 题型推断与答案规范化
         for i in drafts.indices {
             var d = drafts[i]
+            // 去掉按字母定位时尾部可能留下的空占位（如只识别到 A、C）。
+            while let last = d.options.last, last.trimmingCharacters(in: .whitespaces).isEmpty { d.options.removeLast() }
             if d.options.isEmpty {
-                // 无选项：判断/填空/简答
+                // 无选项：判断/填空/简答。单字母 A/B 不再误判成判断题（A62）；
+                // 填空题只在题干含空位标记时推断，短简答不再被吞成填空（A63）。
                 let a = d.answer.trimmingCharacters(in: .whitespaces)
                 let lower = a.lowercased()
-                if ["对", "错", "正确", "错误", "true", "false", "t", "f", "√", "×", "a", "b"].contains(lower) && d.type == "single" {
+                let hasBlank = d.question.contains("___") || d.question.contains("____")
+                    || d.question.contains("（ ）") || d.question.contains("( )")
+                    || d.question.contains("（  ）") || d.question.contains("(  )")
+                if ["对", "错", "正确", "错误", "true", "false", "t", "f", "√", "×"].contains(lower) && d.type == "single" {
                     d.type = "judge"
-                } else if a.count <= 24 && !a.contains("。") && !a.contains("；") && !a.isEmpty {
+                } else if hasBlank && !a.isEmpty {
                     d.type = "fill"
-                } else if d.type == "single" && d.options.isEmpty && !a.isEmpty {
+                } else if d.type == "single" && !a.isEmpty {
                     d.type = "short_answer"
                 }
             } else {
@@ -236,7 +251,7 @@ enum QuestionTextParser {
     }
 
     private static func optionLabelOnly(_ line: String) -> (String, String)? {
-        let p = "^\\s*[（(]?\\s*([A-Ha-h])\\s*[\\)）]?\\s*[\\.、．:：]\\s*$"
+        let p = "^\\s*[（(]?\\s*([A-Za-z])\\s*[\\)）]?\\s*[\\.、．:：]\\s*$"
         guard let re = try? NSRegularExpression(pattern: p),
               let m = re.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
               m.numberOfRanges >= 2 else { return nil }
@@ -281,6 +296,9 @@ enum QuestionTextParser {
         let type: QType
         var opts = draft.options.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if typeRaw == "judge" { opts = [] }
+        // 只保留选择题选项，避免非选择题残留旧选项（182）。
+        let parsedType = QType.parse(typeRaw)
+        if let pt = parsedType, pt != .single, pt != .multi { opts = [] }
         if let parsed = QType.parse(typeRaw) { type = parsed }
         else {
             let letters = DedupCheck.normalizedAnswerLetters(draft.answer)
@@ -292,8 +310,9 @@ enum QuestionTextParser {
         if answer.isEmpty {
             warnings.append("缺少答案，导入后需补全")
         }
+        let safeScore = (draft.score.isFinite && draft.score > 0 && draft.score <= 100_000) ? draft.score : 5
         var q = Question(type: type, question: stem, options: opts, answer: answer,
-                         score: draft.score > 0 ? draft.score : 5,
+                         score: safeScore,
                          explanation: draft.explanation, tags: draft.tags.filter { !$0.isEmpty })
         q.id = "q-" + UUID().uuidString
         return (q, warnings)

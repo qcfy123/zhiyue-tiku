@@ -22,6 +22,7 @@ final class ImportViewModel {
     // MARK: - 粘贴导入
 
     func runJSON() {
+        guard !working else { return }
         let t = title.isEmpty ? "导入的试卷" : title
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             message = "先粘贴 JSON 内容"
@@ -36,6 +37,7 @@ final class ImportViewModel {
     }
 
     func runCSV() {
+        guard !working else { return }
         let t = title.isEmpty ? "CSV 导入的试卷" : title
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             message = "先粘贴 CSV 内容"
@@ -58,6 +60,7 @@ final class ImportViewModel {
     /// 读「文件」App 选中的文件：按扩展名决定走 CSV 还是 JSON。
     /// 读文件与解析都在后台线程；沙箱外文件要显式申请访问权，用完立刻归还。
     func handlePick(_ result: Result<[URL], Error>) {
+        guard !working else { return }
         switch result {
         case .failure(let e):
             message = "打开文件失败：" + e.localizedDescription
@@ -71,16 +74,21 @@ final class ImportViewModel {
                 let loaded = await Task.detached(priority: .userInitiated) { () -> (String?, String?) in
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     guard let data = try? Data(contentsOf: url) else { return (nil, "读不到文件内容") }
-                    guard let body = String(data: data, encoding: .utf8) else {
-                        return (nil, "文件不是 UTF-8 文本，请另存为 UTF-8 再试")
+                    guard let decoded = Importer.decodeText(data) else {
+                        return (nil, "文件编码无法识别，请另存为 UTF-8 或 GB18030 再试")
                     }
-                    return (body, nil)
+                    return (decoded.text, nil)
                 }.value
                 if let err = loaded.1 {
                     message = err
                 } else if let body = loaded.0 {
-                    message = isCSV ? await store.importCSV(body, title: t)
-                                    : await store.importJSON(body, fallbackTitle: t)
+                    // 024：TXT 按内容自动识别 JSON / CSV，而不是一律走 JSON。
+                    let ext = url.pathExtension.lowercased()
+                    let looksJSON = body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")
+                        || body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[")
+                    let useCSV = isCSV || (ext == "txt" && !looksJSON)
+                    message = useCSV ? await store.importCSV(body, title: t)
+                                     : await store.importJSON(body, fallbackTitle: t)
                 }
                 working = false
             }
@@ -90,13 +98,18 @@ final class ImportViewModel {
     // MARK: - 示例
 
     func loadSamples() {
-        let samples = SampleBank.papers()
-        store.addPapers(samples)
-        store.toast("已载入 " + String(samples.count) + " 套示例试卷")
+        guard !working else { return }
+        let n = store.loadSampleBankIfNeeded()
+        store.toast(n > 0 ? "已载入 " + String(n) + " 套示例试卷" : "示例题库已经在题库中，无需重复载入")
     }
 
     /// 导入成功才关弹窗：结果文案以「已导入」开头。
     func isSuccess(_ message: String) -> Bool {
         message.hasPrefix("已导入")
+    }
+
+    /// 更换文件后重置上一个文件遗留的标题 / 学科状态（181）。
+    func resetForNewFile() {
+        title = ""
     }
 }

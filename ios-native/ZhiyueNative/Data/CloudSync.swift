@@ -62,13 +62,39 @@ private struct CloudWrongByType: Codable {
     var items: [WrongItem]
 }
 
+enum CloudError: LocalizedError {
+    case disabled
+    case encodeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .disabled: return "云同步未启用，请先在设置里打开「启用云同步」"
+        case .encodeFailed(let what): return "数据编码失败，已中止上传：" + what
+        }
+    }
+}
+
 /// WebDAV 同步：上传整棵树、下载合并、连通性自检。
 extension AppStore {
 
     var dav: WebDAVClient { WebDAVClient(settings.sync, password: SecretStore.webdavPassword) }
 
-    /// 云端要写的全部文件（相对路径 → JSON 文本）。
-    func cloudTree() -> [(String, String)] {
+    private func prettyJSON<T: Encodable>(_ v: T, label: String) throws -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do {
+            let d = try e.encode(v)
+            guard let s = String(data: d, encoding: .utf8) else { throw CloudError.encodeFailed(label) }
+            return s
+        } catch let err as CloudError {
+            throw err
+        } catch {
+            throw CloudError.encodeFailed(label)
+        }
+    }
+
+    /// 云端要写的全部文件（相对路径 → JSON 文本）。任一编码失败直接抛错，绝不上传空串覆盖云端（A32）。
+    func cloudTree() throws -> [(String, String)] {
         var out: [(String, String)] = []
         var meta = CloudMeta()
         meta.papers = papers.count
@@ -76,63 +102,57 @@ extension AppStore {
         meta.records = records.count
         meta.chats = chats.count
         meta.attempts = attempts.count
-        out.append(("meta.json", prettyJSON(meta)))
-        // ID 会拼进云端路径：非法 ID 的试卷不上云（addPapers 已重生成，这里是兜底）。
         let safePapers = papers.filter { Paper.isValidID($0.id) }
         for p in safePapers {
-            out.append(("papers/" + p.id + ".json", prettyJSON(p)))
+            out.append(("papers/" + p.id + ".json", try prettyJSON(p, label: "paper " + p.id)))
         }
         let idx = safePapers.map {
             CloudPaperIndexItem(id: $0.id, title: $0.title, questions: $0.questions.count, updatedAt: $0.updatedAt)
         }
-        out.append(("papers/index.json", prettyJSON(idx)))
-        out.append(("wrong/wrong-book.json", prettyJSON(CloudWrongBookOut(updatedAt: Clock.iso(), items: wrong))))
+        out.append(("papers/index.json", try prettyJSON(idx, label: "papers/index.json")))
+        out.append(("wrong/wrong-book.json", try prettyJSON(CloudWrongBookOut(updatedAt: Clock.iso(), items: wrong), label: "wrong-book")))
         var byType: [String: [WrongItem]] = [:]
         for w in wrong {
             byType[w.question.type.rawValue, default: []].append(w)
         }
         for (t, items) in byType.sorted(by: { $0.key < $1.key }) {
-            out.append(("wrong/by-type/" + t + ".json", prettyJSON(CloudWrongByType(type: t, items: items))))
+            out.append(("wrong/by-type/" + t + ".json",
+                        try prettyJSON(CloudWrongByType(type: t, items: items), label: "wrong/by-type/" + t)))
         }
-        out.append(("records/records.json", prettyJSON(records)))
-        out.append(("chats/chats.json", prettyJSON(chats)))
-        out.append(("attempts/attempts.json", prettyJSON(attempts)))
-        // 学习数据独立放 study/：旧客户端保存题库时不会重写这些文件，避免把收藏 / 笔记 / 复习冲掉。
+        out.append(("records/records.json", try prettyJSON(records, label: "records")))
+        out.append(("chats/chats.json", try prettyJSON(chats, label: "chats")))
+        out.append(("attempts/attempts.json", try prettyJSON(attempts, label: "attempts")))
         let states = study.userQuestionStates.values.sorted { $0.id < $1.id }
-        out.append(("study/user-question-states.json", prettyJSON(states)))
-        out.append(("study/collections.json", prettyJSON(study.collections)))
+        out.append(("study/user-question-states.json", try prettyJSON(states, label: "user-question-states")))
+        out.append(("study/collections.json", try prettyJSON(study.collections, label: "collections")))
         out.append(("study/collection-items.json",
-                    prettyJSON(study.collectionItems.values.sorted { $0.id < $1.id })))
+                    try prettyJSON(study.collectionItems.values.sorted { $0.id < $1.id }, label: "collection-items")))
         out.append(("study/review-states.json",
-                    prettyJSON(study.reviewStates.values.sorted { $0.questionRef < $1.questionRef })))
-        out.append(("study/review-events.json", prettyJSON(study.reviewEvents)))
-        out.append(("study/daily-plan.json", prettyJSON(study.dailyPlan)))
+                    try prettyJSON(study.reviewStates.values.sorted { $0.questionRef < $1.questionRef }, label: "review-states")))
+        out.append(("study/review-events.json", try prettyJSON(study.reviewEvents, label: "review-events")))
+        out.append(("study/daily-plan.json", try prettyJSON(study.dailyPlan, label: "daily-plan")))
         out.append(("study/daily-records.json",
-                    prettyJSON(study.dailyRecords.values.sorted { $0.date < $1.date })))
-        // 1.6.0 学习扩展数据
+                    try prettyJSON(study.dailyRecords.values.sorted { $0.date < $1.date }, label: "daily-records")))
         out.append(("study/question-merges.json",
-                    prettyJSON(questionMerges.values.sorted { $0.oldQuestionRef < $1.oldQuestionRef })))
-        out.append(("study/knowledge-points.json", prettyJSON(knowledge.points)))
+                    try prettyJSON(questionMerges.values.sorted { $0.oldQuestionRef < $1.oldQuestionRef }, label: "question-merges")))
+        out.append(("study/knowledge-points.json", try prettyJSON(knowledge.points, label: "knowledge-points")))
         out.append(("study/question-knowledge.json",
-                    prettyJSON(knowledge.links.values.sorted { $0.questionRef < $1.questionRef })))
-        out.append(("study/ai-analyses.json", prettyJSON(aiAnalyses)))
-        out.append(("study/exam-plans.json", prettyJSON(examPlans)))
-        out.append(("study/notifications.json", prettyJSON(notifications)))
-        out.append(("assets/index.json", prettyJSON(assets)))
+                    try prettyJSON(knowledge.links.values.sorted { $0.questionRef < $1.questionRef }, label: "question-knowledge")))
+        out.append(("study/ai-analyses.json", try prettyJSON(aiAnalyses, label: "ai-analyses")))
+        out.append(("study/exam-plans.json", try prettyJSON(examPlans, label: "exam-plans")))
+        out.append(("study/notifications.json", try prettyJSON(notifications, label: "notifications")))
+        out.append(("assets/index.json", try prettyJSON(assets, label: "assets/index")))
+        // meta.json 放在最后写：前面任何文件失败都不会让云端 meta 先指向半成品。
+        out.append(("meta.json", try prettyJSON(meta, label: "meta")))
         return out
-    }
-
-    private func prettyJSON<T: Encodable>(_ v: T) -> String {
-        let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let d = try? e.encode(v), let s = String(data: d, encoding: .utf8) else { return "" }
-        return s
     }
 
     /// 连通性自检：建目录 + 探测 meta.json，逐行报告。
     func syncTest() async -> String {
+        guard !dataBusy else { return "另一个备份 / 同步任务正在执行，请稍后再试" }
+        dataBusy = true
         busy = true
-        defer { busy = false }
+        defer { busy = false; dataBusy = false }
         var lines: [String] = []
         let cfg = settings.sync
         lines.append("① 后端：" + (cfg.provider == "webdav" ? "WebDAV" : "本机目录"))
@@ -159,82 +179,105 @@ extension AppStore {
     }
 
     func syncUpload() async -> String {
-        busy = true
-        defer { busy = false }
+        guard settings.sync.enabled else { return CloudError.disabled.localizedDescription }
         guard settings.sync.provider == "webdav" else { return "当前是「本机目录」后端，无需上传" }
+        guard !dataBusy else { return "另一个备份 / 同步任务正在执行，请稍后再试" }
+        dataBusy = true
+        busy = true
+        defer { busy = false; dataBusy = false }
         do {
             let client = dav
             try await client.ensureDirs()
-            let tree = cloudTree()
+            let tree = try cloudTree()
+            var uploadedAssets = 0
+            var warnings: [String] = []
             for (path, text) in tree {
+                // meta.json 最后写入
+                if path == "meta.json" { continue }
                 try await client.put(path, text)
             }
-            var uploadedAssets = 0
             for meta in assets.items.sorted(by: { $0.path < $1.path }) where AssetStore.isValidRelativePath(meta.path) {
-                guard let d = AssetStore.read(relativePath: meta.path) else { continue }
+                guard let d = AssetStore.read(relativePath: meta.path) else {
+                    warnings.append("本地资源读取失败，未上传：" + meta.assetId)
+                    continue
+                }
+                // 上传前校验本地资源 SHA，发现损坏 / 错配不上传（A34）。
+                if !meta.sha256.isEmpty && HashUtil.sha256Hex(d) != meta.sha256 {
+                    warnings.append("本地资源校验失败，未上传：" + meta.assetId)
+                    continue
+                }
                 try await client.putData(meta.path, d, contentType: meta.mimeType)
                 uploadedAssets += 1
             }
+            if let metaIdx = tree.firstIndex(where: { $0.0 == "meta.json" }) {
+                try await client.put("meta.json", tree[metaIdx].1)
+            }
             settings.sync.lastUpload = Clock.iso()
             save()
-            return "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
+            var msg = "已上传 " + String(tree.count) + " 个文件：" + String(papers.count) + " 套试卷 / "
                 + String(wrong.count) + " 条错题 / " + String(records.count) + " 条记录 / "
                 + String(chats.count) + " 个会话 / " + String(attempts.count) + " 份进度 / "
                 + String(study.userQuestionStates.count) + " 条学习状态 / "
                 + String(study.activeCollections.count) + " 个专题 / "
                 + String(study.reviewStates.count) + " 条复习状态 / "
                 + String(uploadedAssets) + " 个资源"
+            if !warnings.isEmpty { msg += "\n⚠️ " + warnings.prefix(5).joined(separator: "\n⚠️ ") }
+            return msg
         } catch {
-            return "上传失败：" + error.localizedDescription
+            return "上传失败（meta.json 未更新，重试可补齐）：" + error.localizedDescription
         }
     }
 
-    /// 下载并合并：试卷按 id 去重、云端 updatedAt 更晚才覆盖本机旧版；错题按 key 完整合并；
-    /// 记录按 id 去重；AI 会话按 updatedAt、作答进度按 savedAt 取更新的一边。
-    /// 局限：删除不传播（没有墓碑记录），本机多出的数据不会被云端删掉。
+    /// 下载并合并：全部远端内容先读入内存并合并到副本，最后一次性写回；
+    /// 中途任一步网络 / 解码失败都不会留下半合并的本地状态（A04）。
     func syncDownload() async -> String {
-        busy = true
-        defer { busy = false }
+        guard settings.sync.enabled else { return CloudError.disabled.localizedDescription }
         guard settings.sync.provider == "webdav" else { return "当前是「本机目录」后端，无需下载" }
+        guard !dataBusy else { return "另一个备份 / 同步任务正在执行，请稍后再试" }
+        dataBusy = true
+        busy = true
+        defer { busy = false; dataBusy = false }
         do {
             let client = dav
-            var addedP = 0
-            var updatedP = 0
-            var addedW = 0
-            var updatedW = 0
-            var addedR = 0
-            var addedC = 0
-            var addedA = 0
+            var warnings: [String] = []
+            func readText(_ path: String) async throws -> String? {
+                try await client.get(path)
+            }
+            func decode<T: Decodable>(_ type: T.Type, _ path: String, _ text: String?) -> T? {
+                guard let text, !text.isEmpty else { return nil }
+                guard let d = text.data(using: .utf8) else {
+                    warnings.append(path + " 不是 UTF-8，已跳过")
+                    return nil
+                }
+                do { return try JSONDecoder().decode(T.self, from: d) }
+                catch {
+                    warnings.append(path + " 解析失败，已跳过")
+                    return nil
+                }
+            }
 
-            // 试卷：先在本地副本上合并，最后只赋值一次（版本号只跳一次，界面只刷新一次）。
+            var addedP = 0, updatedP = 0, addedW = 0, updatedW = 0, addedR = 0, addedC = 0, addedA = 0
+            var anyChanged = false
+
+            // 试卷：先在本地副本上合并
             var workingPapers = papers
             var paperIndex: [String: Int] = [:]
             for (i, p) in workingPapers.enumerated() where paperIndex[p.id] == nil { paperIndex[p.id] = i }
             var freshPapers: [Paper] = []
             var freshPaperIndex: [String: Int] = [:]
-            if let idxText = try await client.get("papers/index.json"),
-               let d = idxText.data(using: .utf8),
-               let list = try? JSONDecoder().decode([CloudPaperIndexItem].self, from: d) {
-                // 远端 index 同样不可信：非法 ID 一律跳过，绝不拼进请求路径。
+            let idxText = try await readText("papers/index.json")
+            if let list: [CloudPaperIndexItem] = decode([CloudPaperIndexItem].self, "papers/index.json", idxText) {
                 for it in list where Paper.isValidID(it.id) {
-                    guard let pt = try await client.get("papers/" + it.id + ".json"),
-                          let pd = pt.data(using: .utf8),
-                          let p = try? JSONDecoder().decode(Paper.self, from: pd),
-                          p.id == it.id else { continue }
+                    let pt = try await readText("papers/" + it.id + ".json")
+                    guard let p: Paper = decode(Paper.self, "papers/" + it.id + ".json", pt), p.id == it.id else { continue }
                     if let i = paperIndex[p.id] {
                         let local = Clock.date(workingPapers[i].updatedAt) ?? .distantPast
                         let remote = Clock.date(p.updatedAt) ?? .distantPast
-                        if remote > local {
-                            workingPapers[i] = p
-                            updatedP += 1
-                        }
+                        if remote > local { workingPapers[i] = p; updatedP += 1 }
                     } else if let j = freshPaperIndex[p.id] {
                         let local = Clock.date(freshPapers[j].updatedAt) ?? .distantPast
                         let remote = Clock.date(p.updatedAt) ?? .distantPast
-                        if remote > local {
-                            freshPapers[j] = p
-                            updatedP += 1
-                        }
+                        if remote > local { freshPapers[j] = p; updatedP += 1 }
                     } else {
                         freshPaperIndex[p.id] = freshPapers.count
                         freshPapers.append(p)
@@ -242,27 +285,20 @@ extension AppStore {
                     }
                 }
             }
-            if !freshPapers.isEmpty {
-                workingPapers.insert(contentsOf: freshPapers.reversed(), at: 0)
-            }
-            if addedP > 0 || updatedP > 0 { papers = workingPapers }
+            if !freshPapers.isEmpty { workingPapers.insert(contentsOf: freshPapers.reversed(), at: 0) }
 
-            // 错题：按 key 合并，全部在副本上做完一次性写回。
+            // 错题
             var workingWrong = wrong
             var wrongIndex: [String: Int] = [:]
             for (i, w) in workingWrong.enumerated() where wrongIndex[w.key] == nil { wrongIndex[w.key] = i }
             var freshWrong: [WrongItem] = []
             var freshWrongIndex: [String: Int] = [:]
-            if let wt = try await client.get("wrong/wrong-book.json"),
-               let wd = wt.data(using: .utf8),
-               let book = try? JSONDecoder().decode(CloudWrongBookIn.self, from: wd) {
+            let wt = try await readText("wrong/wrong-book.json")
+            if let book: CloudWrongBookIn = decode(CloudWrongBookIn.self, "wrong/wrong-book.json", wt) {
                 for w in book.items {
                     if let i = wrongIndex[w.key] {
                         let merged = Self.mergeWrong(workingWrong[i], w)
-                        if merged != workingWrong[i] {
-                            workingWrong[i] = merged
-                            updatedW += 1
-                        }
+                        if merged != workingWrong[i] { workingWrong[i] = merged; updatedW += 1 }
                     } else if let j = freshWrongIndex[w.key] {
                         let merged = Self.mergeWrong(freshWrong[j], w)
                         if merged != freshWrong[j] { freshWrong[j] = merged }
@@ -273,119 +309,86 @@ extension AppStore {
                     }
                 }
             }
-            if !freshWrong.isEmpty {
-                workingWrong.insert(contentsOf: freshWrong.reversed(), at: 0)
-            }
-            if addedW > 0 || updatedW > 0 { wrong = workingWrong }
+            if !freshWrong.isEmpty { workingWrong.insert(contentsOf: freshWrong.reversed(), at: 0) }
 
-            // 记录：按 id 去重，一次追加、一次排序。
-            if let rt = try await client.get("records/records.json"),
-               let rd = rt.data(using: .utf8),
-               let list = try? JSONDecoder().decode([ExamRecord].self, from: rd) {
-                var seen = Set(records.map(\.id))
+            // 记录
+            var workingRecords = records
+            var recordsChanged = false
+            let rt = try await readText("records/records.json")
+            if let list: [ExamRecord] = decode([ExamRecord].self, "records/records.json", rt) {
+                var seen = Set(workingRecords.map(\.id))
                 var fresh: [ExamRecord] = []
-                for r in list {
-                    guard !seen.contains(r.id) else { continue }
-                    seen.insert(r.id)
-                    fresh.append(r)
-                    addedR += 1
-                }
+                for r in list where !seen.contains(r.id) { seen.insert(r.id); fresh.append(r); addedR += 1 }
                 if !fresh.isEmpty {
-                    var merged = records
-                    merged.append(contentsOf: fresh)
-                    merged.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
-                    if merged.count > 60 { merged.removeLast(merged.count - 60) }
-                    records = merged
+                    workingRecords.append(contentsOf: fresh)
+                    workingRecords.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
+                    recordsChanged = true
                 }
             }
 
-            // AI 会话：按 updatedAt 取新，副本合并一次写回。
-            if let ct = try await client.get("chats/chats.json"),
-               let cd = ct.data(using: .utf8),
-               let dict = try? JSONDecoder().decode([String: ChatSession].self, from: cd) {
-                var working = chats
-                var changed = false
+            // AI 会话
+            var workingChats = chats
+            var chatsChanged = false
+            let ct = try await readText("chats/chats.json")
+            if let dict: [String: ChatSession] = decode([String: ChatSession].self, "chats/chats.json", ct) {
                 for (k, v) in dict {
-                    if let old = working[k] {
+                    if let old = workingChats[k] {
                         if (Clock.date(v.updatedAt) ?? .distantPast) > (Clock.date(old.updatedAt) ?? .distantPast) {
-                            working[k] = v
-                            changed = true
+                            workingChats[k] = v
+                            chatsChanged = true
                         }
                     } else {
-                        working[k] = v
+                        workingChats[k] = v
                         addedC += 1
-                        changed = true
+                        chatsChanged = true
                     }
                 }
-                if changed { chats = working }
             }
 
-            // 作答进度：只恢复本机还有对应试卷的进度，按 savedAt 取新。
-            if let at = try await client.get("attempts/attempts.json"),
-               let ad = at.data(using: .utf8),
-               let dict = try? JSONDecoder().decode([String: Attempt].self, from: ad) {
-                let paperIds = Set(papers.map(\.id))
-                var working = attempts
-                var changed = false
+            // 作答进度
+            var workingAttempts = attempts
+            var attemptsChanged = false
+            let at = try await readText("attempts/attempts.json")
+            if let dict: [String: Attempt] = decode([String: Attempt].self, "attempts/attempts.json", at) {
+                let paperIds = Set(workingPapers.map(\.id))
                 for (k, v) in dict where paperIds.contains(v.paperId) {
-                    if let old = working[k] {
-                        if v.savedAt > old.savedAt {
-                            working[k] = v
-                            changed = true
-                        }
+                    if let old = workingAttempts[k] {
+                        if v.savedAt > old.savedAt { workingAttempts[k] = v; attemptsChanged = true }
                     } else {
-                        working[k] = v
+                        workingAttempts[k] = v
                         addedA += 1
-                        changed = true
+                        attemptsChanged = true
                     }
                 }
-                if changed { attempts = working }
             }
 
-            // 学习数据：按各自的合并策略在副本上合并，最后一次性写回并只触发一次版本更新。
+            // 学习数据
             var mergedStudy = study
             var studyChanged = false
             var studyTouched = 0
-            if let t = try await client.get("study/user-question-states.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([UserQuestionState].self, from: d) {
+            let uqText = try await readText("study/user-question-states.json")
+            if let list: [UserQuestionState] = decode([UserQuestionState].self, "study/user-question-states.json", uqText) {
                 let r = StudyMerge.mergeStates(mergedStudy.userQuestionStates, list)
-                if r.changed {
-                    mergedStudy.userQuestionStates = r.states
-                    studyChanged = true
-                    studyTouched += 1
-                }
+                if r.changed { mergedStudy.userQuestionStates = r.states; studyChanged = true; studyTouched += 1 }
             }
-            if let t = try await client.get("study/collections.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([StudyCollection].self, from: d) {
+            let colText = try await readText("study/collections.json")
+            if let list: [StudyCollection] = decode([StudyCollection].self, "study/collections.json", colText) {
                 let r = StudyMerge.mergeCollections(mergedStudy.collections, list)
-                if r.changed {
-                    mergedStudy.collections = r.list
-                    studyChanged = true
-                    studyTouched += 1
-                }
+                if r.changed { mergedStudy.collections = r.list; studyChanged = true; studyTouched += 1 }
             }
-            if let t = try await client.get("study/collection-items.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([CollectionItem].self, from: d) {
+            let itemText = try await readText("study/collection-items.json")
+            if let list: [CollectionItem] = decode([CollectionItem].self, "study/collection-items.json", itemText) {
                 let r = StudyMerge.mergeItems(mergedStudy.collectionItems, list)
-                if r.changed {
-                    mergedStudy.collectionItems = r.items
-                    studyChanged = true
-                    studyTouched += 1
-                }
+                if r.changed { mergedStudy.collectionItems = r.items; studyChanged = true; studyTouched += 1 }
             }
             var remoteReviewStates: [String: ReviewState] = [:]
-            if let t = try await client.get("study/review-states.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([ReviewState].self, from: d) {
+            let rsText = try await readText("study/review-states.json")
+            if let list: [ReviewState] = decode([ReviewState].self, "study/review-states.json", rsText) {
                 for s in list where !s.questionRef.isEmpty { remoteReviewStates[s.questionRef] = s }
             }
             var remoteEvents: [ReviewEvent] = []
-            if let t = try await client.get("study/review-events.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([ReviewEvent].self, from: d) {
+            let reText = try await readText("study/review-events.json")
+            if let list: [ReviewEvent] = decode([ReviewEvent].self, "study/review-events.json", reText) {
                 remoteEvents = list
             }
             if !remoteReviewStates.isEmpty || !remoteEvents.isEmpty {
@@ -400,27 +403,20 @@ extension AppStore {
                     studyTouched += 1
                 }
             }
-            if let t = try await client.get("study/daily-plan.json"),
-               let d = t.data(using: .utf8),
-               let remotePlan = try? JSONDecoder().decode(DailyPlanConfig.self, from: d) {
+            let planText = try await readText("study/daily-plan.json")
+            if let remotePlan: DailyPlanConfig = decode(DailyPlanConfig.self, "study/daily-plan.json", planText) {
                 let mergedPlan = StudyMerge.mergePlan(mergedStudy.dailyPlan, remotePlan)
                 if mergedPlan != mergedStudy.dailyPlan {
-                    mergedStudy.dailyPlan = mergedPlan
-                    studyChanged = true
-                    studyTouched += 1
+                    mergedStudy.dailyPlan = mergedPlan; studyChanged = true; studyTouched += 1
                 }
             }
-            if let t = try await client.get("study/daily-records.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([DailyStudyRecord].self, from: d) {
+            let dailyText = try await readText("study/daily-records.json")
+            if let list: [DailyStudyRecord] = decode([DailyStudyRecord].self, "study/daily-records.json", dailyText) {
                 let r = StudyMerge.mergeDailyRecords(mergedStudy.dailyRecords, list)
-                if r.changed {
-                    mergedStudy.dailyRecords = r.records
-                    studyChanged = true
-                    studyTouched += 1
-                }
+                if r.changed { mergedStudy.dailyRecords = r.records; studyChanged = true; studyTouched += 1 }
             }
-            // 1.6.0 扩展数据：合并映射、知识点、AI 分析、备考计划、通知配置与资源索引
+
+            // 1.6 扩展数据
             var mergedMerges = questionMerges
             var mergedKnowledge = knowledge
             var mergedAnalyses = aiAnalyses
@@ -428,23 +424,19 @@ extension AppStore {
             var mergedNotifications = notifications
             var mergedAssets = assets
             var v16Changed = false
-            if let t = try await client.get("study/question-merges.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([QuestionMerge].self, from: d) {
+            let qmText = try await readText("study/question-merges.json")
+            if let list: [QuestionMerge] = decode([QuestionMerge].self, "study/question-merges.json", qmText) {
                 let r = V16Merge.mergeMerges(mergedMerges, list)
                 if r.changed { mergedMerges = r.map; v16Changed = true }
             }
-            if let t = try await client.get("study/knowledge-points.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([KnowledgePoint].self, from: d) {
-                var remote = KnowledgeData()
-                remote.points = list
+            let kpText = try await readText("study/knowledge-points.json")
+            if let list: [KnowledgePoint] = decode([KnowledgePoint].self, "study/knowledge-points.json", kpText) {
+                var remote = KnowledgeData(); remote.points = list
                 let r = V16Merge.mergeKnowledge(mergedKnowledge, remote)
                 if r.changed { mergedKnowledge = r.data; v16Changed = true }
             }
-            if let t = try await client.get("study/question-knowledge.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([QuestionKnowledgeLink].self, from: d) {
+            let klText = try await readText("study/question-knowledge.json")
+            if let list: [QuestionKnowledgeLink] = decode([QuestionKnowledgeLink].self, "study/question-knowledge.json", klText) {
                 var remote = KnowledgeData()
                 var links: [String: QuestionKnowledgeLink] = [:]
                 for l in list where !l.questionRef.isEmpty { links[l.questionRef] = l }
@@ -452,40 +444,52 @@ extension AppStore {
                 let r = V16Merge.mergeKnowledge(mergedKnowledge, remote)
                 if r.changed { mergedKnowledge = r.data; v16Changed = true }
             }
-            if let t = try await client.get("study/ai-analyses.json"),
-               let d = t.data(using: .utf8),
-               let list = try? JSONDecoder().decode([WrongAnswerAnalysis].self, from: d) {
+            let aiText = try await readText("study/ai-analyses.json")
+            if let list: [WrongAnswerAnalysis] = decode([WrongAnswerAnalysis].self, "study/ai-analyses.json", aiText) {
                 let r = V16Merge.mergeAnalyses(mergedAnalyses, list)
                 if r.changed { mergedAnalyses = r.items; v16Changed = true }
             }
-            if let t = try await client.get("study/exam-plans.json"),
-               let d = t.data(using: .utf8),
-               let remote = try? JSONDecoder().decode(ExamPlanData.self, from: d) {
+            let epText = try await readText("study/exam-plans.json")
+            if let remote: ExamPlanData = decode(ExamPlanData.self, "study/exam-plans.json", epText) {
                 let r = V16Merge.mergeExamPlans(mergedExamPlans, remote)
                 if r.changed { mergedExamPlans = r.data; v16Changed = true }
             }
-            if let t = try await client.get("study/notifications.json"),
-               let d = t.data(using: .utf8),
-               let remote = try? JSONDecoder().decode(NotificationPrefs.self, from: d) {
+            let nfText = try await readText("study/notifications.json")
+            if let remote: NotificationPrefs = decode(NotificationPrefs.self, "study/notifications.json", nfText) {
                 let r = V16Merge.mergeNotifications(mergedNotifications, remote)
                 if r.changed { mergedNotifications = r.prefs; v16Changed = true }
             }
-            if let t = try await client.get("assets/index.json"),
-               let d = t.data(using: .utf8),
-               let remote = try? JSONDecoder().decode(AssetIndex.self, from: d) {
+            let assetText = try await readText("assets/index.json")
+            if let remote: AssetIndex = decode(AssetIndex.self, "assets/index.json", assetText) {
                 let r = V16Merge.mergeAssets(mergedAssets, remote)
                 if r.changed { mergedAssets = r.index; v16Changed = true }
-                // 补齐本机缺失的资源文件
                 for meta in mergedAssets.items where AssetStore.isValidRelativePath(meta.path) {
                     if AssetStore.exists(relativePath: meta.path) { continue }
-                    if let bytes = try? await client.getData(meta.path), !bytes.isEmpty {
-                        if AssetStore.write(data: bytes, relativePath: meta.path) {
-                            if !meta.originalName.isEmpty, let u = PhotoStore.url(meta.originalName) {
-                                try? bytes.write(to: u, options: .atomic)
-                            }
+                    guard let bytes = try await client.getData(meta.path), !bytes.isEmpty else { continue }
+                    // 下载资源校验 SHA-256（A34）；不匹配则不入库。
+                    if !meta.sha256.isEmpty && HashUtil.sha256Hex(bytes) != meta.sha256 {
+                        warnings.append("远端资源校验失败，已跳过：" + meta.assetId)
+                        continue
+                    }
+                    if AssetStore.write(data: bytes, relativePath: meta.path) {
+                        if !meta.originalName.isEmpty, let u = PhotoStore.url(meta.originalName) {
+                            try? bytes.write(to: u, options: .atomic)
                         }
                     }
                 }
+            }
+
+            // 全部成功后一次性写回（A04）
+            if addedP > 0 || updatedP > 0 { papers = workingPapers; anyChanged = true }
+            if addedW > 0 || updatedW > 0 { wrong = workingWrong; anyChanged = true }
+            if recordsChanged { records = workingRecords; anyChanged = true }
+            if chatsChanged { chats = workingChats; anyChanged = true }
+            if attemptsChanged { attempts = workingAttempts; anyChanged = true }
+            if studyChanged {
+                study = mergedStudy
+                ensureDefaultCollections()
+                touchStudy()
+                anyChanged = true
             }
             if v16Changed {
                 questionMerges = mergedMerges
@@ -496,23 +500,23 @@ extension AppStore {
                 assets = mergedAssets
                 AssetStore.setIndex(assets.items)
                 refreshExamPlanStatuses()
+                dataGeneration &+= 1
+                anyChanged = true
             }
-            if studyChanged || v16Changed {
-                if studyChanged {
-                    study = mergedStudy
-                    ensureDefaultCollections()
-                }
-                touchStudy()
+            if anyChanged {
+                invalidateSearchCache()
+                save()
             }
-            save()
-            return "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
+            var report = "合并完成：新增 " + String(addedP) + " 套试卷、更新 " + String(updatedP) + " 套 / "
                 + String(addedW) + " 条错题" + (updatedW > 0 ? "（更新 " + String(updatedW) + " 条）" : "") + " / "
                 + String(addedR) + " 条记录 / "
                 + String(addedC) + " 个会话 / " + String(addedA) + " 份进度"
                 + (studyChanged ? " / 学习数据已合并（" + String(studyTouched) + " 类）" : "")
                 + (v16Changed ? " / 扩展学习数据已合并" : "")
+            if !warnings.isEmpty { report += "\n⚠️ " + warnings.prefix(6).joined(separator: "\n⚠️ ") }
+            return report
         } catch {
-            return "下载失败：" + error.localizedDescription
+            return "下载失败（本地数据未修改）：" + error.localizedDescription
         }
     }
 

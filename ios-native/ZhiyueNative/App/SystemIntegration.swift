@@ -1,4 +1,104 @@
 import SwiftUI
+import UIKit
+
+// MARK: - 窗口环境
+
+/// 每个窗口唯一的 ID（RootView 创建时生成）：标签栏收起、toast、快捷键都按窗口隔离。
+private struct WindowIDKey: EnvironmentKey {
+    static let defaultValue: String = "main"
+}
+
+extension EnvironmentValues {
+    var windowID: String {
+        get { self[WindowIDKey.self] }
+        set { self[WindowIDKey.self] = newValue }
+    }
+}
+
+/// 读取当前 SwiftUI 视图所在 UIWindow 并监听它是否成为 key window。
+struct WindowAccessor: UIViewRepresentable {
+    var onChange: (UIWindow?, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+
+    func makeUIView(context: Context) -> WindowProbeView {
+        let v = WindowProbeView()
+        v.isUserInteractionEnabled = false
+        v.onChange = { [weak coordinator = context.coordinator] w in coordinator?.report(w) }
+        return v
+    }
+
+    func updateUIView(_ uiView: WindowProbeView, context: Context) {
+        context.coordinator.onChange = onChange
+        uiView.onChange = { [weak coordinator = context.coordinator] w in coordinator?.report(w) }
+    }
+
+    final class Coordinator: NSObject {
+        var onChange: (UIWindow?, Bool) -> Void
+        private weak var observed: UIWindow?
+        init(onChange: @escaping (UIWindow?, Bool) -> Void) {
+            self.onChange = onChange
+            super.init()
+        }
+
+        func report(_ w: UIWindow?) {
+            if observed !== w {
+                if let old = observed {
+                    NotificationCenter.default.removeObserver(self, name: UIWindow.didBecomeKeyNotification, object: old)
+                    NotificationCenter.default.removeObserver(self, name: UIWindow.didResignKeyNotification, object: old)
+                }
+                observed = w
+                if let w {
+                    NotificationCenter.default.addObserver(self, selector: #selector(keyChanged(_:)),
+                                                           name: UIWindow.didBecomeKeyNotification, object: w)
+                    NotificationCenter.default.addObserver(self, selector: #selector(keyChanged(_:)),
+                                                           name: UIWindow.didResignKeyNotification, object: w)
+                }
+            }
+            DispatchQueue.main.async { self.onChange(w, w?.isKeyWindow ?? true) }
+        }
+
+        @objc private func keyChanged(_ note: Notification) {
+            guard let w = observed else { return }
+            DispatchQueue.main.async { self.onChange(w, w.isKeyWindow) }
+        }
+    }
+}
+
+final class WindowProbeView: UIView {
+    var onChange: ((UIWindow?) -> Void)?
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onChange?(window)
+    }
+}
+
+// MARK: - 文本输入焦点跟踪
+
+/// 全局快捷键需要尊重文本输入焦点（201 / 202 / 203）：编辑文本时 Cmd+方向键 / Escape / Cmd+Return 不拦截。
+@MainActor
+final class TextInputFocusTracker {
+    static let shared = TextInputFocusTracker()
+    private var editing = Set<ObjectIdentifier>()
+    var isEditing: Bool { !editing.isEmpty }
+
+    private init() {
+        let names: [Notification.Name] = [
+            UITextView.textDidBeginEditingNotification, UITextView.textDidEndEditingNotification,
+            UITextField.textDidBeginEditingNotification, UITextField.textDidEndEditingNotification
+        ]
+        for n in names {
+            let isBegin = n == UITextView.textDidBeginEditingNotification || n == UITextField.textDidBeginEditingNotification
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] note in
+                guard let obj = note.object else { return }
+                let id = ObjectIdentifier(obj as AnyObject)
+                Task { @MainActor in
+                    if isBegin { self?.editing.insert(id) } else { self?.editing.remove(id) }
+                }
+            }
+        }
+    }
+}
 
 // MARK: - 多窗口会话
 
@@ -27,6 +127,7 @@ struct WindowSession: Codable, Hashable, Identifiable {
 struct SecondaryWindowView: View {
     let session: WindowSession
     @Environment(AppStore.self) private var store
+    @State private var windowID = "win-" + UUID().uuidString
 
     var body: some View {
         Group {
@@ -38,6 +139,16 @@ struct SecondaryWindowView: View {
                         .pageBG()
                 }
             }
+        }
+        .environment(\.windowID, windowID)
+        .background {
+            WindowAccessor { _, key in
+                if key { KeyboardCommandCenter.shared.activateWindow(windowID) }
+            }
+            .frame(width: 1, height: 1)
+        }
+        .onAppear {
+            KeyboardCommandCenter.shared.activateWindow(windowID)
         }
     }
 
@@ -103,12 +214,23 @@ enum KeyboardAction: String, Hashable {
 @MainActor
 final class KeyboardCommandCenter {
     static let shared = KeyboardCommandCenter()
-    private var stacks: [String: [(owner: String, run: () -> Void)]] = [:]
+    private struct Entry {
+        let owner: String
+        let window: String
+        let run: () -> Void
+    }
+    private var stacks: [String: [Entry]] = [:]
+    /// 当前 key window 的 ID：多窗口下快捷键只发到焦点窗口，不再只看最后注册的 owner（116）。
+    private(set) var activeWindow = "main"
 
-    func set(_ action: KeyboardAction, owner: String, _ run: @escaping () -> Void) {
+    func activateWindow(_ id: String) {
+        activeWindow = id
+    }
+
+    func set(_ action: KeyboardAction, owner: String, window: String = "main", _ run: @escaping () -> Void) {
         var list = stacks[action.rawValue] ?? []
-        list.removeAll { $0.owner == owner }
-        list.append((owner, run))
+        list.removeAll { $0.owner == owner && $0.window == window }
+        list.append(Entry(owner: owner, window: window, run: run))
         stacks[action.rawValue] = list
     }
 
@@ -123,7 +245,21 @@ final class KeyboardCommandCenter {
     }
 
     func trigger(_ action: KeyboardAction) {
-        stacks[action.rawValue]?.last?.run()
+        // 文本输入聚焦时，方向键 / 退出 / 交卷快捷键让位给系统编辑（201 / 202 / 203）。
+        if TextInputFocusTracker.shared.isEditing {
+            switch action {
+            case .submit, .prevQuestion, .nextQuestion, .escape:
+                return
+            default:
+                break
+            }
+        }
+        guard let list = stacks[action.rawValue], !list.isEmpty else { return }
+        if let hit = list.last(where: { $0.window == activeWindow }) {
+            hit.run()
+        } else {
+            list.last?.run()
+        }
     }
 }
 

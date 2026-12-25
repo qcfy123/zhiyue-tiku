@@ -86,18 +86,25 @@ final class AppStore {
 
     /// 底部提示条的内容；nil = 不显示。
     var toastMsg: String?
+    /// 每次弹提示自增：同文案重复弹也能触发观察与涟漪，旧延时任务不会清掉新提示。
+    private(set) var toastSeq = 0
+    @ObservationIgnored private var toastToken = 0
     /// 需要收起标签栏的页面（练习 / 考试 / AI 对话）各自持有一份标识。
     /// 用集合而不是一个布尔：页面叠着进出时（练习页上再弹 AI 对话），后来那页离开时
     /// 不会把标签栏提前放回来。
-    private var tabBarHiders = Set<String>()
-    /// 标签栏是否收起（练习 / 考试 / AI 对话页要整屏）：没有任何页面申请收起时才显示。
-    /// 由页面在 onAppear / onDisappear 里申请与归还：偏好值（PreferenceKey）从 navigationDestination
-    /// 推出来的页面往上传不可靠，实测收不到，所以不用它。
-    var tabBarHidden: Bool { !tabBarHiders.isEmpty }
-
-    func hideTabBar(_ owner: String) { tabBarHiders.insert(owner) }
-
-    func showTabBar(_ owner: String) { tabBarHiders.remove(owner) }
+    /// 多窗口按窗口隔离：每个窗口只响应自己窗口里页面提出的收起申请。
+    private var tabBarHiders: [String: Set<String>] = [:]
+    /// 默认（单窗口）标签栏收起状态。
+    var tabBarHidden: Bool { !(tabBarHiders["main"] ?? []).isEmpty }
+    /// 指定窗口是否收起标签栏。
+    func tabBarHidden(for window: String) -> Bool { !(tabBarHiders[window] ?? []).isEmpty }
+    func hideTabBar(_ owner: String, window: String = "main") {
+        tabBarHiders[window, default: []].insert(owner)
+    }
+    func showTabBar(_ owner: String, window: String = "main") {
+        tabBarHiders[window, default: []].remove(owner)
+        if tabBarHiders[window]?.isEmpty == true { tabBarHiders.removeValue(forKey: window) }
+    }
     /// 正在同步 / 测试连接。
     var busy = false
     /// 最近一次同步的明细（设置页展示）。
@@ -106,6 +113,8 @@ final class AppStore {
     var loadNotice = ""
     /// 最近一次写盘失败的原因；写入成功后自动清空，不再静默吞错。
     var saveError: String?
+    /// 备份 / 恢复 / 云同步互斥锁：任意时刻只允许一个全量数据操作（094）。
+    var dataBusy = false
 
     /// 原文件无法留档时置位，防止后续保存把仅存的数据覆盖掉。
     @ObservationIgnored private var saveLocked = false
@@ -126,7 +135,12 @@ final class AppStore {
     /// 未掌握错题数缓存，按 wrongRevision 判断是否过期。
     @ObservationIgnored private var unmasteredCache = 0
     @ObservationIgnored private var unmasteredRevision = -1
+    /// 全局搜索 / 筛选索引缓存：列表卡片、专题详情、报告、组卷都复用同一份，避免重复全量扫描。
+    @ObservationIgnored private var searchItemsCache: [QuestionSearchItem] = []
+    @ObservationIgnored private var searchItemsKey = ""
 
+    /// 数据被整体替换（恢复备份 / 云同步合并 / 重新加载）时自增：已打开的答题页据此停止写回旧快照。
+    private(set) var dataGeneration = 0
     /// 启动数据正在后台读取 / 解码；完成前不写盘，避免用空库覆盖 data.json。
     private(set) var isLoading = true
     @ObservationIgnored private var saveAfterLoad = false
@@ -200,6 +214,7 @@ final class AppStore {
         loadBackupHistory()
         if r.locked { saveLocked = true }
         isLoading = false
+        dataGeneration &+= 1
         // 旧版把 WebDAV 密码明文写在 data.json 里：搬进钥匙串并清掉内存值。
         if !settings.sync.davPass.isEmpty {
             SecretStore.webdavPassword = settings.sync.davPass
@@ -273,11 +288,15 @@ final class AppStore {
         }
     }
 
-    /// 底部提示条：2.4 秒后自动收起。
-    func toast(_ msg: String) {
+    /// 底部提示条：2.4 秒后自动收起；用 token 防止旧延时任务清掉后弹的新提示。
+    func toast(_ msg: String, window: String? = nil) {
+        toastToken &+= 1
+        let token = toastToken
+        toastSeq &+= 1
         toastMsg = msg
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard let self, self.toastToken == token else { return }
             if self.toastMsg == msg { self.toastMsg = nil }
         }
     }
@@ -325,6 +344,45 @@ final class AppStore {
     /// 当前主题配色（视图里也可以直接用 `@Environment(\.pal)`）。
     var pal: Palette { Themes.of(settings.theme) }
 
+    // MARK: - 搜索索引缓存
+
+    private var searchCacheKey: String {
+        String(papersRevision) + "|" + String(wrongRevision) + "|" + String(studyRevision)
+            + "|" + String(recordsRevision)
+    }
+
+    /// 全库搜索 / 筛选索引（按版本号缓存）。调用方不要重复 build。
+    func searchItems() -> [QuestionSearchItem] {
+        let key = searchCacheKey
+        if searchItemsKey != key {
+            searchItemsCache = QuestionSearchEngine.build(papers: paperStore, study: study,
+                                                         wrong: wrongStore, records: records)
+            searchItemsKey = key
+        }
+        return searchItemsCache
+    }
+
+    /// 后台线程重建搜索索引，完成后回主线程更新缓存并返回，避免大题库阻塞界面。
+    func searchItemsAsync() async -> [QuestionSearchItem] {
+        let key = searchCacheKey
+        if searchItemsKey == key { return searchItemsCache }
+        let papers = paperStore
+        let study = study
+        let wrong = wrongStore
+        let records = records
+        let built = await Task.detached(priority: .userInitiated) {
+            QuestionSearchEngine.build(papers: papers, study: study, wrong: wrong, records: records)
+        }.value
+        if searchCacheKey == key {
+            searchItemsCache = built
+            searchItemsKey = key
+        }
+        return built
+    }
+
+    /// 使搜索缓存立即失效（数据版本号已覆盖绝大多数场景，导出/恢复后兜底）。
+    func invalidateSearchCache() { searchItemsKey = "" }
+
     // MARK: - 试卷
 
     /// 一次塞进多套试卷（导入 / 载入示例用）：整体插到最前面，只触发一次写盘。
@@ -349,11 +407,55 @@ final class AppStore {
     }
 
     func deletePaper(_ id: String) {
+        // 删除前先取出该卷题号，用于同步清理对应的学习数据（058 / 153）。
+        let removed = paperStore.first(where: { $0.id == id })
         papers.removeAll { $0.id == id }
         let orphan = attempts.values.filter { $0.paperId == id }.flatMap { $0.photos.values.flatMap { $0 } }
         attempts = attempts.filter { $0.value.paperId != id }
         prunePhotos(orphan)
+        if let p = removed {
+            cleanupStudyForDeletedPaper(p)
+        }
         save()
+    }
+
+    /// 清理已删除试卷相关的个人学习数据，避免收藏 / 笔记 / 复习 / 知识点关联成为不可见孤儿。
+    private func cleanupStudyForDeletedPaper(_ paper: Paper) {
+        let refs = Set(paper.questions.map { QuestionRef.make(paper.id, $0.id) })
+        if refs.isEmpty { return }
+        var changed = false
+        for r in refs {
+            let resolved = resolveRef(r)
+            if study.userQuestionStates.removeValue(forKey: r) != nil { changed = true }
+            if resolved != r, study.userQuestionStates.removeValue(forKey: resolved) != nil { changed = true }
+            if study.reviewStates.removeValue(forKey: r) != nil { changed = true }
+            if resolved != r, study.reviewStates.removeValue(forKey: resolved) != nil { changed = true }
+            if knowledge.links.removeValue(forKey: r) != nil { changed = true }
+            if resolved != r, knowledge.links.removeValue(forKey: resolved) != nil { changed = true }
+        }
+        if study.reviewEvents.contains(where: { refs.contains($0.questionRef) }) {
+            study.reviewEvents.removeAll { refs.contains($0.questionRef) }
+            changed = true
+        }
+        let keys = study.collectionItems.filter {
+            refs.contains($0.value.questionRef) && $0.value.deletedAt == nil
+        }.map(\.key)
+        for k in keys {
+            study.collectionItems.removeValue(forKey: k)
+            changed = true
+        }
+        if changed { touchStudy() }
+    }
+
+    /// 载入内置示例题库：已存在的示例卷不重复添加，避免多次点击生成重复题库（144）。
+    @discardableResult
+    func loadSampleBankIfNeeded() -> Int {
+        let samples = SampleBank.papers()
+        let existing = Set(paperStore.map(\.id))
+        let missing = samples.filter { !existing.contains($0.id) }
+        guard !missing.isEmpty else { return 0 }
+        let added = addPapers(missing)
+        return added.added
     }
 
     /// 全部出现过的科目（来自试卷），用于筛选与归类菜单。
@@ -414,8 +516,16 @@ final class AppStore {
 
     static func attemptId(_ paperId: String, _ mode: String) -> String { paperId + "|" + mode }
 
+    /// 同一试卷同一模式可能被多个窗口各自保存进度：取最近保存的一份用于续答。
     func attempt(_ paperId: String, _ mode: String) -> Attempt? {
-        attempts[AppStore.attemptId(paperId, mode)]
+        attempts.values
+            .filter { $0.paperId == paperId && $0.mode == mode }
+            .max { $0.savedAt < $1.savedAt }
+    }
+
+    /// 新建一个本窗口专属的进度 ID：多窗口同时答同一试卷时互不覆盖。
+    func newAttemptId(_ paperId: String, _ mode: String) -> String {
+        AppStore.attemptId(paperId, mode) + "|" + UUID().uuidString
     }
 
     func saveAttempt(_ a: Attempt) {
@@ -578,7 +688,9 @@ final class AppStore {
     /// source：练习来源；临时练习卷的 questionRefs 与 paper.questions 一一对应，用于还原原始 paperId / questionId。
     func submit(paper: Paper, mode: String, answers: [String: String], startAt: Date, usedSec: Int,
                 overrides: [String: GradeResult] = [:], photos: [String: [String]] = [:],
-                preGraded: [String: GradeResult] = [:], source: PracticeSource? = nil) -> ExamRecord {
+                preGraded: [String: GradeResult] = [:], source: PracticeSource? = nil,
+                attemptId: String? = nil, runInputs: [String: String] = [:],
+                handwritingDraft: Data? = nil, handwritingAnswer: Data? = nil) -> ExamRecord {
         let grader = Grader(settings.grading)
         var items: [RecordItem] = []
         var wrongEntries: [WrongEntry] = []
@@ -609,11 +721,12 @@ final class AppStore {
             let shots = photos[q.id] ?? []
             let ref = idx < sourceRefs.count ? sourceRefs[idx] : QuestionRef.make(paper.id, q.id)
             dailyRefs.append(ref)
+            let input = runInputs[q.id] ?? ""
             items.append(RecordItem(id: q.id, question: q.question, type: q.type, userAnswer: ua,
                                     answerDisplay: r.answerDisplay, got: r.got, full: r.full,
                                     correct: r.correct, note: r.note,
                                     options: q.options, answer: q.answer, explanation: q.explanation,
-                                    photos: shots))
+                                    photos: shots, runInputs: input.isEmpty ? [:] : [q.id: input]))
             if autoCollect && r.correct == false {
                 let parsed = QuestionRef.parse(ref)
                 let originPaperId = parsed?.paperId ?? paper.id
@@ -634,34 +747,57 @@ final class AppStore {
                              mode: mode, startAt: Clock.string(from: startAt), endAt: Clock.string(), usedSec: usedSec,
                              fullScore: full, gotScore: got, autoFull: autoFull, autoGot: autoGot,
                              pending: pending, correctCount: correctCount, wrongCount: wrongCount, items: items,
-                             subject: paper.subject, source: source)
-        attempts.removeValue(forKey: AppStore.attemptId(paper.id, mode))
+                             subject: paper.subject, source: source,
+                             handwritingDraft: handwritingDraft, handwritingAnswer: handwritingAnswer)
+        // 只删除本次提交所用的那一份进度；其他窗口另行保存的同卷进度不受影响。
+        if let attemptId { attempts.removeValue(forKey: attemptId) }
+        else { attempts.removeValue(forKey: AppStore.attemptId(paper.id, mode)) }
         records.insert(rec, at: 0)
-        if records.count > 60 {
-            let over = records.count - 60
-            let dropped = records.suffix(over).flatMap { $0.items.flatMap { $0.photos } }
-            records.removeLast(over)
-            prunePhotos(dropped)
-        }
         save()
         return rec
     }
 
     // MARK: - AI 会话
 
-    /// 最多保留的会话数 / 单个会话的消息数。
+    /// 历史遗留上限（保留常量避免调用方编译失败）；1.6.1 起不再静默裁剪会话与消息。
     static let chatKeep = 60
     static let chatMaxMsgs = 40
 
-    /// 会话 key = 题号 + 题干前 40 字，避免同 id 复用串味。
-    static func aiChatKey(_ q: Question) -> String {
+    /// 会话 key：有试卷 ID 时带上 paperId，避免不同试卷同题号串线；
+    /// 无试卷上下文时退回「题号·题干前 40 字」兼容旧会话。
+    static func aiChatKey(_ q: Question, paperId: String = "") -> String {
         let head = q.question.components(separatedBy: .whitespacesAndNewlines).joined()
-        return q.id + "·" + String(head.prefix(40))
+        let suffix = String(head.prefix(40))
+        if !paperId.isEmpty { return paperId + ":" + q.id + "·" + suffix }
+        return q.id + "·" + suffix
     }
 
-    /// 全部 AI 会话（题目讲解 + 自由会话），按最近更新排序。
-    var sessions: [ChatSession] {
-        chats.values.sorted { $0.updatedAt > $1.updatedAt }
+    /// 全部 AI 会话（题目讲解 + 自由会话），按最近更新排序；默认不含已归档。
+    func sessions(includeArchived: Bool = false) -> [ChatSession] {
+        chats.values
+            .filter { includeArchived || !$0.archived }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var sessions: [ChatSession] { sessions(includeArchived: false) }
+
+    /// 重命名会话（自由会话与题目会话都可用）。
+    func renameChat(_ key: String, title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, var s = chats[key] else { return }
+        s.title = t
+        s.updatedAt = Clock.iso()
+        chats[key] = s
+        save()
+    }
+
+    /// 归档 / 取消归档会话：不删除聊天记录。
+    func archiveChat(_ key: String, _ archived: Bool) {
+        guard var s = chats[key] else { return }
+        s.archived = archived
+        s.updatedAt = Clock.iso()
+        chats[key] = s
+        save()
     }
 
     func chatTurns(_ key: String) -> [AIChatMessage] {
@@ -674,13 +810,13 @@ final class AppStore {
     }
 
     /// 保存会话。题目会话传 kind:"question" + title / question 快照；自由会话传 kind:"free"。
+    /// 不再静默截断消息条数或删除旧会话：长对话与全部历史都保留，由用户自行删除 / 归档。
     func saveChat(_ key: String, _ turns: [AIChatMessage], kind: String? = nil,
                   title: String? = nil, question: Question? = nil) {
         let keep = turns.filter { $0.role == "user" || $0.role == "assistant" }
-        let trimmed = Array(keep.suffix(AppStore.chatMaxMsgs))
         let now = Clock.iso()
         if var s = chats[key] {
-            s.turns = trimmed
+            s.turns = keep
             s.updatedAt = now
             if let kind { s.kind = kind }
             if let title, !title.isEmpty { s.title = title }
@@ -692,15 +828,9 @@ final class AppStore {
                                      kind: kind ?? (key.hasPrefix("free|") ? "free" : "question"),
                                      title: (title?.isEmpty == false ? title! : derivedTitle),
                                      question: question,
-                                     turns: trimmed,
+                                     turns: keep,
                                      createdAt: now,
                                      updatedAt: now)
-        }
-        if chats.count > AppStore.chatKeep {
-            let drop = chats.count - AppStore.chatKeep
-            for k in chats.values.sorted(by: { $0.updatedAt < $1.updatedAt }).prefix(drop).map(\.id) {
-                chats.removeValue(forKey: k)
-            }
         }
         save()
     }
@@ -758,17 +888,97 @@ final class AppStore {
 
     // MARK: - 备份与恢复
 
+    /// 资源文件 → base64（JSON 备份内嵌图片，A69）。
+    func assetBlobMap() -> [String: String] {
+        var out: [String: String] = [:]
+        for meta in assets.items where AssetStore.isValidRelativePath(meta.path) {
+            guard let d = AssetStore.read(relativePath: meta.path), !d.isEmpty else { continue }
+            out[meta.assetId] = d.base64EncodedString()
+        }
+        return out
+    }
+
+    /// 把 JSON 备份里的 base64 资源写回本机；返回失败数量。
+    @discardableResult
+    func restoreAssetBlobs(_ blobs: [String: String]) -> Int {
+        var failed = 0
+        for meta in assets.items where AssetStore.isValidRelativePath(meta.path) {
+            guard let b64 = blobs[meta.assetId], let d = Data(base64Encoded: b64), !d.isEmpty else { continue }
+            if !AssetStore.write(data: d, relativePath: meta.path) { failed += 1 }
+            if !meta.originalName.isEmpty, let u = PhotoStore.url(meta.originalName) {
+                do { try d.write(to: u, options: .atomic) } catch { failed += 1 }
+            }
+        }
+        AssetStore.setIndex(assets.items)
+        return failed
+    }
+
     /// 导出整库 JSON（密码与 API Key 不在内）。
     func backupText() -> String {
         let payload = DataPayload(papers: papers, wrong: wrong, records: records, settings: settings,
                                   chats: chats, attempts: attempts, study: study, assets: assets,
                                   knowledge: knowledge, aiAnalyses: aiAnalyses, examPlans: examPlans,
                                   notifications: notifications, questionMerges: questionMerges,
-                                  importTemplates: importTemplates)
+                                  importTemplates: importTemplates, assetBlobs: assetBlobMap())
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let d = try? e.encode(payload), let s = String(data: d, encoding: .utf8) else { return "{}" }
         return s
+    }
+
+    /// 后台编码整库 JSON（145）：避免导出时主线程构建大文本。
+    func backupTextAsync() async -> String {
+        let payload = DataPayload(papers: paperStore, wrong: wrongStore, records: records, settings: settings,
+                                  chats: chats, attempts: attempts, study: study, assets: assets,
+                                  knowledge: knowledge, aiAnalyses: aiAnalyses, examPlans: examPlans,
+                                  notifications: notifications, questionMerges: questionMerges,
+                                  importTemplates: importTemplates)
+        return await Task.detached(priority: .userInitiated) {
+            let e = JSONEncoder()
+            e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            guard let d = try? e.encode(payload), let s = String(data: d, encoding: .utf8) else { return "{}" }
+            return s
+        }.value
+    }
+
+    /// JSON 恢复：后台解码，主线程一次性替换（095）。
+    func restoreAsync(_ text: String) async -> String {
+        let decoded: DataPayload? = await Task.detached(priority: .userInitiated) {
+            guard let d = text.data(using: .utf8) else { return nil }
+            return try? JSONDecoder().decode(DataPayload.self, from: d)
+        }.value
+        guard let p = decoded else {
+            return "备份格式不对：需要本 App 导出的 JSON（含 papers / wrong / records / settings）"
+        }
+        papers = p.papers
+        wrong = p.wrong
+        records = p.records
+        chats = p.chats
+        attempts = p.attempts
+        settings = p.settings
+        study = p.study
+        studyRevision &+= 1
+        assets = p.assets
+        knowledge = p.knowledge
+        aiAnalyses = p.aiAnalyses
+        examPlans = p.examPlans
+        notifications = p.notifications
+        questionMerges = p.questionMerges
+        importTemplates = p.importTemplates
+        ensureDefaultCollections()
+        ensureDefaultNotifications()
+        refreshExamPlanStatuses()
+        AssetStore.setIndex(assets.items)
+        let failedAssets = restoreAssetBlobs(p.assetBlobs)
+        invalidateSearchCache()
+        if !settings.sync.davPass.isEmpty {
+            SecretStore.webdavPassword = settings.sync.davPass
+            settings.sync.davPass = ""
+        }
+        dataGeneration &+= 1
+        save()
+        return "已恢复 " + String(papers.count) + " 套试卷、" + String(wrong.count) + " 条错题、" + String(records.count) + " 条记录"
+            + (failedAssets > 0 ? "（" + String(failedAssets) + " 个资源写入失败）" : "")
     }
 
     func restore(_ text: String) -> String {
@@ -795,11 +1005,15 @@ final class AppStore {
         ensureDefaultNotifications()
         refreshExamPlanStatuses()
         AssetStore.setIndex(assets.items)
+        let failedAssets = restoreAssetBlobs(p.assetBlobs)
+        invalidateSearchCache()
         if !settings.sync.davPass.isEmpty {
             SecretStore.webdavPassword = settings.sync.davPass
             settings.sync.davPass = ""
         }
+        dataGeneration &+= 1
         save()
         return "已恢复 " + String(papers.count) + " 套试卷、" + String(wrong.count) + " 条错题、" + String(records.count) + " 条记录"
+            + (failedAssets > 0 ? "（" + String(failedAssets) + " 个资源写入失败）" : "")
     }
 }

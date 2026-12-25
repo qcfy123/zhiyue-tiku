@@ -6,9 +6,21 @@ struct RootView: View {
     @State private var tabs = TabState()
     /// 每个窗口自己的 SceneStorage 标签状态。
     @SceneStorage("zhiyue.window.tab") private var sceneTab: Int = 0
-    @State private var showSearchSheet = false
-    @State private var showSmartSheet = false
+    /// 当前窗口唯一 ID：标签栏 / toast / 快捷键多窗口隔离。
+    @State private var windowID = "win-" + UUID().uuidString
+    @State private var isKeyWindow = true
+    /// 已访问过的标签：未访问的标签延迟挂载，避免启动时同时构建 5 套页面（122）。
+    @State private var visitedTabs: Set<Int> = [0]
+    /// 互斥 sheet 路由：避免多个 .sheet 同时触发冲突（167）。
+    @State private var activeSheet: RootSheet?
     @State private var commandOwner = "root-" + UUID().uuidString
+
+    private enum RootSheet: String, Identifiable {
+        case search, smart
+        var id: String { rawValue }
+    }
+
+    private var tabBarHidden: Bool { store.tabBarHidden(for: windowID) }
 
     // ── 推入式滑动转场状态：旧页面向反方向滑出，新页面从标签所在方向滑入 ──
     /// 每个标签页内容的水平偏移（点）。转场结束后全部归零，非当前页靠 opacity 隐藏。
@@ -40,7 +52,7 @@ struct RootView: View {
 
             tabContent
 
-            if !store.tabBarHidden {
+            if !tabBarHidden {
                 GlassTabBar(tabs: tabs,
                             reduceMotion: store.settings.reduceMotion,
                             onTap: { i in switchTab(to: i, duringDrag: false) },
@@ -49,46 +61,69 @@ struct RootView: View {
             }
 
             ripple
-            toast
+            if isKeyWindow { toast }
         }
-        .onChange(of: store.toastMsg) { _, msg in
-            guard msg != nil, !store.settings.reduceMotion, !store.settings.performanceMode else { return }
+        .environment(\.windowID, windowID)
+        .environment(\.performanceMode, store.settings.performanceMode)
+        .background {
+            WindowAccessor { window, key in
+                _ = window
+                isKeyWindow = key
+                if key { KeyboardCommandCenter.shared.activateWindow(windowID) }
+            }
+            .frame(width: 1, height: 1)
+        }
+        .onChange(of: store.toastSeq) { _, _ in
+            guard store.toastMsg != nil, isKeyWindow,
+                  !store.settings.reduceMotion, !store.settings.performanceMode else { return }
             fireRipple()
             lean = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { lean = false }
         }
-        .environment(\.performanceMode, store.settings.performanceMode)
         .onAppear {
+            KeyboardCommandCenter.shared.activateWindow(windowID)
             setupCommands()
             if (0...4).contains(sceneTab), sceneTab != tabs.tab {
                 tabs.tab = sceneTab
                 tabs.lensCenter = CGFloat(sceneTab)
+                visitedTabs.insert(sceneTab)
             }
+            visitedTabs.insert(tabs.tab)
             if let route = DeepLinkCenter.shared.consume() { handleDeepLink(route) }
         }
         .onDisappear {
             KeyboardCommandCenter.shared.clear(owner: commandOwner)
         }
         .onReceive(NotificationCenter.default.publisher(for: .zhiyueDeepLink)) { note in
-            if let route = note.object as? String { handleDeepLink(route) }
+            // 只让第一个窗口消费 pendingRoute 并清空，避免多个 RootView 广播式同时跳转（117 / 126）。
+            if note.object as? String != nil, let route = DeepLinkCenter.shared.consume() {
+                handleDeepLink(route)
+            }
         }
-        .sheet(isPresented: $showSearchSheet) {
+        .sheet(item: $activeSheet) { sheet in
+            sheetContent(sheet)
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: RootSheet) -> some View {
+        switch sheet {
+        case .search:
             NavigationStack {
                 SearchView()
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("关闭") { showSearchSheet = false }
+                            Button("关闭") { activeSheet = nil }
                         }
                     }
             }
             .environment(\.flowBG, false)
-        }
-        .sheet(isPresented: $showSmartSheet) {
+        case .smart:
             NavigationStack {
                 SmartPaperView()
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("关闭") { showSmartSheet = false }
+                            Button("关闭") { activeSheet = nil }
                         }
                     }
             }
@@ -99,15 +134,14 @@ struct RootView: View {
     private func setupCommands() {
         let center = KeyboardCommandCenter.shared
         let owner = commandOwner
-        center.set(.search, owner: owner) { showSearchSheet = true }
-        center.set(.newPractice, owner: owner) { showSmartSheet = true }
-        center.set(.tabHome, owner: owner) { switchTab(to: 0, duringDrag: false) }
-        center.set(.tabLibrary, owner: owner) { switchTab(to: 1, duringDrag: false) }
-        center.set(.tabReview, owner: owner) { switchTab(to: 2, duringDrag: false) }
-        center.set(.tabReport, owner: owner) { switchTab(to: 3, duringDrag: false) }
-        center.set(.escape, owner: owner) {
-            if showSearchSheet { showSearchSheet = false }
-            else if showSmartSheet { showSmartSheet = false }
+        center.set(.search, owner: owner, window: windowID) { activeSheet = .search }
+        center.set(.newPractice, owner: owner, window: windowID) { activeSheet = .smart }
+        center.set(.tabHome, owner: owner, window: windowID) { switchTab(to: 0, duringDrag: false) }
+        center.set(.tabLibrary, owner: owner, window: windowID) { switchTab(to: 1, duringDrag: false) }
+        center.set(.tabReview, owner: owner, window: windowID) { switchTab(to: 2, duringDrag: false) }
+        center.set(.tabReport, owner: owner, window: windowID) { switchTab(to: 3, duringDrag: false) }
+        center.set(.escape, owner: owner, window: windowID) {
+            if activeSheet != nil { activeSheet = nil }
             else { DeepLinkCenter.shared.pendingRoute = nil }
         }
     }
@@ -119,8 +153,8 @@ struct RootView: View {
         case "review", "wrong": switchTab(to: 2, duringDrag: false)
         case "report": switchTab(to: 3, duringDrag: false)
         case "settings", "plan", "exam", "exams": switchTab(to: 4, duringDrag: false)
-        case "search": showSearchSheet = true
-        case "smart": showSmartSheet = true
+        case "search": activeSheet = .search
+        case "smart": activeSheet = .smart
         default: break
         }
     }
@@ -135,11 +169,11 @@ struct RootView: View {
     @ViewBuilder
     private var tabContent: some View {
         ZStack {
-            tabView(0) { HomeView() }
-            tabView(1) { LibraryView() }
-            tabView(2) { ReviewHomeView() }
-            tabView(3) { ReportView() }
-            tabView(4) { SettingsView() }
+            if visitedTabs.contains(0) { tabView(0) { HomeView() } }
+            if visitedTabs.contains(1) { tabView(1) { LibraryView() } }
+            if visitedTabs.contains(2) { tabView(2) { ReviewHomeView() } }
+            if visitedTabs.contains(3) { tabView(3) { ReportView() } }
+            if visitedTabs.contains(4) { tabView(4) { SettingsView() } }
         }
         .scaleEffect(lean ? 0.988 : 1)
         .offset(y: lean ? -6 : 0)
@@ -148,9 +182,10 @@ struct RootView: View {
         // （base vs base.gesture(...)），切换时 SwiftUI 会销毁旧分支重建新分支，
         // 整棵标签页子树连同四个 NavigationStack 一起没了，导航栈清空——
         // 练习页一 onAppear 就被弹回首页，看起来就是「点不进练习」。
-        .gesture(contentSwipe, including: store.tabBarHidden ? GestureMask.none : GestureMask.all)
+        .gesture(contentSwipe, including: tabBarHidden ? GestureMask.none : GestureMask.all)
     }
 
+    @ViewBuilder
     @ViewBuilder
     private func tabView<V: View>(_ i: Int, @ViewBuilder _ v: () -> V) -> some View {
         v()
@@ -160,6 +195,7 @@ struct RootView: View {
             // 正在滑出的那一页转场期间也要可见，否则看不到它滑出去
             .opacity(tabs.tab == i || leaving == i ? 1 : 0)
             .allowsHitTesting(tabs.tab == i)
+            .accessibilityHidden(tabs.tab != i && leaving != i)
             .zIndex(tabs.tab == i ? 1 : 0)
     }
 
@@ -171,6 +207,7 @@ struct RootView: View {
         let cur = tabs.tab
         if newTab == cur { return }
 
+        visitedTabs.insert(newTab)
         if store.settings.reduceMotion {
             // 减弱动画：直接换内容，不做滑动
             switchToken += 1
@@ -240,13 +277,15 @@ struct RootView: View {
         if p.to != tabs.tab { switchTab(to: p.to, duringDrag: true) }
     }
 
-    /// 主内容区左右滑：右滑回上一 tab，左滑去下一 tab
+    /// 主内容区左右滑：右滑回上一 tab，左滑去下一 tab。
+    /// 只在屏幕左右边缘起手才切换，避免和题目 / 图片 / 胶囊区的内部横向滚动冲突（118）。
     private var contentSwipe: some Gesture {
         DragGesture(minimumDistance: 60)
             .onEnded { v in
                 let w = v.translation.width
                 let h = v.translation.height
-                guard abs(w) >= 120, abs(w) > abs(h) * 1.5 else { return }
+                let nearEdge = v.startLocation.x <= 28 || v.startLocation.x >= WindowMetrics.size.width - 28
+                guard nearEdge, abs(w) >= 120, abs(w) > abs(h) * 1.5 else { return }
                 if w < 0 {
                     switchTab(to: tabs.tab + 1, duringDrag: false)
                 } else {
@@ -263,7 +302,7 @@ struct RootView: View {
             .frame(width: 20, height: 20)
             .scaleEffect(rippleScale)
             .opacity(rippleAlpha)
-            .padding(.bottom, store.tabBarHidden ? 24 : 108)
+            .padding(.bottom, tabBarHidden ? 24 : 108)
             .allowsHitTesting(false)
     }
 
@@ -276,7 +315,7 @@ struct RootView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 11)
                 .glassEffect(.regular, in: Capsule())
-                .padding(.bottom, store.tabBarHidden ? 24 : 108)
+                .padding(.bottom, tabBarHidden ? 24 : 108)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }

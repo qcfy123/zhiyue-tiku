@@ -6,17 +6,19 @@ struct KnowledgeListView: View {
     @State private var pendingDelete: KnowledgePoint?
 
     var body: some View {
+        let counts = store.knowledgeLinkCounts()
+        let points = store.activeKnowledgePoints()
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 Text("知识点由你手动维护（可加别名）；题目详情里可手动关联、用标签建议或确认 AI 建议。学习报告按关联题目计算掌握度，样本少于 5 题显示数据不足。")
                     .font(.footnote).foregroundColor(.secondary).padding(.horizontal, 4)
-                if store.activeKnowledgePoints().isEmpty {
+                if points.isEmpty {
                     GlassEmptyState(icon: "books.vertical", title: "还没有知识点",
                                     hint: "新建知识点后，在题目详情里把题目关联进来；也可以按标签批量建议",
                                     actionTitle: "新建知识点") { editor = KnowledgeEditorTarget() }
                 } else {
-                    ForEach(store.activeKnowledgePoints()) { kp in
-                        NavigationLink { KnowledgeDetailView(kpId: kp.id) } label: { card(kp) }
+                    ForEach(points) { kp in
+                        NavigationLink { KnowledgeDetailView(kpId: kp.id) } label: { card(kp, count: counts[kp.id] ?? 0) }
                             .buttonStyle(GlassPressStyle(scale: 0.985))
                             .contextMenu {
                                 Button { editor = KnowledgeEditorTarget(existing: kp) } label: {
@@ -54,8 +56,7 @@ struct KnowledgeListView: View {
         }
     }
 
-    private func card(_ kp: KnowledgePoint) -> some View {
-        let linkCount = store.knowledge.links.values.filter { $0.knowledgePointIds.contains(kp.id) }.count
+    private func card(_ kp: KnowledgePoint, count linkCount: Int) -> some View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(kp.name).font(.subheadline.weight(.semibold))
@@ -90,6 +91,15 @@ struct KnowledgeEditorSheet: View {
     @State private var aliases = ""
     @State private var parentId = ""
     @State private var loaded = false
+    @State private var errorMsg = ""
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var nameConflict: Bool { store.knowledgePointNameExists(trimmedName, excluding: existing?.id) }
+    private var descendantIds: Set<String> { existing.map { store.knowledgeDescendantIds(of: $0.id) } ?? [] }
+    private var availableParents: [KnowledgePoint] {
+        store.activeKnowledgePoints().filter { $0.id != existing?.id && !descendantIds.contains($0.id) }
+    }
+    private var canSave: Bool { !trimmedName.isEmpty && !nameConflict }
 
     var body: some View {
         NavigationStack {
@@ -98,6 +108,9 @@ struct KnowledgeEditorSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("名称").font(.caption).foregroundColor(.secondary)
                         TextField("如：树与二叉树", text: $name).glassField(12)
+                        if nameConflict {
+                            Text("已存在同名知识点或别名，请换一个名称").font(.caption2).foregroundColor(.orange)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("别名（用 ; 或逗号分隔）").font(.caption).foregroundColor(.secondary)
@@ -111,7 +124,8 @@ struct KnowledgeEditorSheet: View {
                         Text("父知识点（可选）").font(.caption).foregroundColor(.secondary)
                         Menu {
                             Button("无") { parentId = "" }
-                            ForEach(store.activeKnowledgePoints().filter { $0.id != existing?.id }) { kp in
+                            // 排除自身与全部后代，避免形成父子循环（171）。
+                            ForEach(availableParents) { kp in
                                 Button(kp.name) { parentId = kp.id }
                             }
                         } label: {
@@ -121,6 +135,9 @@ struct KnowledgeEditorSheet: View {
                     }
                 }
                 .padding(16)
+                if !errorMsg.isEmpty {
+                    Text(errorMsg).font(.caption).foregroundColor(.orange).padding(.horizontal, 16)
+                }
             }
             .pageBG()
             .navigationTitle(existing == nil ? "新建知识点" : "编辑知识点")
@@ -129,17 +146,29 @@ struct KnowledgeEditorSheet: View {
                 ToolbarItem(placement: .navigationBarLeading) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("保存") {
-                        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !n.isEmpty else { return }
+                        guard canSave else { return }
                         let aliasList = QuestionTextParser.splitList(aliases.replacingOccurrences(of: ",", with: ";"))
                         if let e = existing {
-                            store.updateKnowledgePoint(e.id, name: n, parentId: parentId, aliases: aliasList, description: desc)
+                            // 字段级合并：保留其他窗口并发修改的字段（197）。
+                            let latest = store.activeKnowledgePoints().first { $0.id == e.id } ?? e
+                            let finalName = trimmedName != e.name ? trimmedName : latest.name
+                            let finalParent = parentId != e.parentId ? parentId : latest.parentId
+                            let finalAliases = aliasList != e.aliases ? aliasList : latest.aliases
+                            let finalDesc = desc != e.description ? desc : latest.description
+                            if store.updateKnowledgePoint(e.id, name: finalName, parentId: finalParent,
+                                                          aliases: finalAliases, description: finalDesc) {
+                                dismiss()
+                            } else {
+                                errorMsg = "保存失败：名称或别名与已有知识点重复"
+                            }
+                        } else if store.addKnowledgePoint(name: trimmedName, parentId: parentId,
+                                                          aliases: aliasList, description: desc) == nil {
+                            errorMsg = "创建失败：名称或别名与已有知识点重复"
                         } else {
-                            _ = store.addKnowledgePoint(name: n, parentId: parentId, aliases: aliasList, description: desc)
+                            dismiss()
                         }
-                        dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSave)
                 }
             }
         }
@@ -164,32 +193,29 @@ struct KnowledgeDetailView: View {
     @State private var mastery: KnowledgeMastery?
     @State private var run: BuiltPractice?
     @State private var editor: KnowledgeEditorTarget?
+    @State private var practiceBusy = false
 
     private var kp: KnowledgePoint? { store.activeKnowledgePoints().first { $0.id == kpId } }
 
-    private var linkedRefs: [String] {
-        let r = SmartPaperBuilder.resolveLinks(store.knowledge, merges: store.questionMerges)
-        return r.filter { $0.value.contains(kpId) }.map { $0.key }.sorted()
-    }
-
     var body: some View {
+        let linked = store.existingLinkedRefs(knowledgePointId: kpId)
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 if let kp {
                     header(kp)
                     if let m = mastery { masteryCard(m) }
                     HStack {
-                        Text("关联题目（" + String(linkedRefs.count) + "）").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                        Text("关联题目（" + String(linked.count) + "）").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
                         Spacer()
-                        GlassSmallButton(title: "练习关联题", icon: "play.fill", prominent: true, disabled: linkedRefs.isEmpty) {
-                            practice()
+                        GlassSmallButton(title: "练习关联题", icon: "play.fill", prominent: true, disabled: linked.isEmpty || practiceBusy) {
+                            practice(linked)
                         }
                     }
-                    if linkedRefs.isEmpty {
+                    if linked.isEmpty {
                         GlassEmptyState(icon: "link.badge.plus", title: "还没有关联题目",
                                         hint: "在题目详情页的知识点区域选择这个知识点，或使用标签建议")
                     } else {
-                        ForEach(linkedRefs, id: \.self) { ref in
+                        ForEach(linked, id: \.self) { ref in
                             if let hit = store.question(for: ref) {
                                 NavigationLink { QuestionDetailView(ref: ref) } label: {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -219,6 +245,7 @@ struct KnowledgeDetailView: View {
                     GlassIconButton(system: "pencil", inToolbar: true) {
                         editor = KnowledgeEditorTarget(existing: kp)
                     }
+                    .accessibilityLabel("编辑知识点")
                 }
             }
         }
@@ -228,9 +255,9 @@ struct KnowledgeDetailView: View {
         .navigationDestination(item: $run) { r in
             QuizView(paper: r.paper, mode: r.mode, source: r.source)
         }
-        .task(id: "\(store.studyRevision)|\(store.papersRevision)|\(store.recordsRevision)") {
-            let rep = store.buildReport(period: "all")
-            mastery = rep.mastery.first { $0.id == kpId }
+        .task(id: "\(store.studyRevision)|\(store.papersRevision)|\(store.recordsRevision)|\(store.wrongRevision)") {
+            // 只计算当前知识点并放到后台，不再为单个知识点构建全报告（042 / 192）。
+            mastery = await store.buildKnowledgeMasteryAsync(kpId)
         }
     }
 
@@ -295,16 +322,20 @@ struct KnowledgeDetailView: View {
         }
     }
 
-    private func practice() {
-        let set = Set(linkedRefs)
-        let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                             wrong: store.wrong, records: store.records)
-        let items = all.filter { set.contains($0.ref) }
-        guard let built = PracticeBuilder.build(items: items, kind: "filtered",
-                                                title: "知识点练习 · " + (kp?.name ?? "")) else {
-            store.toast("没有可练习的关联题目")
-            return
+    private func practice(_ linked: [String]) {
+        guard !practiceBusy, !linked.isEmpty else { return }
+        practiceBusy = true
+        let set = Set(linked)
+        Task { @MainActor in
+            let all = await store.searchItemsAsync()
+            let items = all.filter { set.contains($0.ref) }
+            practiceBusy = false
+            guard let built = PracticeBuilder.build(items: items, kind: "filtered",
+                                                    title: "知识点练习 · " + (kp?.name ?? "")) else {
+                store.toast("没有可练习的关联题目")
+                return
+            }
+            run = built
         }
-        run = built
     }
 }

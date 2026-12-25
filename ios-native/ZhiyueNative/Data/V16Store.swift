@@ -38,6 +38,44 @@ extension AppStore {
         knowledge.activePoints
     }
 
+    /// 每个知识点关联的题目数（只统计仍存在于题库的引用，一次遍历得出，避免 O(K×links) 与孤儿计数）。
+    func knowledgeLinkCounts() -> [String: Int] {
+        var existing = Set<String>()
+        for p in papers { for q in p.questions { existing.insert(QuestionRef.make(p.id, q.id)) } }
+        var counts: [String: Int] = [:]
+        for (ref, link) in knowledge.links {
+            let r = resolveRef(ref)
+            // 一条 link 解析后可能对应多个知识点；题目存在才计入
+            guard existing.contains(r) else { continue }
+            for id in Set(link.knowledgePointIds) { counts[id, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    /// 知识点详情关联题目（解析合并映射、去重、只保留现存题目）。
+    func existingLinkedRefs(knowledgePointId: String) -> [String] {
+        let map = SmartPaperBuilder.resolveLinks(knowledge, merges: questionMerges)
+        var existing = Set<String>()
+        var order: [String] = []
+        for p in papers {
+            for q in p.questions {
+                let ref = QuestionRef.make(p.id, q.id)
+                existing.insert(ref)
+                order.append(ref)
+            }
+        }
+        let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+        var seen = Set<String>()
+        var out: [String] = []
+        for (ref, ids) in map where ids.contains(knowledgePointId) {
+            let r = resolveRef(ref)
+            guard existing.contains(r), seen.insert(r).inserted else { continue }
+            out.append(r)
+        }
+        // 按题库顺序排列（试卷 / 题目顺序可理解），而不是按内部 ref 字符串排序。
+        return out.sorted { (rank[$0] ?? Int.max) < (rank[$1] ?? Int.max) }
+    }
+
     func knowledgePoints(for ref: String) -> [KnowledgePoint] {
         let r = resolveRef(ref)
         guard let link = knowledge.links[r] ?? knowledge.links[ref] else { return [] }
@@ -45,14 +83,38 @@ extension AppStore {
         return knowledge.activePoints.filter { ids.contains($0.id) }
     }
 
+    func knowledgePointNameExists(_ name: String, excluding id: String? = nil) -> Bool {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !n.isEmpty else { return false }
+        return knowledge.activePoints.contains {
+            $0.id != id && ($0.name.lowercased() == n || $0.aliases.contains { $0.lowercased() == n })
+        }
+    }
+
+    /// 某知识点的全部后代 id（用于阻止把父节点设成自己的后代形成环）。
+    func knowledgeDescendantIds(of id: String) -> Set<String> {
+        var out = Set<String>()
+        var stack = [id]
+        while let cur = stack.popLast() {
+            for p in knowledge.points where p.parentId == cur && !p.isDeleted {
+                if out.insert(p.id).inserted { stack.append(p.id) }
+            }
+        }
+        return out
+    }
+
     @discardableResult
     func addKnowledgePoint(name: String, parentId: String = "", aliases: [String] = [],
                            description: String = "") -> KnowledgePoint? {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !n.isEmpty else { return nil }
+        guard !n.isEmpty, !knowledgePointNameExists(n) else { return nil }
+        let cleanAliases = aliases.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        // 别名也不允许和现有名称/别名冲突
+        for a in cleanAliases where knowledgePointNameExists(a) { return nil }
+        let validParent = knowledge.activePoints.contains(where: { $0.id == parentId }) ? parentId : ""
         let now = Clock.iso()
-        let kp = KnowledgePoint(name: n, parentId: parentId,
-                                aliases: aliases.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
+        let kp = KnowledgePoint(name: n, parentId: validParent,
+                                aliases: cleanAliases,
                                 description: description, createdAt: now, updatedAt: now)
         knowledge.points.append(kp)
         touchStudy()
@@ -60,16 +122,25 @@ extension AppStore {
         return kp
     }
 
-    func updateKnowledgePoint(_ id: String, name: String, parentId: String, aliases: [String], description: String) {
-        guard let i = knowledge.points.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func updateKnowledgePoint(_ id: String, name: String, parentId: String, aliases: [String], description: String) -> Bool {
+        guard let i = knowledge.points.firstIndex(where: { $0.id == id }) else { return false }
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !n.isEmpty { knowledge.points[i].name = n }
-        knowledge.points[i].parentId = parentId == id ? "" : parentId
-        knowledge.points[i].aliases = aliases.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !n.isEmpty, !knowledgePointNameExists(n, excluding: id) else { return false }
+        let cleanAliases = aliases.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        for a in cleanAliases where knowledgePointNameExists(a, excluding: id) { return false }
+        // 父节点不能是自己或自己的后代，否则会形成环。
+        let descendants = knowledgeDescendantIds(of: id)
+        let safeParent = (parentId == id || descendants.contains(parentId)) ? "" : parentId
+        let validParent = (safeParent.isEmpty || knowledge.activePoints.contains(where: { $0.id == safeParent })) ? safeParent : ""
+        knowledge.points[i].name = n
+        knowledge.points[i].parentId = validParent
+        knowledge.points[i].aliases = cleanAliases
         knowledge.points[i].description = description
         knowledge.points[i].updatedAt = Clock.iso()
         touchStudy()
         save()
+        return true
     }
 
     func deleteKnowledgePoint(_ id: String) {
@@ -96,7 +167,8 @@ extension AppStore {
         save()
     }
 
-    func setKnowledgePoints(_ ref: String, ids: [String], source: String = "manual", confidence: Double = 1.0) {
+    @discardableResult
+    func setKnowledgePoints(_ ref: String, ids: [String], source: String = "manual", confidence: Double = 1.0) -> Bool {
         let r = resolveRef(ref)
         let activeIds = Set(knowledge.activePoints.map { $0.id })
         var clean: [String] = []
@@ -111,6 +183,8 @@ extension AppStore {
         }
         touchStudy()
         save()
+        // 写入后确认数据确实存在（空关联时删除即算成功）。
+        return clean.isEmpty ? knowledge.links[r] == nil : knowledge.links[r]?.knowledgePointIds == clean
     }
 
     func findKnowledgePoint(named raw: String) -> KnowledgePoint? {
@@ -158,46 +232,60 @@ extension AppStore {
         let kp: KnowledgePoint
         if let exist = findKnowledgePoint(named: n) { kp = exist }
         else {
-            let now = Clock.iso()
-            kp = KnowledgePoint(name: n, createdAt: now, updatedAt: now)
-            knowledge.points.append(kp)
+            guard let created = addKnowledgePoint(name: n) else { return nil }
+            kp = created
         }
         var ids = knowledgePoints(for: ref).map { $0.id }
         if !ids.contains(kp.id) { ids.append(kp.id) }
-        setKnowledgePoints(ref, ids: ids, source: "ai", confidence: 0.8)
+        guard setKnowledgePoints(ref, ids: ids, source: "ai", confidence: 0.8) else { return nil }
         return kp.id
     }
 
     // MARK: AI 错题分析
 
-    func analysisCacheKey(questionRef: String, question: Question, userAnswer: String) -> String {
+    func analysisCacheKey(questionRef: String, question: Question, userAnswer: String,
+                          model: String? = nil, promptVersion: Int? = nil) -> String {
         AIAnalysisService.cacheKey(questionRef: resolveRef(questionRef),
                                    questionHash: AIAnalysisService.questionHash(question),
-                                   userAnswer: userAnswer.trimmingCharacters(in: .whitespacesAndNewlines))
+                                   userAnswer: userAnswer.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   model: model ?? settings.ai.model.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   promptVersion: promptVersion ?? AIAnalysisService.promptVersion)
     }
 
     func findAnalysis(questionRef: String, question: Question, userAnswer: String) -> WrongAnswerAnalysis? {
-        let key = analysisCacheKey(questionRef: questionRef, question: question, userAnswer: userAnswer)
+        let model = settings.ai.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let r = resolveRef(questionRef)
+        let ua = userAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let qh = AIAnalysisService.questionHash(question)
         return aiAnalyses.first { a in
-            analysisCacheKey(questionRef: a.questionRef, question: a.questionSnapshot ?? question,
-                             userAnswer: a.userAnswer) == key
+            guard resolveRef(a.questionRef) == r else { return false }
+            guard a.userAnswer.trimmingCharacters(in: .whitespacesAndNewlines) == ua else { return false }
+            guard a.model == model, a.promptVersion == AIAnalysisService.promptVersion else { return false }
+            let ah = a.questionSnapshot.map { AIAnalysisService.questionHash($0) } ?? a.questionHash
+            return ah == qh
         }
     }
 
     func saveAnalysis(_ analysis: WrongAnswerAnalysis) {
         let r = resolveRef(analysis.questionRef)
         let key = analysisCacheKey(questionRef: r, question: analysis.questionSnapshot ?? Question(),
-                                   userAnswer: analysis.userAnswer)
+                                   userAnswer: analysis.userAnswer, model: analysis.model,
+                                   promptVersion: analysis.promptVersion)
+        var incoming = analysis
         if let i = aiAnalyses.firstIndex(where: { a in
             a.id == analysis.id || analysisCacheKey(questionRef: a.questionRef,
                                                     question: a.questionSnapshot ?? Question(),
-                                                    userAnswer: a.userAnswer) == key
+                                                    userAnswer: a.userAnswer, model: a.model,
+                                                    promptVersion: a.promptVersion) == key
         }) {
-            aiAnalyses[i] = analysis
+            // 手动修正过的错误类型不被在途重新分析覆盖（129）。
+            if incoming.userCorrectedType.isEmpty && !aiAnalyses[i].userCorrectedType.isEmpty {
+                incoming.userCorrectedType = aiAnalyses[i].userCorrectedType
+            }
+            aiAnalyses[i] = incoming
         } else {
-            aiAnalyses.append(analysis)
+            aiAnalyses.append(incoming)
         }
-        if aiAnalyses.count > 500 { aiAnalyses.removeFirst(aiAnalyses.count - 500) }
         touchStudy()
         save()
     }
@@ -217,9 +305,12 @@ extension AppStore {
     }
 
     func questionChanged(analysis: WrongAnswerAnalysis) -> Bool {
-        guard let snap = analysis.questionSnapshot else { return false }
         guard let hit = question(for: analysis.questionRef) else { return true }
-        return AIAnalysisService.questionHash(hit.question) != AIAnalysisService.questionHash(snap)
+        let cur = AIAnalysisService.questionHash(hit.question)
+        if let snap = analysis.questionSnapshot { return cur != AIAnalysisService.questionHash(snap) }
+        // 旧分析缺题目快照：有 questionHash 就与当前题目比对；连哈希都没有则视为过期。
+        if !analysis.questionHash.isEmpty { return cur != analysis.questionHash }
+        return true
     }
 
     /// 执行单题 AI 分析（带缓存）。不自动关联知识点、不修改标准答案。
@@ -281,6 +372,8 @@ extension AppStore {
                 examPlans.activePlanId = examPlans.plans.first { $0.effectiveStatus(now: now) == "active" }?.id ?? ""
             }
         }
+        // 状态变化必须落盘，否则重启后计划状态回退。
+        if changed && !isLoading { save() }
     }
 
     func activeExamPlan(now: Date = Date()) -> ExamPlan? {
@@ -304,6 +397,11 @@ extension AppStore {
     func updateExamPlan(_ plan: ExamPlan) {
         guard let i = examPlans.plans.firstIndex(where: { $0.id == plan.id }) else { return }
         var p = plan
+        // 已完成的计划修改了未来的考试日期后自动重新激活（107）。
+        if p.status == "completed", let d = p.examDate(), d > Date() {
+            p.status = "active"
+            if examPlans.activePlanId.isEmpty { examPlans.activePlanId = p.id }
+        }
         p.updatedAt = Clock.iso()
         examPlans.plans[i] = p
         refreshExamPlanStatuses()
@@ -334,7 +432,14 @@ extension AppStore {
         guard let i = examPlans.plans.firstIndex(where: { $0.id == id }) else { return }
         examPlans.plans[i].status = status
         examPlans.plans[i].updatedAt = Clock.iso()
-        if examPlans.activePlanId == id && status != "active" {
+        if status == "active" {
+            // 恢复暂停 / 重新激活 / 取消归档时同步恢复 activePlanId（141 / 140）。
+            if examPlans.plans[i].examDate().map({ $0 <= Date() }) ?? false {
+                examPlans.plans[i].status = "completed"
+            } else {
+                examPlans.activePlanId = id
+            }
+        } else if examPlans.activePlanId == id && status != "active" {
             examPlans.activePlanId = examPlans.plans.first { $0.id != id && $0.effectiveStatus() == "active" }?.id ?? ""
         }
         touchStudy()
@@ -353,6 +458,37 @@ extension AppStore {
                            merges: questionMerges)
     }
 
+    /// 后台构建完整报告，避免大数据量卡主线程（077）。
+    func buildReportAsync(period: String = "all", now: Date = Date()) async -> KnowledgeReportData {
+        let papers = self.papers
+        let wrong = self.wrong
+        let records = self.records
+        let study = self.study
+        let knowledge = self.knowledge
+        let aiAnalyses = self.aiAnalyses
+        let merges = self.questionMerges
+        return await Task.detached(priority: .userInitiated) {
+            ReportEngine.build(period: period, now: now, papers: papers, wrong: wrong, records: records,
+                               study: study, knowledge: knowledge, aiAnalyses: aiAnalyses, merges: merges)
+        }.value
+    }
+
+    /// 单个知识点掌握度：只算该知识点并放后台（192）。
+    func buildKnowledgeMasteryAsync(_ kpId: String, now: Date = Date()) async -> KnowledgeMastery? {
+        let papers = self.papers
+        let wrong = self.wrong
+        let records = self.records
+        let study = self.study
+        let knowledge = self.knowledge
+        let aiAnalyses = self.aiAnalyses
+        let merges = self.questionMerges
+        return await Task.detached(priority: .userInitiated) {
+            ReportEngine.build(period: "all", now: now, papers: papers, wrong: wrong, records: records,
+                               study: study, knowledge: knowledge, aiAnalyses: aiAnalyses,
+                               merges: merges, onlyKnowledgePointId: kpId).mastery.first { $0.id == kpId }
+        }.value
+    }
+
     func dailySnapshot(now: Date = Date()) -> DailyPlanSnapshot {
         DailyPlanService.snapshot(now: now, plan: study.dailyPlan, reviewStates: study.reviewStates,
                                   papers: papers, wrong: wrong, records: records,
@@ -364,15 +500,41 @@ extension AppStore {
 
     func buildSmartPaper(strategy: SmartPaperStrategy, filter: PracticeFilter = PracticeFilter(),
                          title: String? = nil, now: Date = Date()) -> SmartPaperBuilder.Result? {
-        let items = QuestionSearchEngine.build(papers: papers, study: study, wrong: wrong, records: records)
+        let items = searchItems()
         return SmartPaperBuilder.build(items: items, strategy: strategy, knowledge: knowledge,
                                        merges: questionMerges, filter: filter, title: title, now: now)
     }
 
-    func saveImportTemplate(name: String, mapping: [String: String]) {
-        let k = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty else { return }
+    /// 后台线程构建候选索引并组卷，避免大题库卡主线程。
+    func buildSmartPaperAsync(strategy: SmartPaperStrategy, filter: PracticeFilter = PracticeFilter(),
+                              title: String? = nil, now: Date = Date()) async -> SmartPaperBuilder.Result? {
+        let items = await searchItemsAsync()
+        let knowledge = self.knowledge
+        let merges = self.questionMerges
+        return await Task.detached(priority: .userInitiated) {
+            SmartPaperBuilder.build(items: items, strategy: strategy, knowledge: knowledge,
+                                    merges: merges, filter: filter, title: title, now: now)
+        }.value
+    }
+
+    /// 保存映射模板：同名不覆盖旧模板，自动追加 (2)/(3)…，返回实际使用的名称（082）。
+    @discardableResult
+    func saveImportTemplate(name: String, mapping: [String: String]) -> String {
+        let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return "" }
+        var k = base
+        var n = 2
+        while importTemplates[k] != nil {
+            k = base + " (" + String(n) + ")"
+            n += 1
+        }
         importTemplates[k] = mapping
+        save()
+        return k
+    }
+
+    func deleteImportTemplate(name: String) {
+        guard importTemplates.removeValue(forKey: name) != nil else { return }
         save()
     }
 }

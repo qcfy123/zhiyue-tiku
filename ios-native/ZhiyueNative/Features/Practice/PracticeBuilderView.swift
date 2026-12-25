@@ -18,6 +18,8 @@ final class PracticeBuilderViewModel {
     var source = "all"
     var collectionId = ""
     var query = QuestionSearchQuery()
+    /// 输入框实时关键词，防抖后写入 query.keyword（106）。
+    var keywordDraft = ""
     var limit = 20
     /// original / random / weak
     var order = "original"
@@ -28,6 +30,9 @@ final class PracticeBuilderViewModel {
 
     @ObservationIgnored private var cachedItems: [QuestionSearchItem] = []
     @ObservationIgnored private var cachedKey = ""
+    @ObservationIgnored private var cachedTags: [String] = []
+    @ObservationIgnored private var cachedTagsRevision = -1
+    var loading = false
 
     init(store: AppStore) { self.store = store }
 
@@ -35,31 +40,76 @@ final class PracticeBuilderViewModel {
     var papers: [Paper] { store.papers }
     var collections: [StudyCollection] { store.activeCollections() }
     var allTags: [String] {
-        var set = Set<String>()
-        for p in store.papers { for q in p.questions { for t in q.tags { set.insert(t) } } }
-        return set.sorted()
+        let rev = store.papersRevision
+        if cachedTagsRevision != rev {
+            var set = Set<String>()
+            for p in store.papers { for q in p.questions { for t in q.tags { set.insert(t) } } }
+            cachedTags = set.sorted()
+            cachedTagsRevision = rev
+        }
+        return cachedTags
     }
 
-    var candidates: [QuestionSearchItem] {
-        let key = String(store.papersRevision) + "|" + String(store.wrongRevision) + "|"
+    var candidates: [QuestionSearchItem] { cachedItems }
+
+    /// 需要刷新候选集的条件签名（包含精确到分钟的时间戳，避免跨分钟缓存过期）。
+    var candidateKey: String {
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        return String(store.papersRevision) + "|" + String(store.wrongRevision) + "|"
             + String(store.studyRevision) + "|" + String(store.recordsRevision) + "|"
-            + String(query.hashValue) + "|" + source + "|" + collectionId + "|" + Clock.dayKey()
-        if cachedKey != key {
-            let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                                 wrong: store.wrong, records: store.records)
-            var list = QuestionSearchEngine.filter(all, query: query)
-            switch source {
-            case "wrong": list = list.filter(\.hasWrong)
-            case "favorite": list = list.filter(\.isFavorite)
-            case "collection":
-                let refs = Set(store.collectionRefs(collectionId))
-                list = list.filter { refs.contains($0.ref) }
-            default: break
-            }
+            + String(query.hashValue) + "|" + source + "|" + collectionId + "|" + String(minute)
+    }
+
+    /// 后台构建索引并过滤，避免进入练习页时主线程全量扫描（079）。
+    func refreshCandidates() async {
+        let key = candidateKey
+        loading = true
+        let all = await store.searchItemsAsync()
+        guard !Task.isCancelled else { return }
+        let q = query
+        let src = source
+        let cid = collectionId
+        let refs = cid.isEmpty ? Set<String>() : Set(store.collectionRefs(cid))
+        var list = QuestionSearchEngine.filter(all, query: q)
+        switch src {
+        case "wrong": list = list.filter(\.hasWrong)
+        case "favorite": list = list.filter(\.isFavorite)
+        case "collection": list = list.filter { refs.contains($0.ref) }
+        default: break
+        }
+        if !Task.isCancelled {
             cachedItems = list
             cachedKey = key
+            loading = false
         }
-        return cachedItems
+    }
+
+    func applyKeywordDebounce() async {
+        try? await Task.sleep(nanoseconds: 260_000_000)
+        guard !Task.isCancelled else { return }
+        if query.keyword != keywordDraft { query.keyword = keywordDraft }
+    }
+
+    func setSubject(_ s: String) {
+        query.subject = s
+        if !query.paperId.isEmpty, let p = store.papers.first(where: { $0.id == query.paperId }) {
+            if !s.isEmpty && p.subject != s { query.paperId = "" }
+        }
+    }
+
+    func setPaperId(_ id: String) {
+        query.paperId = id
+        if !id.isEmpty, let p = store.papers.first(where: { $0.id == id }) {
+            if !query.subject.isEmpty && p.subject != query.subject { query.subject = "" }
+        }
+    }
+
+    func paperOptionName(_ id: String) -> String {
+        if id.isEmpty { return "全部试卷" }
+        guard let p = store.papers.first(where: { $0.id == id }) else { return id }
+        let date = String(Clock.display(p.createdAt).prefix(10))
+        let subj = p.subject.isEmpty ? "未分类" : p.subject
+        return p.title + " · " + subj + " · " + date + " · #" + String(p.id.suffix(4))
     }
 
     var willCount: Int {
@@ -68,6 +118,11 @@ final class PracticeBuilderViewModel {
     }
 
     func build() {
+        if cachedKey != candidateKey && cachedItems.isEmpty {
+            store.toast("正在准备题目，请稍候再试")
+            Task { await refreshCandidates() }
+            return
+        }
         let items = candidates
         guard !items.isEmpty else {
             store.toast("当前条件下没有题目，放宽一些筛选条件试试")
@@ -125,11 +180,11 @@ private struct PracticeBuilderPage: View {
                 .buttonStyle(GlassPressStyle(scale: 0.985))
                 GlassNote(text: "临时试卷不写回正式题库；题目顺序与选项乱序都不会破坏原始 paperId / questionId，交卷后错题、复习状态与统计照常更新。", divider: false)
                 HStack {
-                    Text("将生成 " + String(vm.willCount) + " 题")
+                    Text(vm.loading ? "正在筛选题目…" : "将生成 " + String(vm.willCount) + " 题")
                         .font(.footnote).foregroundColor(.secondary)
                     Spacer()
                     GlassSmallButton(title: "生成并开始", icon: "play.fill", prominent: true) { vm.build() }
-                        .disabled(vm.willCount == 0)
+                        .disabled(vm.willCount == 0 || vm.loading)
                 }
             }
             .padding(.horizontal, 16)
@@ -142,6 +197,7 @@ private struct PracticeBuilderPage: View {
         .navigationDestination(item: $vm.run) { r in
             QuizView(paper: r.paper, mode: r.mode, source: r.source)
         }
+        .task(id: vm.candidateKey) { await vm.refreshCandidates() }
     }
 
     private var sourceGroup: some View {

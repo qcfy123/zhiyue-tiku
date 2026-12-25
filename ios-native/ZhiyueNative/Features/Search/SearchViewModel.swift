@@ -8,6 +8,8 @@ final class SearchViewModel {
     private let store: AppStore
 
     var query = QuestionSearchQuery()
+    /// 输入框实时文本：防抖后再写入 query.keyword，避免每敲一个字全量过滤（105）。
+    var keywordDraft = ""
     /// 收藏夹模式：强制 favorite = yes（仍可叠加其他筛选）。
     let favoriteOnly: Bool
     /// 专题详情模式：只看该专题内题目。
@@ -20,14 +22,57 @@ final class SearchViewModel {
     @ObservationIgnored private var cachedItemsKey = ""
     @ObservationIgnored private var cachedResults: [QuestionSearchItem] = []
     @ObservationIgnored private var cachedResultsKey = ""
+    @ObservationIgnored private var cachedTags: [String] = []
+    @ObservationIgnored private var cachedTagsRevision = -1
+    var loadingIndex = true
+    var indexKey: String { revisionsKey }
 
     init(store: AppStore, favoriteOnly: Bool = false, collectionId: String? = nil,
          preset: QuestionSearchQuery? = nil) {
         self.store = store
         self.favoriteOnly = favoriteOnly
         self.collectionId = collectionId
-        if let preset { query = preset }
+        if let preset {
+            query = preset
+            keywordDraft = preset.keyword
+        }
         if favoriteOnly { query.favorite = "yes" }
+    }
+
+    /// 防抖应用关键词（105）。
+    func applyKeywordDebounce() async {
+        try? await Task.sleep(nanoseconds: 260_000_000)
+        guard !Task.isCancelled else { return }
+        if query.keyword != keywordDraft { query.keyword = keywordDraft }
+    }
+
+    func setKeyword(_ k: String) {
+        keywordDraft = k
+        query.keyword = k
+    }
+
+    /// 学科改变时清掉不属于该学科的试卷筛选，避免组合出空结果（155）。
+    func setSubject(_ s: String) {
+        query.subject = s
+        if !query.paperId.isEmpty, let p = store.papers.first(where: { $0.id == query.paperId }) {
+            if !s.isEmpty && p.subject != s { query.paperId = "" }
+        }
+    }
+
+    func setPaperId(_ id: String) {
+        query.paperId = id
+        if !id.isEmpty, let p = store.papers.first(where: { $0.id == id }) {
+            if !query.subject.isEmpty && p.subject != query.subject { query.subject = "" }
+        }
+    }
+
+    /// 试卷筛选项显示：同名试卷用科目 / 日期 / ID 后几位区分（154）。
+    func paperOptionName(_ id: String) -> String {
+        if id.isEmpty { return "全部试卷" }
+        guard let p = store.papers.first(where: { $0.id == id }) else { return id }
+        let date = String(Clock.display(p.createdAt).prefix(10))
+        let subj = p.subject.isEmpty ? "未分类" : p.subject
+        return p.title + " · " + subj + " · " + date + " · #" + String(p.id.suffix(4))
     }
 
     private var revisionsKey: String {
@@ -35,13 +80,24 @@ final class SearchViewModel {
             + String(store.studyRevision) + "|" + String(store.recordsRevision)
     }
 
-    var allItems: [QuestionSearchItem] {
+    /// 后台加载索引（078）：不在渲染路径上同步构建全库索引。
+    func loadIndex() async {
+        loadingIndex = true
         let key = revisionsKey
-        if cachedItemsKey != key {
-            cachedItems = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                                     wrong: store.wrong, records: store.records)
+        let items = await store.searchItemsAsync()
+        guard !Task.isCancelled else { return }
+        if cachedItemsKey != key || cachedItems.isEmpty {
+            cachedItems = items
             cachedItemsKey = key
             cachedResultsKey = ""
+        }
+        loadingIndex = false
+    }
+
+    var allItems: [QuestionSearchItem] {
+        let key = revisionsKey
+        if cachedItemsKey != key && cachedItems.isEmpty {
+            return []
         }
         return cachedItems
     }
@@ -52,7 +108,9 @@ final class SearchViewModel {
         if favoriteOnly { q.favorite = "yes" }
         let now = Date()
         let refs: Set<String>? = collectionId.map { Set(store.collectionRefs($0)) }
-        let key = revisionsKey + "|" + String(q.hashValue) + "|" + Clock.dayKey(now)
+        // 精确到分钟的缓存键：同一分钟内数据版本变化会失效，跨分钟到期状态也会刷新（016）。
+        let minute = Int(now.timeIntervalSince1970 / 60)
+        let key = revisionsKey + "|" + String(q.hashValue) + "|" + String(minute)
             + "|" + (collectionId ?? "")
         if cachedResultsKey != key {
             cachedResults = QuestionSearchEngine.filter(items, query: q, now: now, collectionRefs: refs)
@@ -66,9 +124,18 @@ final class SearchViewModel {
     var papers: [Paper] { store.papers }
 
     var allTags: [String] {
-        var set = Set<String>()
-        for p in store.papers { for q in p.questions { for t in q.tags { set.insert(t) } } }
-        return set.sorted()
+        let rev = store.papersRevision
+        if cachedTagsRevision != rev {
+            var set = Set<String>()
+            for p in store.papers { for q in p.questions { for t in q.tags { set.insert(t) } } }
+            cachedTags = set.sorted()
+            cachedTagsRevision = rev
+        }
+        return cachedTags
+    }
+
+    func removeRecent(_ term: String) {
+        store.removeRecentSearch(term)
     }
 
     var recentSearches: [String] { store.study.recentSearches }
@@ -88,6 +155,7 @@ final class SearchViewModel {
         let kw = query.keyword
         query = QuestionSearchQuery()
         query.keyword = kw
+        keywordDraft = kw
         if favoriteOnly { query.favorite = "yes" }
     }
 

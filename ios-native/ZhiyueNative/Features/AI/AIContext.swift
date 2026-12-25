@@ -11,4 +11,6 @@ struct AIContext: Identifiable, Hashable {
     var label: String
     /// 展示用参考答案；留空则用题目自带的 answer。
     var answerText: String
+    /// 所属试卷 ID：会话 key 带上它，避免不同试卷同题号串线。
+    var paperId: String = ""
 }

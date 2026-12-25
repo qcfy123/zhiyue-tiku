@@ -26,6 +26,8 @@ private struct SettingsPage: View {
     /// 文件选择 / 导出面板：纯呈现状态，留在视图里。
     @State private var showRestore = false
     @State private var showExport = false
+    @State private var confirmClearChats = false
+    @State private var confirmClearMastered = false
 
     @MainActor
     init(store: AppStore) {
@@ -75,11 +77,27 @@ private struct SettingsPage: View {
             .fileExporter(isPresented: $showExport,
                           document: vm.exportDoc,
                           contentType: UTType.json,
-                          defaultFilename: "智阅题库-备份") { _ in }
-            .alert("恢复备份", isPresented: restoreAlert) {
-                Button("好") { vm.restoreMsg = nil }
+                          defaultFilename: "智阅题库-备份") { result in
+                vm.handleExportResult(result)
+            }
+            .alert("确认恢复这份 JSON 备份？", isPresented: Binding(get: { vm.restorePreview != nil },
+                                                             set: { if !$0 { vm.cancelRestore() } })) {
+                Button("覆盖恢复", role: .destructive) { vm.confirmRestore() }
+                Button("取消", role: .cancel) { vm.cancelRestore() }
             } message: {
-                Text(vm.restoreMsg ?? "")
+                Text(vm.restorePreview ?? "")
+            }
+            .confirmationDialog("清空全部 AI 对话记录？", isPresented: $confirmClearChats, titleVisibility: .visible) {
+                Button("清空全部", role: .destructive) { vm.clearAllChats() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("会删除所有题目的 AI 讲解与自由会话历史，题目与作答不受影响，删除后无法恢复。")
+            }
+            .confirmationDialog("清理全部已掌握错题？", isPresented: $confirmClearMastered, titleVisibility: .visible) {
+                Button("清理", role: .destructive) { vm.clearMastered() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除所有已标记为掌握的错题记录，操作不可恢复。")
             }
         }
     }
@@ -89,14 +107,23 @@ private struct SettingsPage: View {
     /// 抓到的模型列表：点一个填进「模型名」。
     private var modelsSheet: some View {
         NavigationStack {
-            List(vm.aiModels, id: \.self) { m in
-                Button {
-                    vm.pickModel(m)
-                } label: {
-                    HStack {
-                        Text(m).font(.footnote)
-                        Spacer()
-                        if vm.draft.ai.model == m { Image(systemName: "checkmark").font(.footnote) }
+            Group {
+                if vm.aiModels.isEmpty {
+                    GlassEmptyState(icon: "tray", title: "模型列表为空",
+                                    hint: "请检查 Base URL、API Key 与接口格式后重试，或关闭本页直接手动填写模型名",
+                                    actionTitle: "关闭") { vm.showModels = false }
+                        .padding(16)
+                } else {
+                    List(vm.aiModels, id: \.self) { m in
+                        Button {
+                            vm.pickModel(m)
+                        } label: {
+                            HStack {
+                                Text(m).font(.footnote)
+                                Spacer()
+                                if vm.draft.ai.model == m { Image(systemName: "checkmark").font(.footnote) }
+                            }
+                        }
                     }
                 }
             }
@@ -299,7 +326,7 @@ private struct SettingsPage: View {
                 String($0) + " 条"
             }
             GlassActionRow(icon: "sparkles", title: "清理已掌握的错题", divider: false) {
-                vm.clearMastered()
+                confirmClearMastered = true
             }
         }
     }
@@ -308,55 +335,58 @@ private struct SettingsPage: View {
 
     private var aiGroup: some View {
         GlassGroup(title: "AI 辅导") {
-            GlassMenuRow(label: "接口格式", selection: $vm.draft.ai.format,
-                         options: AIClient.formats.map { $0.id }, name: AIClient.formatName)
-            GlassBlock {
-                GlassFieldBlock(label: "Base URL（留空用默认）", placeholder: "https://…",
-                                text: $vm.draft.ai.base, keyboard: .URL, note: "实际请求：" + vm.aiBaseShown)
-            }
-            if let warn = NetSafety.httpWarning(vm.draft.ai.base) {
-                GlassNote(text: warn, tone: pal.warn)
-            }
-            GlassBlock {
-                VStack(alignment: .leading, spacing: 6) {
-                    GlassFieldBlock(label: "模型名", placeholder: "如 gpt-4o-mini", text: $vm.draft.ai.model)
-                    GlassSmallButton(title: vm.aiWorking ? "正在请求…" : "抓取模型列表",
-                                     icon: "arrow.down.circle", disabled: vm.aiWorking) { vm.fetchModels() }
+            Group {
+                GlassMenuRow(label: "接口格式", selection: $vm.draft.ai.format,
+                             options: AIClient.formats.map { $0.id }, name: AIClient.formatName)
+                GlassBlock {
+                    GlassFieldBlock(label: "Base URL（留空用默认）", placeholder: "https://…",
+                                    text: $vm.draft.ai.base, keyboard: .URL, note: "实际请求：" + vm.aiBaseShown)
                 }
-            }
-            GlassBlock {
-                VStack(alignment: .leading, spacing: 8) {
-                    GlassFieldBlock(label: "API Key（只存本机钥匙串）", placeholder: "sk-…",
-                                    text: $vm.aiKeyInput, secure: true)
-                    HStack {
-                        Text(vm.aiKeySaved ? "Key 状态：已保存" : "Key 状态：未保存")
-                            .font(.caption2)
+                if let warn = NetSafety.httpWarning(vm.draft.ai.base) {
+                    GlassNote(text: warn, tone: pal.warn)
+                }
+                GlassBlock {
+                    VStack(alignment: .leading, spacing: 6) {
+                        GlassFieldBlock(label: "模型名", placeholder: "如 gpt-4o-mini", text: $vm.draft.ai.model)
+                        GlassSmallButton(title: vm.aiWorking ? "正在请求…" : "抓取模型列表",
+                                         icon: "arrow.down.circle", disabled: vm.aiWorking) { vm.fetchModels() }
+                    }
+                }
+                GlassBlock {
+                    VStack(alignment: .leading, spacing: 8) {
+                        GlassFieldBlock(label: "API Key（只存本机钥匙串）", placeholder: "sk-…",
+                                        text: $vm.aiKeyInput, secure: true)
+                        HStack {
+                            Text(vm.aiKeySaved ? "Key 状态：已保存" : "Key 状态：未保存")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            GlassSmallButton(title: "保存", disabled: vm.aiWorking) { vm.saveAIKey() }
+                        }
+                    }
+                }
+                GlassStepperRow(label: "温度", value: $vm.draft.ai.temperature, range: 0...2, step: 0.1) {
+                    String(format: "%.1f", $0)
+                }
+                GlassBlock {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("人设 / 讲解要求")
+                            .font(.caption)
                             .foregroundColor(.secondary)
-                        Spacer()
-                        GlassSmallButton(title: "保存") { vm.saveAIKey() }
+                        TextEditor(text: $vm.draft.ai.system)
+                            .frame(minHeight: 92)
+                            .font(.footnote)
+                            .scrollContentBackground(.hidden)
+                            .glassField(10)
                     }
                 }
             }
-            GlassStepperRow(label: "温度", value: $vm.draft.ai.temperature, range: 0...2, step: 0.1) {
-                String(format: "%.1f", $0)
-            }
-            GlassBlock {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("人设 / 讲解要求")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextEditor(text: $vm.draft.ai.system)
-                        .frame(minHeight: 92)
-                        .font(.footnote)
-                        .scrollContentBackground(.hidden)
-                        .glassField(10)
-                }
-            }
+            .disabled(vm.aiWorking)
             GlassBlock(divider: !vm.aiMsg.isEmpty) {
                 HStack(spacing: 10) {
                     GlassSmallButton(title: "测试一下", icon: "bolt.horizontal.circle",
                                      disabled: vm.aiWorking) { vm.testAI() }
-                    GlassSmallButton(title: "清空对话", icon: "trash") { vm.clearAllChats() }
+                    GlassSmallButton(title: "清空对话", icon: "trash", disabled: vm.aiWorking) { confirmClearChats = true }
                 }
             }
             if !vm.aiMsg.isEmpty { GlassNote(text: vm.aiMsg) }
@@ -368,11 +398,14 @@ private struct SettingsPage: View {
 
     private var syncGroup: some View {
         GlassGroup(title: "WebDAV 云同步") {
-            GlassToggleRow(label: "启用云同步", isOn: $vm.draft.sync.enabled)
-            GlassMenuRow(label: "方式", selection: $vm.draft.sync.provider,
-                         options: ["local", "webdav"], divider: vm.draft.sync.provider != "webdav") {
-                $0 == "local" ? "仅本机" : "WebDAV（坚果云等）"
+            Group {
+                GlassToggleRow(label: "启用云同步", isOn: $vm.draft.sync.enabled)
+                GlassMenuRow(label: "方式", selection: $vm.draft.sync.provider,
+                             options: ["local", "webdav"], divider: vm.draft.sync.provider != "webdav") {
+                    $0 == "local" ? "仅本机" : "WebDAV（坚果云等）"
+                }
             }
+            .disabled(vm.working)
             if vm.draft.sync.provider == "webdav" {
                 GlassBlock {
                     VStack(alignment: .leading, spacing: 10) {
@@ -394,11 +427,15 @@ private struct SettingsPage: View {
                             }
                         }
                         GlassFieldBlock(label: "云端根目录", placeholder: "zhiyue-tiku", text: $vm.draft.sync.davRoot)
+                        if !vm.davMsg.isEmpty {
+                            Text(vm.davMsg).font(.caption2).foregroundColor(pal.warn)
+                        }
                         Text("原生版用系统网络层直连 WebDAV，不受浏览器跨域限制，也不需要中转。坚果云请先在「安全选项 → 添加应用密码」生成一个应用密码填入上面。密码只存系统钥匙串，不进 data.json、不进导出备份。")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                 }
+                .disabled(vm.working)
             }
             GlassBlock(divider: vm.working || !vm.syncReport.isEmpty || !vm.lastUpload.isEmpty) {
                 HStack(spacing: 8) {
@@ -432,10 +469,18 @@ private struct SettingsPage: View {
     private var dataGroup: some View {
         GlassGroup(title: "数据与备份") {
             GlassActionRow(icon: "square.and.arrow.up", title: "导出完整备份（JSON）") {
-                vm.makeExportDoc()
-                showExport = true
+                Task { @MainActor in
+                    await vm.makeExportDoc()
+                    showExport = true
+                }
             }
             GlassActionRow(icon: "square.and.arrow.down", title: "从备份文件恢复") { showRestore = true }
+            if !vm.exportNotice.isEmpty {
+                GlassNote(text: vm.exportNotice, divider: true)
+            }
+            if vm.restoring {
+                HStack(spacing: 8) { ProgressView(); Text("正在恢复备份…").font(.footnote).foregroundColor(.secondary) }
+            }
             GlassNote(text: "恢复到本机会覆盖当前的题库、错题与记录。手机连电脑时，也可以在「文件」App → 我的 iPhone → 智阅题库 里直接看到 data.json。",
                       divider: true)
             if !vm.loadNotice.isEmpty {
@@ -445,6 +490,11 @@ private struct SettingsPage: View {
                 GlassNote(text: err, divider: true, tone: pal.bad)
             }
             GlassValueRow(label: "版本", value: vm.versionText, divider: false)
+        }
+        .alert("恢复备份", isPresented: restoreAlert) {
+            Button("好") { vm.restoreMsg = nil }
+        } message: {
+            Text(vm.restoreMsg ?? "")
         }
     }
 }

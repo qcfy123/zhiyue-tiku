@@ -65,6 +65,8 @@ enum AssetStore {
         var map: [String: AssetMeta] = [:]
         for m in items where !m.assetId.isEmpty { map[m.assetId] = m }
         indexCache = map
+        // 索引更新后使图片缓存失效：资源替换 / 删除后不再显示旧图（A37）。
+        imageCache.removeAllObjects()
     }
 
     static func meta(_ assetId: String) -> AssetMeta? { indexCache[assetId] }

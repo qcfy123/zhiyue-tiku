@@ -1,7 +1,7 @@
 import Foundation
 
 /// 练习模式配置。
-struct PracticeCfg: Codable, Sendable {
+struct PracticeCfg: Codable, Equatable, Sendable {
     var instantFeedback = true
     var showExplanation = true
     var autoCollectWrong = true
@@ -12,7 +12,7 @@ struct PracticeCfg: Codable, Sendable {
 }
 
 /// 考试模式配置。
-struct ExamCfg: Codable, Sendable {
+struct ExamCfg: Codable, Equatable, Sendable {
     var duration = 60
     var shuffleQuestions = true
     var shuffleOptions = true
@@ -23,7 +23,7 @@ struct ExamCfg: Codable, Sendable {
 }
 
 /// 判分配置。字段名与网页版同名同义，两端备份可以直传。
-struct GradingCfg: Codable, Sendable {
+struct GradingCfg: Codable, Equatable, Sendable {
     var fillIgnoreCase = true
     var fillIgnoreSpace = true
     var fillFullWidth = true
@@ -74,14 +74,14 @@ struct GradingCfg: Codable, Sendable {
 }
 
 /// 错题集配置。
-struct WrongCfg: Codable, Sendable {
+struct WrongCfg: Codable, Equatable, Sendable {
     var autoCollect = true
     var maxItems = 1000
     var dedupe = true
 }
 
 /// 同步配置。密码只存系统钥匙串：这里保留 davPass 仅为兼容旧数据解码，落盘永远写空。
-struct SyncCfg: Codable, Sendable {
+struct SyncCfg: Codable, Equatable, Sendable {
     var enabled = false
     /// local / webdav
     var provider = "local"
@@ -130,7 +130,7 @@ struct SyncCfg: Codable, Sendable {
 }
 
 /// AI 辅导配置。
-struct AICfg: Codable, Sendable {
+struct AICfg: Codable, Equatable, Sendable {
     static let defaultSystem = "你是一位耐心严谨的老师。请围绕用户给出的题目讲解：先点明考点，再逐步推理，最后总结易错点。用简洁的中文回答用户的追问。"
 
     /// openai / deepseek / qwen
@@ -161,7 +161,7 @@ struct AICfg: Codable, Sendable {
     }
 }
 
-struct Settings: Codable, Sendable {
+struct Settings: Codable, Equatable, Sendable {
     /// 主题 id（12 套之一）或 auto。
     var theme = "light"
     var fontSize = 16.0

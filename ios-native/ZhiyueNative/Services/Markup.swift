@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 
 /// 题库规范允许题干 / 选项 / 解析里写 HTML 片段（<br>、<sub>、<sup>、<img src>）。
 /// 网页版由浏览器直接渲染；SwiftUI 的 Text 不认标签，会把 "<br>" 当字面量显示出来，
@@ -50,6 +51,9 @@ enum Markup {
         // 页面自己会渲染图片时（imageHint = false）直接删掉，免得留一个没用的占位。
         s = substituting(imgTagRE, in: s, with: imageHint ? "[图片]" : "")
 
+        // MathML 结构尽量保留为可读文本（A68）：根号 / 分式 / 上下标在纯文本里也能看懂。
+        s = mathMLToText(s)
+
         // 上下标：把标签里的字符逐个换成 Unicode 上下标，Text 才排得出 H₂O / x²。
         s = remapping(subTagRE, in: s, using: subMap)
         s = remapping(supTagRE, in: s, using: supMap)
@@ -76,23 +80,52 @@ enum Markup {
         return piped >= 2 && Double(piped) >= Double(lines.count) * 0.6
     }
 
-    /// 题干里的 <img src="…"> 地址，按出场顺序去重。
+    /// 题干里的 <img src="…"> 地址，按出场顺序去重（大小写标签、带引号 / 不带引号都识别，A66 / A67）。
     static func imageURLs(_ raw: String) -> [String] {
-        // 多数题干是纯文本，先用 contains 挡掉，省一次全文正则扫描。
-        guard raw.contains("<img") else { return [] }
+        // 多数题干是纯文本，先用小写 contains 挡掉，省一次全文正则扫描。
+        guard raw.lowercased().contains("<img") else { return [] }
         let key = raw as NSString
         if let hit = imageURLCache.object(forKey: key) { return hit as? [String] ?? [] }
         guard let re = imgSrcRE else { return [] }
         let ns = raw as NSString
         var found: [String] = []
         for m in re.matches(in: raw, options: [], range: NSRange(location: 0, length: ns.length)) {
-            guard m.numberOfRanges > 1 else { continue }
-            let u = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            var u = ""
+            for g in 1..<m.numberOfRanges {
+                let r = m.range(at: g)
+                if r.location != NSNotFound, r.length > 0 { u = ns.substring(with: r); break }
+            }
+            u = u.trimmingCharacters(in: .whitespacesAndNewlines)
             // 同一张图常被重复引用，按出场顺序去重即可。
             if !u.isEmpty && !found.contains(u) { found.append(u) }
         }
         imageURLCache.setObject(found as NSArray, forKey: key, cost: raw.utf16.count * 2)
         return found
+    }
+
+    /// MathML → 纯文本：处理常见 mfrac / msqrt / msup / msub 结构，避免公式结构被整体剥掉（A68）。
+    private static func mathMLToText(_ raw: String) -> String {
+        guard raw.lowercased().contains("<math") || raw.contains("<mfrac") || raw.contains("<msup") else { return raw }
+        var s = raw
+        let patterns: [(String, String)] = [
+            ("<mfrac[^>]*>\\s*(?:<mrow[^>]*>)?([\\s\\S]*?)(?:</mrow>)?\\s*(?:<mrow[^>]*>)?([\\s\\S]*?)(?:</mrow>)?\\s*</mfrac>", "($1)/($2)"),
+            ("<msqrt[^>]*>([\\s\\S]*?)</msqrt>", "√($1)"),
+            ("<msup[^>]*>\\s*(?:<mrow[^>]*>)?([\\s\\S]*?)(?:</mrow>)?\\s*(?:<mrow[^>]*>)?([\\s\\S]*?)(?:</mrow>)?\\s*</msup>", "$1^($2)"),
+            ("<msub[^>]*>\\s*(?:<mrow[^>]*>)?([\\s\\S]*?)(?:</mrow>)?\\s*(?:<mrow[^>]*>)?([\\s\\S]*?)(?:</mrow>)?\\s*</msub>", "$1_($2)"),
+            ("<(?:math|mrow|mi|mn|mo|mtext|annotation|semantics)[^>]*>", ""),
+            ("</(?:math|mrow|mi|mn|mo|mtext|annotation|semantics)>", "")
+        ]
+        for (p, t) in patterns {
+            if let re = try? NSRegularExpression(pattern: p, options: [.caseInsensitive]) {
+                let ns = s as NSString
+                s = re.stringByReplacingMatches(in: s, options: [],
+                                                range: NSRange(location: 0, length: ns.length),
+                                                withTemplate: t)
+            }
+        }
+        // 去掉仍残留的 MathML 闭合标签
+        s = s.replacingOccurrences(of: "</?(?:math|mrow|mi|mn|mo|msup|msub|mfrac|msqrt|mtext|annotation|semantics)[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        return s
     }
 
     // MARK: - 正则
@@ -106,7 +139,7 @@ enum Markup {
         static let blockEnd = #"</(p|div|li|tr|h[1-6]|blockquote|section)\s*>"#
         static let cellStart = #"<(td|th)\b[^>]*>"#
         static let knownTag = #"</?(?:a|b|strong|i|em|u|s|del|small|span|p|div|li|ul|ol|h[1-6]|blockquote|section|code|pre|hr|table|thead|tbody|tr|td|th|font|center|img|math|mi|mn|mo|msup|msub|mfrac|msqrt|mrow|annotation|semantics|mtext)(?:\s+[a-zA-Z_:][-a-zA-Z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*/?>"#
-        static let imgSrc = #"<img\b[^>]*?src\s*=\s*["']([^"']+)["']"#
+        static let imgSrc = #"<img\b[^>]*?src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'<>]+))"#
         static let decimalEntity = #"&#([0-9]{1,7});"#
         static let hexEntity = #"&#[xX]([0-9A-Fa-f]{1,6});"#
     }
@@ -264,7 +297,11 @@ struct MarkupImages: View {
                 ForEach(urls, id: \.self) { u in
                     if u.hasPrefix("asset://") {
                         let aid = String(u.dropFirst("asset://".count))
-                        if let img = AssetStore.image(assetId: aid) {
+                        if let meta = AssetStore.meta(aid), meta.mimeType.contains("svg") {
+                            SVGAssetView(assetId: aid)
+                                .frame(minHeight: 140, maxHeight: 240)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        } else if let img = AssetStore.image(assetId: aid) {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFit()
@@ -299,5 +336,32 @@ struct MarkupImages: View {
                 }
             }
         }
+    }
+}
+
+
+/// SVG 资源渲染（A38）：UIImage(data:) 不能直接画 SVG，这里用只读 WKWebView 以 data URL 方式显示。
+private struct SVGAssetView: UIViewRepresentable {
+    let assetId: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let w = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.isUserInteractionEnabled = false
+        w.scrollView.isScrollEnabled = false
+        return w
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        guard let meta = AssetStore.meta(assetId), let data = AssetStore.read(relativePath: meta.path) else {
+            webView.loadHTMLString("<html><body style='color:#999;font-size:13px;text-align:center'>[SVG 资源缺失]</body></html>", baseURL: nil)
+            return
+        }
+        let b64 = data.base64EncodedString()
+        let html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+            + "<body style='margin:0;display:flex;align-items:center;justify-content:center;background:transparent'>"
+            + "<img src='data:image/svg+xml;base64," + b64 + "' style='max-width:100%;max-height:100%;object-fit:contain'/></body></html>"
+        webView.loadHTMLString(html, baseURL: nil)
     }
 }
