@@ -140,7 +140,7 @@ final class AppStore {
     @ObservationIgnored private var searchItemsKey = ""
 
     /// 数据被整体替换（恢复备份 / 云同步合并 / 重新加载）时自增：已打开的答题页据此停止写回旧快照。
-    private(set) var dataGeneration = 0
+    var dataGeneration = 0
     /// 启动数据正在后台读取 / 解码；完成前不写盘，避免用空库覆盖 data.json。
     private(set) var isLoading = true
     @ObservationIgnored private var saveAfterLoad = false
@@ -335,7 +335,8 @@ final class AppStore {
     private(set) var accuracy: Double = 0
 
     private func recomputeAccuracy() {
-        let total = records.reduce(0) { $0 + $1.items.count }
+        // 待人工批阅（correct == nil）的题不计入分母，与报告 / 题型统计口径一致（A21）。
+        let total = records.reduce(0) { $0 + $1.items.filter { $0.correct != nil }.count }
         guard total > 0 else { accuracy = 0; return }
         let correct = records.reduce(0) { $0 + $1.correctCount }
         accuracy = Double(correct) / Double(total)

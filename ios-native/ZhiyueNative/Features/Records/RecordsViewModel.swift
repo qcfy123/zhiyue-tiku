@@ -82,8 +82,10 @@ final class RecordsViewModel {
         for rec in store.records {
             let name = rec.subject.isEmpty ? "未分类" : rec.subject
             let correct = rec.items.filter { $0.correct == true }.count
+            // 待批阅题（correct 为 nil）不计入分母（A21）。
+            let graded = rec.items.filter { $0.correct != nil }.count
             var cur = totals[name] ?? (0, 0)
-            cur.0 += rec.items.count
+            cur.0 += graded
             cur.1 += correct
             totals[name] = cur
         }

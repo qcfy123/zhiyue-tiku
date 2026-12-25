@@ -236,15 +236,27 @@ struct ReviewSessionView: View {
         if queue.isEmpty { finished = true }
     }
 
+    private var completionTitle: String {
+        doneCount > 0 || skippedCount > 0 ? "本次复习完成" : "没有可复习的题目"
+    }
+
+    private var completionDetail: String {
+        if doneCount > 0 || skippedCount > 0 {
+            var s = "共评价 " + String(doneCount) + " 道题"
+            if skippedCount > 0 { s += "，跳过 " + String(skippedCount) + " 道题" }
+            s += "，新的复习时间已按评价排好。"
+            return s
+        }
+        return "到期题目可能在另一台设备上已复习，或原试卷已删除。"
+    }
+
     private var completionCard: some View {
         VStack(spacing: 12) {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 42))
                 .foregroundColor(pal.ok)
-            Text(doneCount > 0 || skippedCount > 0 ? "本次复习完成" : "没有可复习的题目").font(.headline)
-            Text(doneCount > 0 || skippedCount > 0
-                 ? "共评价 " + String(doneCount) + " 道题" + (skippedCount > 0 ? "，跳过 " + String(skippedCount) + " 道题" : "") + "，新的复习时间已按评价排好。"
-                 : "到期题目可能在另一台设备上已复习，或原试卷已删除。")
+            Text(completionTitle).font(.headline)
+            Text(completionDetail)
                 .font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
             Button("完成") { dismiss() }
                 .buttonStyle(GlassCTAStyle(prominent: true))

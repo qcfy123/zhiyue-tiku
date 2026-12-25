@@ -98,8 +98,12 @@ struct DataCheckView: View {
                 Spacer()
                 if issue.autoFixable {
                     Button("修复") {
-                        if store.applyDataFix(issue) { message = "已修复：" + issue.message; runAll() }
-                        else { message = "该项无法自动修复" }
+                        if store.applyDataFix(issue) {
+                            message = "已修复：" + issue.message
+                            Task { await runAll() }
+                        } else {
+                            message = "该项无法自动修复"
+                        }
                     }
                     .font(.caption.weight(.semibold))
                 }

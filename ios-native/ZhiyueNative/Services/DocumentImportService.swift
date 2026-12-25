@@ -77,19 +77,26 @@ enum DocumentImporter {
             if p.usedOCR { ocrPages += 1 }
             if drafts.isEmpty && !p.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { emptyPages += 1 }
             guard let img = p.imageData, !img.isEmpty else { continue }
-            // 页面图片绑定到本页第一道题；本页没有题目时绑定到下一道题，仍没有再退回上一道题。
+            // 本页所有题目都带上页面快照（A56）：同一张图由资源层按 SHA 去重复用，
+            // 不会为同页多题生成多份文件。本页无题目时绑定到最近的一道题。
             let pageRange = pageLineRanges.first { $0.page == p.pageIndex }
             let startLine = pageRange?.start ?? 0
             let endLine = pageRange?.end ?? 0
-            var target = drafts.firstIndex { ($0.sourceParagraph ?? 0) >= startLine && ($0.sourceParagraph ?? 0) <= endLine }
-            if target == nil {
-                target = drafts.firstIndex { ($0.sourceParagraph ?? 0) >= startLine }
-                    ?? drafts.lastIndex { ($0.sourceParagraph ?? 0) <= endLine }
+            var targets = drafts.indices.filter { i in
+                let sp = drafts[i].sourceParagraph ?? 0
+                return sp >= startLine && sp <= endLine
             }
-            guard let idx = target, drafts.indices.contains(idx) else { continue }
-            out.pendingImages.append(PendingDraftImage(draftIndex: idx, data: img,
-                                                       mimeType: "image/jpeg",
-                                                       name: "page-" + String(p.pageIndex) + ".jpg"))
+            if targets.isEmpty {
+                if let idx = drafts.firstIndex(where: { ($0.sourceParagraph ?? 0) >= startLine })
+                    ?? drafts.lastIndex(where: { ($0.sourceParagraph ?? 0) <= endLine }) {
+                    targets = [idx]
+                }
+            }
+            for idx in targets where drafts.indices.contains(idx) {
+                out.pendingImages.append(PendingDraftImage(draftIndex: idx, data: img,
+                                                           mimeType: "image/jpeg",
+                                                           name: "page-" + String(p.pageIndex) + ".jpg"))
+            }
         }
         if ocrPages > 0 { out.warnings.append("有 " + String(ocrPages) + " 页为扫描页，已用 OCR 识别，请重点校对") }
         if emptyPages > 0 { out.warnings.append("有 " + String(emptyPages) + " 页未识别到题目，可检查原文") }
