@@ -36,14 +36,11 @@ const DAV_METHODS = new Set([
   "MKCOL", "PROPFIND", "PROPPATCH", "COPY", "MOVE", "LOCK", "UNLOCK"
 ]);
 
-// 转发到 WebDAV 服务器时不透传的请求头（逐跳头 / 浏览器上下文头）
-const SKIP_REQ_HEADERS = new Set([
-  "host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-  "te", "trailer", "transfer-encoding", "upgrade", "content-length", "accept-encoding",
-  "origin", "referer", "cookie", "accept-language",
-  "authorization", "x-dav-authorization",
-  "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user",
-  "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"
+// WebDAV 转发请求信封中允许透传给上游的请求头
+const ALLOWED_DAV_REQUEST_HEADERS = new Set([
+  "authorization", "depth", "content-type", "destination", "overwrite",
+  "if-match", "if-none-match", "if-modified-since", "if-unmodified-since",
+  "range", "lock-token", "timeout", "translate", "brief", "prefer"
 ]);
 
 // 返回给前端时保留的 WebDAV 响应头
@@ -148,8 +145,21 @@ async function fetchFollowingRedirects(startUrl, init) {
   throw new Error("重定向次数过多");
 }
 
-async function handleWebdav(req, res, urlObj) {
-  const target = urlObj.searchParams.get("url") || "";
+async function handleWebdav(req, res) {
+  // 统一用标准 POST + JSON 信封：站点网关会拒绝 MKCOL / PROPFIND 等非标准 HTTP 方法（直接 404）
+  if (String(req.method || "").toUpperCase() !== "POST") {
+    sendJson(res, 405, { error: "请使用 POST 调用 WebDAV 转发接口" });
+    return;
+  }
+  let payload;
+  try {
+    const raw = await readBody(req, 64 * 1024 * 1024);
+    payload = JSON.parse(raw ? raw.toString("utf8") : "{}");
+  } catch (e) {
+    sendJson(res, e && e.code === "BODY_TOO_LARGE" ? 413 : 400, { error: "无效的 WebDAV 请求内容" });
+    return;
+  }
+  const target = payload && typeof payload.url === "string" ? payload.url : "";
   let targetUrl;
   try {
     targetUrl = new URL(target);
@@ -161,44 +171,37 @@ async function handleWebdav(req, res, urlObj) {
     sendJson(res, 400, { error: "WebDAV 地址仅支持 http / https" });
     return;
   }
-  const method = String(req.method || "GET").toUpperCase();
+  const method = String((payload && payload.method) || "GET").toUpperCase();
   if (!DAV_METHODS.has(method)) {
     sendJson(res, 405, { error: "不支持的 WebDAV 方法：" + method });
     return;
   }
 
-  let body = null;
-  try {
-    body = await readBody(req);
-  } catch (e) {
-    sendJson(res, e.code === "BODY_TOO_LARGE" ? 413 : 400, { error: e.message });
-    return;
+  const headers = { "accept-encoding": "identity" };
+  const srcHeaders = payload && payload.headers && typeof payload.headers === "object" ? payload.headers : {};
+  for (const [key, value] of Object.entries(srcHeaders)) {
+    if (value === undefined || value === null) continue;
+    const name = String(key).toLowerCase();
+    if (!ALLOWED_DAV_REQUEST_HEADERS.has(name)) continue;
+    headers[name] = Array.isArray(value) ? value.join(", ") : String(value);
   }
-
-  const headers = {};
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue;
-    if (SKIP_REQ_HEADERS.has(key)) continue;
-    headers[key] = Array.isArray(value) ? value.join(", ") : value;
-  }
-  headers["accept-encoding"] = "identity";
-  // WebDAV 凭据由前端通过 X-Dav-Authorization 传入，避免站点网关把它当成自己的 Authorization 头
-  const davAuth = req.headers["x-dav-authorization"] || req.headers["authorization"];
-  if (davAuth) headers["authorization"] = Array.isArray(davAuth) ? davAuth.join(", ") : davAuth;
+  const bodyText = payload && typeof payload.body === "string" ? payload.body : null;
+  const body = bodyText && method !== "GET" && method !== "HEAD" ? Buffer.from(bodyText, "utf8") : null;
 
   try {
     const upstream = await fetchFollowingRedirects(targetUrl.href, { method, headers, body });
     console.log("[webdav]", method, "host=" + targetUrl.host, "status=" + upstream.status);
-    const out = {
-      "Cache-Control": "no-store",
-      "Content-Length": String(upstream.body.length)
-    };
+    const resHeaders = {};
     for (const name of KEEP_RES_HEADERS) {
       const value = upstream.headers.get(name);
-      if (value) out[name] = value;
+      if (value) resHeaders[name] = value;
     }
-    res.writeHead(upstream.status, out);
-    res.end(method === "HEAD" ? undefined : upstream.body);
+    sendJson(res, 200, {
+      ok: true,
+      status: upstream.status,
+      headers: resHeaders,
+      body: upstream.body.toString("utf8")
+    });
   } catch (e) {
     console.error("[webdav]", method, "host=" + targetUrl.host, "error=" + (e && e.message ? e.message : String(e)));
     sendJson(res, 502, { error: "连接 WebDAV 服务器失败：" + (e && e.message ? e.message : String(e)) });
@@ -339,7 +342,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === "/api/webdav") {
-    handleWebdav(req, res, urlObj).catch((e) => {
+    handleWebdav(req, res).catch((e) => {
       if (!res.headersSent) sendJson(res, 500, { error: "WebDAV 代理异常：" + (e && e.message ? e.message : String(e)) });
       else res.end();
     });

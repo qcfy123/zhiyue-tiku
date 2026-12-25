@@ -4832,20 +4832,43 @@ async function davReq(method, rel, body, headers){
   const full = davFullUrl(rel);
   const auth = await davAuth();
   const extra = headers || {};
-  let url = full;
-  let reqHeaders = Object.assign({ "Authorization": auth }, extra);
-  let credentials = "omit";
   if(await davBackendReady()){
-    url = "/api/webdav?url=" + encodeURIComponent(full);
-    /* 同源转发必须携带本站登录态；WebDAV 凭据改用自定义头传给后端，避免与站点网关鉴权头冲突 */
-    reqHeaders = Object.assign({ "X-Dav-Authorization": auth }, extra);
-    credentials = "same-origin";
-  } else {
-    const px = String(cfg("sync.davProxy") || "").trim();
-    if(px) url = davApplyProxy(px, full);
+    /* 统一走标准 POST + JSON 信封，避免站点网关拦截 MKCOL / PROPFIND 等非标准 HTTP 方法 */
+    let bodyText = null;
+    if(body != null){
+      try{ bodyText = (typeof body === "string") ? body : (typeof body.text === "function" ? await body.text() : String(body)); }
+      catch(e){ bodyText = String(body); }
+    }
+    const davHeaders = Object.assign({ "Authorization": auth }, extra);
+    let resp;
+    try{
+      resp = await fetch("/api/webdav", {
+        method:"POST",
+        headers:{ "Content-Type":"application/json;charset=utf-8" },
+        body:JSON.stringify({ url:full, method:method, headers:davHeaders, body:bodyText }),
+        mode:"cors", credentials:"same-origin", cache:"no-store"
+      });
+    }catch(e){
+      throw new Error("网络请求被拦截或地址不可达（" + (e && e.message ? e.message : e) + "）；请刷新页面后重试，或检查本站后端转发是否可用");
+    }
+    let json = null;
+    try{ json = await resp.json(); }catch(e){}
+    if(!resp.ok || !json || json.ok !== true){
+      const msg = (json && json.error) ? json.error : ("HTTP " + resp.status);
+      throw new Error("网站后端转发失败：" + msg);
+    }
+    const st = Number(json.status) || 502;
+    const status = (st >= 200 && st <= 599) ? st : 502;
+    const text = json.body == null ? "" : String(json.body);
+    const noBody = (status === 204 || status === 205 || status === 304);
+    return new Response(noBody ? null : text, { status:status, headers:(json.headers && typeof json.headers === "object") ? json.headers : {} });
   }
+  let url = full;
+  const px = String(cfg("sync.davProxy") || "").trim();
+  if(px) url = davApplyProxy(px, full);
+  const reqHeaders = Object.assign({ "Authorization": auth }, extra);
   try{
-    return await fetch(url, { method:method, headers:reqHeaders, body:body, mode:"cors", credentials:credentials, redirect:"follow" });
+    return await fetch(url, { method:method, headers:reqHeaders, body:body, mode:"cors", credentials:"omit", redirect:"follow" });
   }catch(e){
     const hint = davIsWebPage() ? "；请刷新页面后重试，或检查本站后端转发是否可用" : "；双击打开本页时请填「CORS 中转地址」，或改用本地 http 服务打开";
     throw new Error("网络请求被拦截或地址不可达（" + (e && e.message ? e.message : e) + "）" + hint);
@@ -4856,6 +4879,7 @@ async function davMkdir(rel){
   if(res.ok || res.status === 201 || res.status === 405 || res.status === 301) return true;
   if(res.status === 401 || res.status === 403) throw new Error("WebDAV 鉴权失败（" + res.status + "）：账号或应用密码不对");
   if(res.status === 409) throw new Error("上级目录不存在：" + rel);
+  if(res.status === 404) throw new Error("创建目录失败 404：请先在网盘里新建「" + davRootName() + "」文件夹（坚果云需在「我的文件」里新建），或在设置里把远端目录改成已存在的文件夹名");
   throw new Error("创建目录失败 " + res.status + (await davFailDetail(res)) + "：" + rel);
 }
 async function davMkdirPath(rel){
@@ -4866,7 +4890,12 @@ async function davMkdirPath(rel){
   return true;
 }
 async function davPut(rel, text){
-  const res = await davReq("PUT", rel, new Blob([String(text)], { type:"application/json;charset=utf-8" }), { "Content-Type":"application/json;charset=utf-8" });
+  let res = await davReq("PUT", rel, new Blob([String(text)], { type:"application/json;charset=utf-8" }), { "Content-Type":"application/json;charset=utf-8" });
+  if(res.status === 409){
+    const parent = String(rel || "").split("/").slice(0, -1).join("/");
+    try{ await davMkdirPath(parent); }catch(e){}
+    res = await davReq("PUT", rel, new Blob([String(text)], { type:"application/json;charset=utf-8" }), { "Content-Type":"application/json;charset=utf-8" });
+  }
   if(res.ok || res.status === 201 || res.status === 204) return true;
   if(res.status === 401 || res.status === 403) throw new Error("WebDAV 鉴权失败（" + res.status + "）");
   if(res.status === 409) throw new Error("远端目录不存在：" + rel + "（先在服务器上建好根目录 " + davRootName() + "）");
@@ -4927,7 +4956,7 @@ async function storeRead(rel){
   return await res.text();
 }
 async function storeWrite(rel, text){
-  const res = await storeReq("PUT", "write", rel, new Blob([String(text)], { type:"application/json;charset=utf-8" }), { "Content-Type":"application/json;charset=utf-8" });
+  const res = await storeReq("POST", "write", rel, new Blob([String(text)], { type:"application/json;charset=utf-8" }), { "Content-Type":"application/json;charset=utf-8" });
   if(res.ok) return true;
   throw new Error("保存到网站后端失败 " + res.status + (await storeFailDetail(res)) + "：" + rel);
 }
