@@ -400,10 +400,12 @@ final class AITutorViewModel {
             store.saveChat(chatKey, toSave, kind: "question",
                            title: String(Markup.plain(ctx.question.question).prefix(30)),
                            question: ctx.question)
-        } else {
+        } else if freeSession {
             let firstUser = toSave.first { $0.role == "user" }?.content ?? ""
-            store.saveChat(chatKey, toSave, kind: freeSession ? "free" : "question",
-                           title: String(firstUser.prefix(20)))
+            store.saveChat(chatKey, toSave, kind: "free", title: String(firstUser.prefix(20)))
+        } else {
+            // 续聊已删除原题的旧会话：保留原标题，不拿第一句提问覆盖。
+            store.saveChat(chatKey, toSave, kind: "question", title: nil)
         }
         lastPersistedTurns = toSave
     }

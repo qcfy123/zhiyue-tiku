@@ -5994,8 +5994,8 @@ async function syncDownload(manual){
         }
       }
     }
-    if(addedP || updatedP || addedW || updatedW || addedR || studyChanged || v16Changed) saveDB(true);
     if(v16Changed) try{ refreshActivePlanStatusesWeb() }catch(e){}
+    if(addedP || updatedP || addedW || updatedW || addedR || studyChanged || v16Changed) saveDB(true);
     const msg = cloudLabel() + " 合并完成：新增 " + addedP + " 套试卷" + (updatedP ? "（更新 " + updatedP + " 套）" : "") +
       " / 新增 " + addedW + " 条错题" + (updatedW ? "（更新 " + updatedW + " 条）" : "") +
       (addedR ? " / " + addedR + " 条记录" : "") +
@@ -7782,6 +7782,8 @@ async function parseXlsxBytesWeb(bytes){
           if(type === "s"){ const idx = parseInt(val, 10); val = (idx >= 0 && shared[idx] !== undefined) ? shared[idx] : ""; }
           else if(type === "b") val = val === "1" ? "TRUE" : "FALSE";
         }
+        // 稀疏表行列上限（A15）：超出部分截断，避免生成超大矩阵耗尽内存。
+        if(rIdx >= XLSX_MAX_ROWS || cIdx >= XLSX_MAX_COLS){ truncated = true; return; }
         cells[rIdx] = cells[rIdx] || {}; cells[rIdx][cIdx] = String(val).trim();
       });
     });
@@ -7797,7 +7799,7 @@ async function parseXlsxBytesWeb(bytes){
       const c1 = Math.min(a.col, b.col), c2 = Math.min(Math.max(a.col, b.col), maxCol - 1);
       for(let r=r1;r<=r2;r++) for(let c=c1;c<=c2;c++) if(!rows[r][c]) rows[r][c] = val;
     });
-    sheets.push({ name:sd.name, rows });
+    sheets.push({ name:sd.name, rows, truncated });
   });
   return { sheets, error: sheets.length ? null : "XLSX 中没有可读取的工作表" };
 }
@@ -9280,13 +9282,15 @@ function openExamEditorWeb(plan){
           knowledgePointIds:kpIds,
           strategy:{ reviewRatio:(+root.querySelector("#ex-review").value || 0)/100, weakRatio:(+root.querySelector("#ex-weak").value || 0)/100, newRatio:(+root.querySelector("#ex-new").value || 0)/100 }
         });
+        // 已完成计划改到未来考试时间时自动重新激活（#107）。
+        if(np.status === "completed" && ms > Date.now()) np.status = "active";
         if(!plan && np.status === "completed") np.status = "active";
         saveExamPlanWeb(np); close(); toast("考试计划已保存","ok"); if(route() === "exams") ROUTES.exams(); else render();
       };
     } });
 }
 ROUTES.exams = function(){
-  refreshActivePlanStatusesWeb();
+  if(refreshActivePlanStatusesWeb()) saveDB();
   const plans = (DB.examPlans.plans || []).slice().sort((a,b) => String(a.examAt).localeCompare(String(b.examAt)));
   const snap = dailySnapshotWeb();
   let html = '<div class="hero"><h2>考试与备考计划</h2><p>按剩余天数自动调整复习 / 薄弱 / 新题比例；每日题量同时受学习时间和每日计划约束。考试结束后自动标记已完成。</p><div class="row" style="margin-top:.5rem"><a class="btn s" href="#/plan">每日学习计划</a><a class="btn s" href="#/report">学习报告</a></div></div>';
