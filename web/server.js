@@ -38,6 +38,7 @@ const SKIP_REQ_HEADERS = new Set([
   "host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
   "te", "trailer", "transfer-encoding", "upgrade", "content-length", "accept-encoding",
   "origin", "referer", "cookie", "accept-language",
+  "authorization", "x-dav-authorization",
   "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user",
   "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"
 ]);
@@ -178,9 +179,13 @@ async function handleWebdav(req, res, urlObj) {
     headers[key] = Array.isArray(value) ? value.join(", ") : value;
   }
   headers["accept-encoding"] = "identity";
+  // WebDAV 凭据由前端通过 X-Dav-Authorization 传入，避免站点网关把它当成自己的 Authorization 头
+  const davAuth = req.headers["x-dav-authorization"] || req.headers["authorization"];
+  if (davAuth) headers["authorization"] = Array.isArray(davAuth) ? davAuth.join(", ") : davAuth;
 
   try {
     const upstream = await fetchFollowingRedirects(targetUrl.href, { method, headers, body });
+    console.log("[webdav]", method, "host=" + targetUrl.host, "status=" + upstream.status);
     const out = {
       "Cache-Control": "no-store",
       "Content-Length": String(upstream.body.length)
@@ -192,6 +197,7 @@ async function handleWebdav(req, res, urlObj) {
     res.writeHead(upstream.status, out);
     res.end(method === "HEAD" ? undefined : upstream.body);
   } catch (e) {
+    console.error("[webdav]", method, "host=" + targetUrl.host, "error=" + (e && e.message ? e.message : String(e)));
     sendJson(res, 502, { error: "连接 WebDAV 服务器失败：" + (e && e.message ? e.message : String(e)) });
   }
 }
@@ -206,6 +212,7 @@ const server = http.createServer((req, res) => {
   }
   const pathname = urlObj.pathname;
   if (pathname === "/api/health") {
+    console.log("[api]", req.method, pathname);
     sendJson(res, 200, { ok: true, service: "zhiyue-tiku-web", webdavProxy: true });
     return;
   }

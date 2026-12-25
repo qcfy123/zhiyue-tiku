@@ -4784,10 +4784,11 @@ function davFullUrl(rel){
 }
 /* 部署版后端提供 /api/webdav 同源转发，自动绕开浏览器跨域（CORS）限制 */
 let DAV_BACKEND_READY = null;
+function davIsWebPage(){ return location.protocol === "http:" || location.protocol === "https:"; }
 function davBackendReady(){
   if(DAV_BACKEND_READY !== null) return Promise.resolve(DAV_BACKEND_READY);
-  if(location.protocol !== "http:" && location.protocol !== "https:"){ DAV_BACKEND_READY = false; return Promise.resolve(false); }
-  return fetch("/api/health", { cache:"no-store" }).then(res => res.ok ? res.json() : null).then(json => {
+  if(!davIsWebPage()){ DAV_BACKEND_READY = false; return Promise.resolve(false); }
+  return fetch("/api/health", { cache:"no-store", credentials:"same-origin" }).then(res => res.ok ? res.json() : null).then(json => {
     DAV_BACKEND_READY = !!(json && json.webdavProxy);
     return DAV_BACKEND_READY;
   }).catch(() => { DAV_BACKEND_READY = false; return false; });
@@ -4816,18 +4817,25 @@ async function davAuth(){
 }
 async function davReq(method, rel, body, headers){
   const full = davFullUrl(rel);
-  const h = Object.assign({ "Authorization": await davAuth() }, headers || {});
+  const auth = await davAuth();
+  const extra = headers || {};
   let url = full;
+  let reqHeaders = Object.assign({ "Authorization": auth }, extra);
+  let credentials = "omit";
   if(await davBackendReady()){
     url = "/api/webdav?url=" + encodeURIComponent(full);
+    /* 同源转发必须携带本站登录态；WebDAV 凭据改用自定义头传给后端，避免与站点网关鉴权头冲突 */
+    reqHeaders = Object.assign({ "X-Dav-Authorization": auth }, extra);
+    credentials = "same-origin";
   } else {
     const px = String(cfg("sync.davProxy") || "").trim();
     if(px) url = davApplyProxy(px, full);
   }
   try{
-    return await fetch(url, { method:method, headers:h, body:body, mode:"cors", credentials:"omit", redirect:"follow" });
+    return await fetch(url, { method:method, headers:reqHeaders, body:body, mode:"cors", credentials:credentials, redirect:"follow" });
   }catch(e){
-    throw new Error("网络请求被拦截或地址不可达（" + (e && e.message ? e.message : e) + "）；双击打开本页时请填「CORS 中转地址」，或改用本地 http 服务打开");
+    const hint = davIsWebPage() ? "；请刷新页面后重试，或检查本站后端转发是否可用" : "；双击打开本页时请填「CORS 中转地址」，或改用本地 http 服务打开";
+    throw new Error("网络请求被拦截或地址不可达（" + (e && e.message ? e.message : e) + "）" + hint);
   }
 }
 async function davMkdir(rel){
