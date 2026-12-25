@@ -19,9 +19,10 @@ final class HomeDashboardViewModel {
     init(store: AppStore) { self.store = store }
 
     private var revisionsKey: String {
-        String(store.papersRevision) + "|" + String(store.studyRevision) + "|"
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        return String(store.papersRevision) + "|" + String(store.studyRevision) + "|"
             + String(store.wrongRevision) + "|" + String(store.recordsRevision) + "|"
-            + store.study.dailyPlan.updatedAt + "|" + Clock.dayKey()
+            + store.study.dailyPlan.updatedAt + "|" + Clock.dayKey() + "|" + String(minute)
     }
 
     var snapshot: DailyPlanSnapshot {
@@ -51,19 +52,17 @@ final class HomeDashboardViewModel {
     var favoriteCount: Int { store.study.userQuestionStates.values.filter(\.isFavorite).count }
     var inReviewCount: Int { store.study.reviewStates.count }
 
-    func startNewPractice() -> BuiltPractice? {
+    func startNewPractice() async -> BuiltPractice? {
         let snap = snapshot
         let refs = Set(snap.newRefs + snap.weakRefs)
         guard !refs.isEmpty else { return nil }
-        let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                             wrong: store.wrong, records: store.records)
-        let picked = all.filter { refs.contains($0.ref) }
+        let all = await store.searchItemsAsync()
+        let picked = all.filter { refs.contains($0.ref) || refs.contains(store.resolveRef($0.ref)) }
         return PracticeBuilder.build(items: picked, kind: "filtered", title: "今日新题练习", mode: "practice")
     }
 
-    func startRandomPractice() -> BuiltPractice? {
-        let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                             wrong: store.wrong, records: store.records)
+    func startRandomPractice() async -> BuiltPractice? {
+        let all = await store.searchItemsAsync()
         guard !all.isEmpty else { return nil }
         return PracticeBuilder.build(items: all, kind: "random", title: "随机练习（20 题）",
                                      limit: 20, order: "random", mode: "practice")
@@ -153,10 +152,12 @@ private struct HomeDashboard: View {
                     }
                     GlassSmallButton(title: "新题练习", icon: "sparkles",
                                      disabled: snap.newRefs.isEmpty && snap.weakRefs.isEmpty) {
-                        if let r = vm.startNewPractice() {
-                            run = r
-                        } else {
-                            store.toast("今天没有待安排的新题或薄弱题")
+                        Task { @MainActor in
+                            if let r = await vm.startNewPractice() {
+                                run = r
+                            } else {
+                                store.toast("今天没有待安排的新题或薄弱题")
+                            }
                         }
                     }
                 }

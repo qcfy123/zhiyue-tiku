@@ -307,7 +307,7 @@ body.focus-mode .view{max-width:1000px;padding:.6rem .8rem 7rem}
 .badge.multi{background:var(--info-s);color:var(--info)}
 .badge.judge{background:var(--warn-s);color:var(--warn)}
 .badge.fill{background:#f3e8ff;color:#7c3aed}
-.badge.short_answer{background:var(--ok-s);color:var(--ok)}
+.badge.short_answer,.badge.programming{background:var(--ok-s);color:var(--ok)}
 .badge.ok{background:var(--ok-s);color:var(--ok)}
 .badge.bad{background:var(--bad-s);color:var(--bad)}
 .badge.warn{background:var(--warn-s);color:var(--warn)}
@@ -805,10 +805,10 @@ function plain(text, n){
   const cut = n && s.length > n ? s.slice(0, n) : s;
   return esc(cut) + (n && s.length > n ? "…" : "");
 }
-const TYPE_NAMES = { single:"单选题", multi:"多选题", judge:"判断题", fill:"填空题", short_answer:"简答题" };
-const TYPE_ORDER = ["single","multi","judge","fill","short_answer"];
+const TYPE_NAMES = { single:"单选题", multi:"多选题", judge:"判断题", fill:"填空题", short_answer:"简答题", programming:"编程题" };
+const TYPE_ORDER = ["single","multi","judge","fill","short_answer","programming"];
 const typeName = (t) => TYPE_NAMES[t] || "题目";
-const typeIcon = (t) => ({single:"①",multi:"☑",judge:"✓",fill:"＿",short_answer:"✎"}[t] || "•");
+const typeIcon = (t) => ({single:"①",multi:"☑",judge:"✓",fill:"＿",short_answer:"✎",programming:"⌨"}[t] || "•");
 
 /* ========== 1. 存储层 ========== */
 const DEFAULT_SETTINGS = {
@@ -869,6 +869,15 @@ function loadDB(){
   try{ raw = store.get(KEY.db) }catch(e){ raw = null }
   let parsed = null;
   if(raw){ try{ parsed = JSON.parse(raw) }catch(e){ parsed = null } }
+  if(raw && !parsed){
+    // 本地 JSON 损坏时先把原始内容另存，避免后续保存直接覆盖可恢复数据（A09）。
+    try{
+      const backupKey = KEY.db + ".broken." + Date.now();
+      const ok = store.set(backupKey, raw);
+      if(ok){ setTimeout(() => { try{ toast("本地数据损坏，已另存原始内容到 " + backupKey + "，可在「数据/诊断」中导出备份","warn",6000) }catch(e){} }, 900); }
+      else { console.warn("[zhiyue] 本地数据损坏且无法另存（存储空间不足）"); }
+    }catch(e){ console.warn("[zhiyue] 本地数据损坏另存失败", e); }
+  }
   DB = parsed ? mergeDeep(defaultDB(), parsed) : defaultDB();
   if(!DB.settings) DB.settings = clone(DEFAULT_SETTINGS);
   DB.settings = mergeDeep(clone(DEFAULT_SETTINGS), DB.settings);
@@ -928,7 +937,9 @@ const TYPE_ALIAS = {
   shortanswer:"short_answer", shortanswers:"short_answer", short:"short_answer", essay:"short_answer", qa:"short_answer",
   questionanswer:"short_answer", subjective:"short_answer", answer:"short_answer", discuss:"short_answer",
   "简答":"short_answer", "简答题":"short_answer", "问答":"short_answer", "问答题":"short_answer",
-  "论述":"short_answer", "论述题":"short_answer", "主观题":"short_answer", "5":"short_answer"
+  "论述":"short_answer", "论述题":"short_answer", "主观题":"short_answer", "5":"short_answer",
+  programming:"programming", program:"programming", code:"programming", coding:"programming", c:"programming",
+  "编程":"programming", "编程题":"programming", "程序设计":"programming", "代码题":"programming", "6":"programming"
 };
 TYPE_ALIAS["fillinblank"] = "fill";
 const FIELD_ALIAS = {
@@ -968,6 +979,7 @@ function stripOptPrefix(s){
 function normType(raw, hasOptions, answerRaw){
   const s = String(raw ?? "").trim().toLowerCase().replace(/[\s_\-（）()]/g,"");
   if(s && TYPE_ALIAS[s]) return TYPE_ALIAS[s];
+  if(/^(programming|code|coding|编程|编程题|程序设计)$/.test(s)) return "programming";
   const ans = String(answerRaw ?? "").trim();
   const letters = uniq((ans.toUpperCase().match(/[A-Z]/g) || [])).join("");
   if(hasOptions){
@@ -1064,7 +1076,7 @@ function normAnswer(type, raw, options){
   if(raw === undefined || raw === null) return "";
   if(Array.isArray(raw)){
     if(type === "fill") return raw.map(x => String(x ?? "").trim()).join("||");
-    if(type === "short_answer") return raw.map(x => String(x ?? "").trim()).filter(Boolean).join("|");
+    if(type === "short_answer" || type === "programming") return raw.map(x => String(x ?? "").trim()).filter(Boolean).join("|");
     return raw.map(x => String(x ?? "").trim()).filter(Boolean).join(type === "multi" ? "" : "|");
   }
   if(typeof raw === "object"){
@@ -1094,8 +1106,11 @@ function normTags(raw){
 }
 function toNum(v, dflt){
   if(v === undefined || v === null || v === "") return dflt;
-  const n = parseFloat(String(v).replace(/[^0-9.\-]/g,""));
-  return isNaN(n) ? dflt : n;
+  const raw = String(v).trim();
+  if(!raw) return dflt;
+  let n = Number(raw);
+  if(!isFinite(n)) n = parseFloat(raw.replace(/[^0-9.\-]/g,""));
+  return (isNaN(n) || !isFinite(n)) ? dflt : n;
 }
 function normQuestion(raw, idx){
   const warns = [];
@@ -1113,11 +1128,13 @@ function normQuestion(raw, idx){
   if(type === "multi" && answer.length < 2) warns.push("多选题答案只有 1 个字母，请确认");
   if(!answer) warns.push("「" + (qText.slice(0,14) || ("第"+(idx+1)+"题")) + "」缺少答案");
   let id = String(pickF(o, FIELD_ALIAS.id) ?? "").trim() || ("q" + pad2(idx+1) + "_" + Math.random().toString(36).slice(2,6));
+  const rawScore = toNum(pickF(o, FIELD_ALIAS.score), 5);
+  const score = (isFinite(rawScore) && rawScore > 0 && rawScore <= 100000) ? rawScore : 5;
   return {
     q:{
       id, type, question:qText,
-      options:(type === "single" || type === "multi") ? opts : [],
-      answer, score:toNum(pickF(o, FIELD_ALIAS.score), 5),
+      options:(type === "single" || type === "multi" || type === "programming") ? opts : [],
+      answer, score,
       explanation:String(pickF(o, FIELD_ALIAS.explanation) ?? "").trim(),
       tags:normTags(pickF(o, FIELD_ALIAS.tags))
     },
@@ -1182,6 +1199,8 @@ function csvSplit(text, delim){
       else cur += c;
     }
   }
+  // 未闭合引号必须报错，不能把后续所有行吞进同一单元格（A13）。
+  if(inQ) throw new Error("CSV 存在未闭合的双引号：文件末尾仍在引号内，请补全引号后重新导入");
   if(cur !== "" || row.length){ row.push(cur); rows.push(row) }
   return rows.filter(r => r.some(c => String(c).trim() !== ""));
 }
@@ -1216,7 +1235,9 @@ function parseCSVText(text){
   const lines = t.split(/\r?\n/).filter(l => l.trim() !== "");
   if(!lines.length) return { ok:false, error:"CSV 内容为空" };
   const delim = detectDelim(lines[0]);
-  const rows = csvSplit(t, delim);
+  let rows;
+  try{ rows = csvSplit(t, delim); }
+  catch(e){ return { ok:false, error:e.message } }
   if(rows.length < 2) return { ok:false, error:"CSV 至少需要表头行和一行数据（识别到的分隔符：" + JSON.stringify(delim) + "）" };
   const head = rows[0].map(h => {
     const nk = String(h).trim().toLowerCase().replace(/[\s_\-（）()\[\]【】]/g,"");
@@ -1335,7 +1356,7 @@ function gradeOne(q, userAnswer){
     R.userDisplay = "（未作答）";
     R.answerDisplay = displayAnswer(q);
     R.note = "未作答";
-    if(type === "short_answer" && g.shortMode === "manual"){ R.needManual = true; R.correct = null }
+    if((type === "short_answer" || type === "programming") && g.shortMode === "manual"){ R.needManual = true; R.correct = null }
     return R;
   }
   if(type === "single"){
@@ -1387,13 +1408,13 @@ function gradeOne(q, userAnswer){
     R.correct = hit === blanks.length;
     R.got = R.correct ? full : (g.fillPartialScore === false ? 0 : round05(full * R.ratio));
     if(!R.correct && hit > 0) R.note = "答对 " + hit + "/" + blanks.length + " 空";
-  } else if(type === "short_answer"){
+  } else if(type === "short_answer" || type === "programming"){
     const text = String(userAnswer ?? "");
     R.userDisplay = text;
     R.answerDisplay = String(q.answer ?? "");
     if(g.shortMode === "manual"){
       R.needManual = true; R.correct = null; R.got = 0; R.ratio = 0;
-      R.note = "简答题待人工批阅";
+      R.note = (type === "programming" ? "编程题待人工批阅" : "简答题待人工批阅");
       const kws = splitKeywords(q.answer);
       R.matched = kws.filter(k => text.toLowerCase().includes(k.toLowerCase()));
       R.missing = kws.filter(k => !R.matched.includes(k));
@@ -1700,7 +1721,10 @@ function normalizeStudy(st){
     rs.questionRef = rs.questionRef || k;
   });
   out.reviewEvents = out.reviewEvents.filter(e => e && e.id && e.questionRef);
-  out.dailyPlan.weekdays = Array.isArray(out.dailyPlan.weekdays) && out.dailyPlan.weekdays.length ? out.dailyPlan.weekdays.filter(d => d >= 1 && d <= 7) : [1,2,3,4,5,6,7];
+  // 显式空数组表示用户取消全部星期，必须保留；只有缺键（非数组）才回落全周（023 / 025）。
+  out.dailyPlan.weekdays = Array.isArray(out.dailyPlan.weekdays)
+    ? Array.from(new Set(out.dailyPlan.weekdays.filter(d => d >= 1 && d <= 7))).sort((a,b) => a - b)
+    : [1,2,3,4,5,6,7];
   return out;
 }
 const STUDY_D = ["", "easy", "medium", "hard"];
@@ -1867,12 +1891,27 @@ function recordDailyPracticeWeb(refs, usedSec){
     if(r.source && Array.isArray(r.source.questionRefs)) r.source.questionRefs.forEach(x => doneBefore.add(x));
     else (r.items || []).forEach(it => doneBefore.add(qref(r.paperId || "", (it.q && it.q.id) || "")));
   });
-  rec.newQuestionCount = (+rec.newQuestionCount || 0) + Array.from(new Set(refs)).filter(x => !doneBefore.has(x)).length;
+  const newCount = Array.from(new Set(refs)).filter(x => !doneBefore.has(x)).length;
+  // 分会话计数：合并时按会话并集求和，不丢多设备增量（A39）。
+  const sid = uid("sess");
+  if(!rec.answerBySession || typeof rec.answerBySession !== "object") rec.answerBySession = {};
+  if(!rec.newBySession || typeof rec.newBySession !== "object") rec.newBySession = {};
+  if(!rec.secondsBySession || typeof rec.secondsBySession !== "object") rec.secondsBySession = {};
+  if(!Array.isArray(rec.practiceSessions)) rec.practiceSessions = [];
+  if(!Object.keys(rec.answerBySession).length && (+rec.answerCount || 0) > 0) rec.answerBySession["legacy"] = +rec.answerCount || 0;
+  if(!Object.keys(rec.newBySession).length && (+rec.newQuestionCount || 0) > 0) rec.newBySession["legacy"] = +rec.newQuestionCount || 0;
+  if(!Object.keys(rec.secondsBySession).length && (+rec.usedSeconds || 0) > 0) rec.secondsBySession["legacy"] = +rec.usedSeconds || 0;
+  if(!rec.practiceSessions.length && (+rec.practiceCount || 0) > 0) rec.practiceSessions = ["legacy"];
+  rec.answerBySession[sid] = refs.length;
+  rec.newBySession[sid] = newCount;
+  rec.secondsBySession[sid] = Math.max(0, usedSec || 0);
+  if(!rec.practiceSessions.includes(sid)) rec.practiceSessions.push(sid);
   rec.refs = Array.from(new Set(rec.refs.concat(refs))).sort();
   rec.uniqueQuestionCount = Math.max(+rec.uniqueQuestionCount || 0, rec.refs.length);
-  rec.answerCount = (+rec.answerCount || 0) + refs.length;
-  rec.practiceCount = (+rec.practiceCount || 0) + 1;
-  rec.usedSeconds = (+rec.usedSeconds || 0) + Math.max(0, usedSec || 0);
+  rec.newQuestionCount = Math.max(+rec.newQuestionCount || 0, Object.values(rec.newBySession).reduce((a,b) => a + (+b || 0), 0));
+  rec.answerCount = Math.max(+rec.answerCount || 0, Object.values(rec.answerBySession).reduce((a,b) => a + (+b || 0), 0));
+  rec.practiceCount = Math.max(+rec.practiceCount || 0, rec.practiceSessions.length);
+  rec.usedSeconds = Math.max(+rec.usedSeconds || 0, Object.values(rec.secondsBySession).reduce((a,b) => a + (+b || 0), 0));
   rec.updatedAt = isoNow(); refreshDailyCompletionWeb(rec);
 }
 function recordDailyReviewWeb(ref){
@@ -2387,7 +2426,7 @@ ROUTES.qdetail = function(params){
   const $ = s => $view.querySelector(s);
   $("[data-back]").onclick = () => go("home");
   $("[data-fav]").onclick = () => { toggleFavWeb(ref); go("qdetail", { ref }) };
-  $("[data-ai]").onclick = () => openAIChat(q, { label: "题目 · " + p.title, question: q.question, userAnswer: "", answerText: ans });
+  $("[data-ai]").onclick = () => openAIChat(q, { label: "题目 · " + p.title, question: q.question, userAnswer: "", answerText: ans, paperId: p.id });
   $view.querySelectorAll("[data-diff]").forEach(el => el.onclick = () => { setDifficultyWeb(ref, el.dataset.diff); go("qdetail", { ref }) });
   $("#q-note").onchange = e => { setNoteWeb(ref, e.target.value); toast("笔记已保存", "ok") };
   $view.querySelectorAll("[data-col]").forEach(el => el.onclick = () => { toggleCollection(ref, el.dataset.col); go("qdetail", { ref }) });
@@ -2673,9 +2712,16 @@ ROUTES.plan = function(){
     p.newQuestionLimit = Math.max(0, toNum($("#pl-new").value, 15));
     p.reviewLimit = Math.max(1, toNum($("#pl-review").value, 50));
     p.examDate = String($("#pl-exam").value || "").trim();
-    p.weekdays = Array.from($view.querySelectorAll("#pl-days .chip.on")).map(el => +el.dataset.day);
-    if(!p.weekdays.length) p.weekdays = [1,2,3,4,5,6,7];
-    p.updatedAt = isoNow(); DB.study.dailyPlan = p; saveDB(true); toast("学习计划已保存", "ok"); go("plan");
+    if(p.examDate){
+      const okDate = /^\d{4}-\d{2}-\d{2}$/.test(p.examDate) && !isNaN(Date.parse(p.examDate + "T00:00:00"));
+      if(!okDate){ toast("考试日期格式应为 yyyy-MM-dd（如 2026-06-20）","bad",3600); return; }
+    }
+    // 允许取消全部星期（显式空数组 = 不提醒/休息），不再强制回落全周（023 / 025）。
+    p.weekdays = Array.from($view.querySelectorAll("#pl-days .chip.on")).map(el => +el.dataset.day).sort((a,b) => a - b);
+    p.updatedAt = isoNow(); DB.study.dailyPlan = p;
+    // 目标 / 学习日变化后按新目标重算所有日期记录的完成状态（A41）。
+    try{ Object.keys(DB.study.dailyRecords || {}).forEach(k => refreshDailyCompletionWeb(DB.study.dailyRecords[k])) }catch(e){}
+    saveDB(true); toast("学习计划已保存", "ok"); go("plan");
   };
   $view.querySelectorAll("#pl-days .chip").forEach(el => el.onclick = () => el.classList.toggle("on"));
 };
@@ -2772,8 +2818,14 @@ function studyMergeState(a, b){
   const m = Object.assign({}, ub > ua ? b : a);
   if(ua === ub){
     m.isFavorite = !!(a.isFavorite || b.isFavorite);
-    if(a.note && b.note && a.note !== b.note) m.note = a.note + "\n\n【冲突副本】\n" + b.note;
-    else if(!m.note) m.note = a.note || b.note || "";
+    // 稳定版本合并（A05）：同时间戳且笔记不同时选更完整的一份，避免反复追加冲突副本。
+    const an = String(a.note || ""), bn = String(b.note || "");
+    if(an !== bn){
+      if(!an) m.note = bn;
+      else if(!bn) m.note = an;
+      else if(an.length !== bn.length) m.note = an.length > bn.length ? an : bn;
+      else m.note = an >= bn ? an : bn;
+    }
   }
   const created = [a.createdAt, b.createdAt].filter(Boolean).sort();
   m.createdAt = created[0] || m.createdAt || isoNow();
@@ -2836,13 +2888,23 @@ function studyMergeDaily(a, b){
   const rrefs = Array.from(new Set([].concat(a.reviewRefs || [], b.reviewRefs || []))).sort();
   m.refs = refs; m.reviewRefs = rrefs;
   m.reviewedCount = Math.max(a.reviewedCount || 0, b.reviewedCount || 0, rrefs.length);
-  m.newQuestionCount = Math.max(a.newQuestionCount || 0, b.newQuestionCount || 0);
-  m.practiceCount = Math.max(a.practiceCount || 0, b.practiceCount || 0);
-  m.answerCount = Math.max(a.answerCount || 0, b.answerCount || 0);
-  m.usedSeconds = Math.max(a.usedSeconds || 0, b.usedSeconds || 0);
+  // 按会话并集合并增量计数（A39），旧记录无分项时保留 max 兜底。
+  const mergeMap = (x, y) => { const o = Object.assign({}, x || {}); Object.keys(y || {}).forEach(k => { o[k] = Math.max(+o[k] || 0, +y[k] || 0) }); return o; };
+  const ans = mergeMap(a.answerBySession, b.answerBySession);
+  const newc = mergeMap(a.newBySession, b.newBySession);
+  const secs = mergeMap(a.secondsBySession, b.secondsBySession);
+  const sessions = Array.from(new Set([].concat(a.practiceSessions || [], b.practiceSessions || []))).sort();
+  m.answerBySession = ans; m.newBySession = newc; m.secondsBySession = secs; m.practiceSessions = sessions;
+  const sumVals = o => Object.values(o).reduce((s, v) => s + (+v || 0), 0);
+  m.newQuestionCount = Math.max(a.newQuestionCount || 0, b.newQuestionCount || 0, sumVals(newc));
+  m.practiceCount = Math.max(a.practiceCount || 0, b.practiceCount || 0, sessions.length);
+  m.answerCount = Math.max(a.answerCount || 0, b.answerCount || 0, sumVals(ans));
+  m.usedSeconds = Math.max(a.usedSeconds || 0, b.usedSeconds || 0, sumVals(secs));
   m.uniqueQuestionCount = Math.max(a.uniqueQuestionCount || 0, b.uniqueQuestionCount || 0, refs.length);
-  m.completed = !!(a.completed || b.completed);
-  m.completedAt = (Date.parse(a.completedAt) || 0) >= (Date.parse(b.completedAt) || 0) ? (a.completedAt || "") : (b.completedAt || "");
+  // 完成状态跟随 updatedAt 较晚的一方，允许撤销 / 回滚（A40）。
+  const ta = Date.parse(a.updatedAt) || 0, tb = Date.parse(b.updatedAt) || 0;
+  if(ta >= tb){ m.completed = !!a.completed; m.completedAt = a.completedAt || ""; }
+  else { m.completed = !!b.completed; m.completedAt = b.completedAt || ""; }
   m.updatedAt = String(a.updatedAt || "") >= String(b.updatedAt || "") ? a.updatedAt : b.updatedAt;
   return m;
 }
@@ -3787,8 +3849,8 @@ Quiz.cardHTML = function(i){
     body = '<div class="fill-group">' + Array.from({length:n}, (_,k) =>
       '<div class="fg-row"><span class="fg-k">第 ' + (k+1) + ' 空</span>' +
       '<input class="fill-input" data-fill="' + i + '" data-b="' + k + '" value="' + esc(arr[k] ?? "") + '" placeholder="请输入答案"' + (inst ? " disabled" : "") + '></div>').join("") + '</div>';
-  } else if(q.type === "short_answer"){
-    body = '<textarea class="textarea" data-short="' + i + '" placeholder="请输入你的答案…" style="min-height:7rem"' + (inst ? " disabled" : "") + '>' + esc(s.answers[i] ?? "") + '</textarea>';
+  } else if(q.type === "short_answer" || q.type === "programming"){
+    body = '<textarea class="textarea" data-short="' + i + '" placeholder="' + (q.type === "programming" ? "请输入程序代码…" : "请输入你的答案…") + '" style="min-height:7rem;font-family:var(--mono,monospace)"' + (inst ? " disabled" : "") + '>' + esc(s.answers[i] ?? "") + '</textarea>';
   } else {
     body = '<input class="input" data-fill="' + i + '" data-b="0" value="' + esc(s.answers[i] ?? "") + '" placeholder="请输入答案"' + (inst ? " disabled" : "") + '>';
   }
@@ -3817,7 +3879,7 @@ Quiz.cardHTML = function(i){
       '<span class="grow"></span>' +
       '<button class="btn s ' + (flagged ? "" : "g") + '" data-flag="' + i + '" style="' + (flagged ? "background:var(--warn-s);color:var(--warn);border-color:transparent" : "") + '">' + (flagged ? "🚩 已标记" : "🏳 标记") + '</button></div>' +
     '<div class="qtext">' + rich(q.question) + '</div>' + body + tail +
-    (s.instant && !s.locked[i] && (q.type === "multi" || q.type === "fill" || q.type === "short_answer")
+    (s.instant && !s.locked[i] && (q.type === "multi" || q.type === "fill" || q.type === "short_answer" || q.type === "programming")
       ? '<div style="margin-top:.7rem"><button class="btn p s" data-confirm="' + i + '">✔ 确认本题</button></div>' : "") +
   '</div>';
 };
@@ -3924,7 +3986,7 @@ Quiz.bindCards = function(root){
   });
   root.querySelectorAll("[data-ai]").forEach(b => {
     if(b.dataset.bound) return; b.dataset.bound = "1";
-    b.onclick = () => { const i = +b.dataset.ai; openAIChat(stripDisplay(s.questions[i]), { userAnswer:s.answers[i], label:"第 " + (i+1) + " 题" }); };
+    b.onclick = () => { const i = +b.dataset.ai; openAIChat(stripDisplay(s.questions[i]), { userAnswer:s.answers[i], label:"第 " + (i+1) + " 题", paperId:s.paperId }); };
   });
 };
 Quiz.lockIn = function(i){
@@ -4150,7 +4212,7 @@ Quiz.submit = async function(opt){
   syncNewerRemoteBeforeLocalChangeWeb();
   recordDailyPracticeWeb(originRefs, usedSec);
   DB.records.push(record);
-  while(DB.records.length > 60) DB.records.shift();
+  /* 1.6.1：不再静默裁剪历史记录（A25）。 */
   DB.stats.totalAttempts = (DB.stats.totalAttempts || 0) + 1;
   DB.stats.totalAnswered = (DB.stats.totalAnswered || 0) + s.questions.length;
   let collected = 0;
@@ -4404,7 +4466,7 @@ ROUTES.result = function(params){
     box.querySelectorAll("[data-revai]").forEach(b => b.onclick = (e) => {
       e.stopPropagation();
       const it = rec.items[+b.dataset.revai];
-      openAIChat(stripDisplay(it.q), { userAnswer:it.userAnswer, label:"第 " + (+b.dataset.revai + 1) + " 题" });
+      openAIChat(stripDisplay(it.q), { userAnswer:it.userAnswer, label:"第 " + (+b.dataset.revai + 1) + " 题", paperId:rec.paperId });
     });
     box.querySelectorAll("[data-revanal]").forEach(b => b.onclick = (e) => {
       e.stopPropagation();
@@ -4717,7 +4779,7 @@ ROUTES.wrong = function(){
         e.target.textContent = show ? "👁 显示答案" : "🙈 隐藏答案";
       };
       el.querySelector("[data-retry]").onclick = () => retryOneWrong(w);
-      el.querySelector("[data-aiq]").onclick = () => openAIChat(stripDisplay(q), { userAnswer:w.userAnswer, label:"错题" });
+      el.querySelector("[data-aiq]").onclick = () => openAIChat(stripDisplay(q), { userAnswer:w.userAnswer, label:"错题", paperId:w.paperId });
       el.querySelector("[data-wai]").onclick = () => openWrongAnalysisWeb(qref(w.paperId || "", q.id || ""), q, w.userAnswer, "");
       el.querySelector("[data-edit]").onclick = () => wrongEditor(w);
       el.querySelector("[data-master]").onclick = () => { w.mastered = !w.mastered; saveDB(true); toast(w.mastered ? "已标记为掌握 👍" : "已恢复为未掌握","ok"); go("wrong") };
@@ -4767,7 +4829,7 @@ function retryOneWrong(w){
           const n = blankCount(q);
           const arr = Array.from(root.querySelectorAll("[data-b]")).map(i => i.value);
           ua = n === 1 ? arr[0] : arr;
-        } else if(q.type === "short_answer") ua = root.querySelector("#ra").value;
+        } else if(q.type === "short_answer" || q.type === "programming") ua = root.querySelector("#ra").value;
         const r = gradeOne(q, ua);
         const rr = root.querySelector("#rr");
         rr.innerHTML = '<div class="explain ' + (r.correct ? "ok" : "bad") + '"><b>' + (r.correct ? "✅ 回答正确！" : "❌ 还是错了") + '（' + r.got + '/' + r.full + ' 分）</b>' +
@@ -4820,6 +4882,9 @@ function wrongEditor(w){
         } else if(t === "fill"){
           oBox.innerHTML = "";
           hint.textContent = "单空多个可接受答案用 | 分隔（如「出栈|pop」）；多空用 || 分隔（如「答案1||答案2」）。";
+        } else if(t === "programming"){
+          oBox.innerHTML = "";
+          hint.textContent = "填参考答案 / 要点，用 | 或 、 或 ; 分隔，按关键词命中率给分；也可在设置中改为人工批阅。";
         } else {
           oBox.innerHTML = "";
           hint.textContent = "填关键词，用 | 或 、 或 ; 分隔，按命中率自动给分；也可在设置中改为人工批阅。";
@@ -5629,9 +5694,15 @@ const Cloud = {
     if(m === "dav"){ return await davGet(path); }
     if(m === "dir"){
       const root = await cloudDir(false);
-      const r = await cloudResolve(root, path, false);
+      let r = null;
+      try{ r = await cloudResolve(root, path, false); }catch(e){ return null; }
+      if(!r) return null;
       try{ const fh = await r.dir.getFileHandle(r.file); return await (await fh.getFile()).text(); }
-      catch(e){ return null; }
+      catch(e){
+        // 只有「文件不存在」按缺失处理，其余读取错误向上抛出，不再静默当 null（A27）。
+        if(e && (e.name === "NotFoundError" || e.name === "TypeMismatchError")) return null;
+        throw e;
+      }
     }
     return null;
   },
@@ -5727,50 +5798,130 @@ function cloudTree(){
   return puts;
 }
 async function syncUpload(manual){
-  if(!cfg("sync.enabled") && !manual) return false;
+  if(!cfg("sync.enabled")){
+    if(manual) toast("云同步未启用：请先在设置里打开「启用云同步」", "warn", 3600);
+    return false;
+  }
   const m = cloudMode();
   if(m === "file"){ if(manual){ cloudExportBundle(); return true; } return false; }
   try{
     await Cloud.ensure();
-    const puts = cloudTree();
-    for(const pr of puts) await Cloud.write(pr[0], pr[1]);
+    let puts;
+    try{ puts = cloudTree(); }
+    catch(e){ throw new Error("数据编码失败，已中止上传：" + e.message); }
+    const warnings = [];
+    // 校验每个待上传内容非空，避免编码异常时写空覆盖云端（A32）。
+    for(const pr of puts){
+      if(typeof pr[1] !== "string" || !pr[1].length) throw new Error("检测到空内容，已中止上传：" + pr[0]);
+    }
+    // meta.json 最后写入：前面的文件任一失败都不会先更新 meta。
+    for(const pr of puts){ if(pr[0] !== "meta.json") await Cloud.write(pr[0], pr[1]); }
+    const items = (DB.assets && DB.assets.items) || [];
+    for(const meta of items){
+      if(!meta || !meta.assetId) continue;
+      const dUrl = ASSET_MEM[meta.assetId];
+      if(!dUrl){ warnings.push("本地资源缺失，未上传：" + meta.assetId); continue; }
+      let bytes;
+      try{ bytes = dataUrlToBytesWeb(dUrl); }catch(e){ warnings.push("本地资源解析失败，未上传：" + meta.assetId); continue; }
+      if(meta.sha256 && sha256HexBytesWeb(bytes) !== meta.sha256){
+        warnings.push("本地资源校验失败，未上传：" + meta.assetId); continue;
+      }
+      await Cloud.write("assets/files/" + meta.assetId + ".json", JSON.stringify({ assetId:meta.assetId, mimeType:meta.mimeType, dataUrl:dUrl }));
+    }
+    const metaPut = puts.find(pr => pr[0] === "meta.json");
+    if(metaPut) await Cloud.write(metaPut[0], metaPut[1]);
     DB.settings.sync.lastUpload = new Date().toISOString();
     saveDB();
-    if(manual) toast("已写入 " + cloudLabel() + "：" + DB.papers.length + " 套试卷 / " + DB.wrong.length + " 条错题（含解析）", "ok");
+    if(manual){
+      let msg = "已写入 " + cloudLabel() + "：" + DB.papers.length + " 套试卷 / " + DB.wrong.length + " 条错题（含解析）";
+      if(warnings.length) msg += "；⚠️ " + warnings.slice(0, 3).join("；");
+      toast(msg, warnings.length ? "warn" : "ok", 5200);
+    }
     return true;
   }catch(e){ if(manual) toast(cloudLabel() + " 上传失败：" + e.message, "bad", 5200); return false; }
 }
+function mergeWrongWeb(a, b){
+  const ua = Date.parse(a.updatedAt || a.lastAt || "") || 0;
+  const ub = Date.parse(b.updatedAt || b.lastAt || "") || 0;
+  const aNew = ua >= ub;
+  const m = Object.assign({}, aNew ? a : b);
+  m.wrongCount = Math.max(+a.wrongCount || 1, +b.wrongCount || 1);
+  const fa = Date.parse(a.firstAt || "") || Infinity, fb = Date.parse(b.firstAt || "") || Infinity;
+  m.firstAt = fa <= fb ? a.firstAt : b.firstAt;
+  if(!m.subject) m.subject = aNew ? b.subject : a.subject;
+  if(!m.paperTitle) m.paperTitle = aNew ? b.paperTitle : a.paperTitle;
+  m.photos = Array.from(new Set([...(a.photos || []), ...(b.photos || [])])).sort();
+  m.updatedAt = aNew ? a.updatedAt : b.updatedAt;
+  return m;
+}
 async function syncDownload(manual){
+  if(!cfg("sync.enabled")){
+    if(manual) toast("云同步未启用：请先在设置里打开「启用云同步」", "warn", 3600);
+    return null;
+  }
   if(cloudMode() === "file"){ if(manual) toast("当前浏览器不支持直接读取 iCloud，请用「恢复备份」导入文件", "warn", 4200); return null; }
   try{
-    let addedP = 0, addedW = 0;
-    const rawIdx = await Cloud.read("papers/index.json");
-    if(rawIdx){
-      let idx = [];
-      try{ idx = JSON.parse(rawIdx) }catch(e){ idx = [] }
-      for(const it of (idx || [])){
+    let addedP = 0, updatedP = 0, addedW = 0, updatedW = 0, addedR = 0;
+    const warnings = [];
+    // 失败回滚快照：中途异常时恢复内存状态，避免留下半合并数据（A04）。
+    const rollback = JSON.parse(JSON.stringify(DB));
+    const readCloud = async (path) => {
+      let raw = null;
+      try{ raw = await Cloud.read(path); }
+      catch(e){ warnings.push(path + " 读取失败：" + e.message); return { missing:false, error:true, value:null }; }
+      if(raw === null || raw === undefined) return { missing:true, error:false, value:null };
+      try{ return { missing:false, error:false, value:JSON.parse(raw) }; }
+      catch(e){ warnings.push(path + " JSON 解析失败，已跳过"); return { missing:false, error:true, value:null }; }
+    };
+    const readJSONStrict = async (path) => (await readCloud(path)).value;
+
+    const idxRes = await readCloud("papers/index.json");
+    if(Array.isArray(idxRes.value)){
+      for(const it of idxRes.value){
         if(!it || !it.id) continue;
-        if(DB.papers.some(p => p.id === it.id)) continue;
-        const rawPaper = await Cloud.read("papers/" + it.id + ".json");
-        if(!rawPaper) continue;
-        try{ DB.papers.push(JSON.parse(rawPaper)); addedP++; }catch(e){}
+        const pr = await readCloud("papers/" + it.id + ".json");
+        if(pr.missing || pr.error || !pr.value) continue;
+        const rp = pr.value;
+        if(rp.id !== it.id) continue;
+        const loc = DB.papers.find(p => p && p.id === rp.id);
+        if(!loc){ DB.papers.push(rp); addedP++; }
+        else {
+          // 同 ID 远端较新则覆盖本机旧版（A26）。
+          const lu = Date.parse(loc.updatedAt) || 0, ru = Date.parse(rp.updatedAt) || 0;
+          if(ru > lu){ Object.assign(loc, rp); updatedP++; }
+        }
       }
     }
-    const rawWrong = await Cloud.read("wrong/wrong-book.json");
-    if(rawWrong){
-      let book = null; try{ book = JSON.parse(rawWrong) }catch(e){}
-      const items = (book && book.items) || [];
-      items.forEach(w => {
+    const wb = await readJSONStrict("wrong/wrong-book.json");
+    if(wb && Array.isArray(wb.items)){
+      wb.items.forEach(w => {
+        if(!w) return;
         const key = w.key || w.id;
-        const loc = DB.wrong.find(x => (x.key || x.id) === key);
-        if(!loc){ DB.wrong.push(w); addedW++; }
-        else { if(w.mastered && !loc.mastered) loc.mastered = true; if((w.wrongCount || 0) > (loc.wrongCount || 0)) loc.wrongCount = w.wrongCount; }
+        const i = DB.wrong.findIndex(x => x && ((x.key || x.id) === key || (x.id && w.id && x.id === w.id)));
+        if(i < 0){ DB.wrong.push(w); addedW++; }
+        else { const m = mergeWrongWeb(DB.wrong[i], w); if(JSON.stringify(m) !== JSON.stringify(DB.wrong[i])){ DB.wrong[i] = m; updatedW++; } }
+      });
+    }
+    const recs = await readJSONStrict("records/records.json");
+    if(Array.isArray(recs)){
+      const seen = new Set(DB.records.map(r => r && r.id));
+      recs.forEach(r => { if(r && r.id && !seen.has(r.id)){ seen.add(r.id); DB.records.push(r); addedR++; } });
+      if(addedR) DB.records.sort((a,b) => (Date.parse(b.endAt || b.endTime) || 0) - (Date.parse(a.endAt || a.endTime) || 0));
+    }
+    const chatsRemote = await readJSONStrict("chats/chats.json");
+    if(chatsRemote && typeof chatsRemote === "object" && !Array.isArray(chatsRemote)){
+      const localChats = DB.chats || (DB.chats = {});
+      Object.keys(chatsRemote).forEach(k => {
+        const r = chatsRemote[k]; if(!r) return;
+        const l = localChats[k];
+        const rt = Date.parse(r.updatedAt) || (+r.at) || 0;
+        const lt = l ? (Date.parse(l.updatedAt) || (+l.at) || 0) : -1;
+        if(!l || rt > lt) localChats[k] = r;
       });
     }
     let studyChanged = false;
     const st = DB.study || (DB.study = defaultStudy());
-    const readJSONCloud = async (path) => { try{ const raw = await Cloud.read(path); return raw ? JSON.parse(raw) : null }catch(e){ return null } };
-    const rUQ = await readJSONCloud("study/user-question-states.json");
+    const rUQ = await readJSONStrict("study/user-question-states.json");
     if(Array.isArray(rUQ)){
       rUQ.forEach(r => {
         if(!r || !r.id) return;
@@ -5778,22 +5929,22 @@ async function syncDownload(manual){
         if(JSON.stringify(m) !== JSON.stringify(st.userQuestionStates[r.id])){ st.userQuestionStates[r.id] = m; studyChanged = true }
       });
     }
-    const rCols = await readJSONCloud("study/collections.json");
+    const rCols = await readJSONStrict("study/collections.json");
     if(Array.isArray(rCols)){ const r = studyMergeCollections(st.collections, rCols); if(r.changed){ st.collections = r.list; studyChanged = true } }
-    const rItems = await readJSONCloud("study/collection-items.json");
+    const rItems = await readJSONStrict("study/collection-items.json");
     if(Array.isArray(rItems)){ const r = studyMergeItems(st.collectionItems, rItems); if(r.changed){ st.collectionItems = r.items; studyChanged = true } }
-    const rRS = await readJSONCloud("study/review-states.json");
-    const rRE = await readJSONCloud("study/review-events.json");
+    const rRS = await readJSONStrict("study/review-states.json");
+    const rRE = await readJSONStrict("study/review-events.json");
     if(Array.isArray(rRS) || Array.isArray(rRE)){
       const r = studyMergeReview(st.reviewStates, st.reviewEvents, Array.isArray(rRS) ? rRS : [], Array.isArray(rRE) ? rRE : []);
       if(r.changed){ st.reviewStates = r.states; st.reviewEvents = r.events; studyChanged = true }
     }
-    const rPlan = await readJSONCloud("study/daily-plan.json");
+    const rPlan = await readJSONStrict("study/daily-plan.json");
     if(rPlan && typeof rPlan === "object"){
       const mergedPlan = studyMergePlan(st.dailyPlan || defaultDailyPlan(), rPlan);
       if((mergedPlan.updatedAt || "") !== ((st.dailyPlan || {}).updatedAt || "")){ st.dailyPlan = mergedPlan; studyChanged = true }
     }
-    const rDaily = await readJSONCloud("study/daily-records.json");
+    const rDaily = await readJSONStrict("study/daily-records.json");
     if(Array.isArray(rDaily)){
       rDaily.forEach(r => {
         if(!r || !r.date) return;
@@ -5801,41 +5952,62 @@ async function syncDownload(manual){
         if(JSON.stringify(m) !== JSON.stringify(st.dailyRecords[r.date])){ st.dailyRecords[r.date] = m; studyChanged = true }
       });
     }
-    // 1.6.0 扩展数据合并
+    // 1.6 扩展数据合并
     let v16Changed = false;
-    const rMerges = await readJSONCloud("study/question-merges.json");
+    const rMerges = await readJSONStrict("study/question-merges.json");
     if(Array.isArray(rMerges)){ const r = v16MergeMergesWeb(DB.questionMerges || {}, rMerges); if(r.changed){ DB.questionMerges = r.map; v16Changed = true } }
     if(!DB.knowledge) DB.knowledge = { knowledgeSchemaVersion:1, points:[], links:{} };
-    const rKps = await readJSONCloud("study/knowledge-points.json");
+    const rKps = await readJSONStrict("study/knowledge-points.json");
     if(Array.isArray(rKps)){ const r = v16MergeKnowledgeWeb(DB.knowledge, { points:rKps, links:{} }); if(r.changed){ DB.knowledge = r.data; v16Changed = true } }
-    const rKLinks = await readJSONCloud("study/question-knowledge.json");
+    const rKLinks = await readJSONStrict("study/question-knowledge.json");
     if(Array.isArray(rKLinks)){
       const links = {}; rKLinks.forEach(l => { if(l && l.questionRef) links[l.questionRef] = l });
       const r = v16MergeKnowledgeWeb(DB.knowledge, { points:[], links:links });
       if(r.changed){ DB.knowledge = r.data; v16Changed = true }
     }
-    const rAnalyses = await readJSONCloud("study/ai-analyses.json");
+    const rAnalyses = await readJSONStrict("study/ai-analyses.json");
     if(Array.isArray(rAnalyses)){ const r = v16MergeAnalysesWeb(DB.aiAnalyses || [], rAnalyses); if(r.changed){ DB.aiAnalyses = r.items; v16Changed = true } }
-    const rExam = await readJSONCloud("study/exam-plans.json");
+    const rExam = await readJSONStrict("study/exam-plans.json");
     if(rExam && typeof rExam === "object"){ const r = v16MergeExamPlansWeb(DB.examPlans || {}, rExam); if(r.changed){ DB.examPlans = r.data; v16Changed = true } }
-    const rNotify = await readJSONCloud("study/notifications.json");
+    const rNotify = await readJSONStrict("study/notifications.json");
     if(rNotify && typeof rNotify === "object" && ((Date.parse(rNotify.updatedAt)||0) > (Date.parse((DB.notifications||{}).updatedAt)||0))){ DB.notifications = rNotify; v16Changed = true }
     if(!DB.assets) DB.assets = { assetSchemaVersion:1, items:[] };
-    const rAssetIdx = await readJSONCloud("assets/index.json");
+    const rAssetIdx = await readJSONStrict("assets/index.json");
     if(rAssetIdx && typeof rAssetIdx === "object"){
       const r = v16MergeAssetsWeb(DB.assets, rAssetIdx);
       if(r.changed){ DB.assets = r.index; v16Changed = true }
       for(const meta of (DB.assets.items || [])){
         if(!meta || !meta.assetId || ASSET_MEM[meta.assetId]) continue;
-        const f = await readJSONCloud("assets/files/" + meta.assetId + ".json");
-        if(f && f.dataUrl){ ASSET_MEM[meta.assetId] = f.dataUrl; try{ await idbPut("assets", { assetId:meta.assetId, dataUrl:f.dataUrl }) }catch(e){}; v16Changed = true }
+        const fr = await readCloud("assets/files/" + meta.assetId + ".json");
+        if(fr.error || fr.missing || !fr.value) continue;
+        const f = fr.value;
+        if(f && f.dataUrl){
+          try{
+            const bytes = dataUrlToBytesWeb(f.dataUrl);
+            if(meta.sha256 && sha256HexBytesWeb(bytes) !== meta.sha256){
+              warnings.push("远端资源校验失败，已跳过：" + meta.assetId); continue;
+            }
+            ASSET_MEM[meta.assetId] = f.dataUrl;
+            try{ await idbPut("assets", { assetId:meta.assetId, dataUrl:f.dataUrl }) }catch(e){}
+            v16Changed = true;
+          }catch(e){ warnings.push("远端资源解码失败，已跳过：" + meta.assetId); }
+        }
       }
     }
-    if(addedP || addedW || studyChanged || v16Changed) saveDB(true);
+    if(addedP || updatedP || addedW || updatedW || addedR || studyChanged || v16Changed) saveDB(true);
     if(v16Changed) try{ refreshActivePlanStatusesWeb() }catch(e){}
-    if(manual) toast(cloudLabel() + " 合并完成：新增 " + addedP + " 套试卷 / " + addedW + " 条错题" + (studyChanged ? " / 学习数据已合并" : "") + (v16Changed ? " / 扩展数据已合并" : ""), "ok");
-    return { addedP:addedP, addedW:addedW, studyChanged:studyChanged, v16Changed:v16Changed };
-  }catch(e){ if(manual) toast(cloudLabel() + " 下载失败：" + e.message, "bad", 5200); return null; }
+    const msg = cloudLabel() + " 合并完成：新增 " + addedP + " 套试卷" + (updatedP ? "（更新 " + updatedP + " 套）" : "") +
+      " / 新增 " + addedW + " 条错题" + (updatedW ? "（更新 " + updatedW + " 条）" : "") +
+      (addedR ? " / " + addedR + " 条记录" : "") +
+      (studyChanged ? " / 学习数据已合并" : "") + (v16Changed ? " / 扩展数据已合并" : "") +
+      (warnings.length ? "；⚠️ " + warnings.slice(0, 3).join("；") : "");
+    if(manual) toast(msg, warnings.length ? "warn" : "ok", 5200);
+    return { addedP:addedP + updatedP, addedW:addedW + updatedW, addedR:addedR, studyChanged:studyChanged, v16Changed:v16Changed, warnings:warnings };
+  }catch(e){
+    try{ Object.keys(DB).forEach(k => { delete DB[k] }); Object.assign(DB, rollback); }catch(_){}
+    if(manual) toast(cloudLabel() + " 下载失败（本地数据已回滚）：" + e.message, "bad", 5200);
+    return null;
+  }
 }
 async function syncTest(){
   const m = cloudMode();
@@ -5862,10 +6034,11 @@ async function syncTest(){
     const payload = JSON.stringify({ t:new Date().toISOString(), from:"zhiyue-tiku" });
     await Cloud.write(probe, payload);
     const back = await Cloud.read(probe);
-    steps.push(back === payload ? "② 写入并读回一致（读写权限正常）" : "② 写入成功，但读回内容不一致（云盘同步占用中，稍后重试）");
-    steps.push("③ 结论：可以正常上传与合并下载。");
+    const same = back === payload;
+    steps.push(same ? "② 写入并读回一致（读写权限正常）" : "② 写入成功，但读回内容不一致（云盘同步占用中，稍后重试）");
+    steps.push(same ? "③ 结论：可以正常上传与合并下载。" : "③ 结论：读写未通过校验，请检查云盘权限或稍后重试。");
     cloudReport(steps.join("\n"));
-    return true;
+    return same;
   }catch(e){
     steps.push("② 写入失败：" + e.message);
     steps.push("③ 结论：读写未打通，请检查是否把文件夹授权给了 iCloud 云盘目录。");
@@ -5983,10 +6156,10 @@ async function aiStream(messages, onDelta){
   await readSSE(res, data => { try{ const j = JSON.parse(data); const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if(d) onDelta(d); }catch(e){} });
 }
 /* ===== AI 对话持久化：同一道题再次打开可接着聊 ===== */
-const AI_CHAT_KEEP = 60, AI_CHAT_MAX_MSGS = 40;
-function aiChatKey(q){
+/* 1.6.1：不在静默裁剪会话 / 消息；会话 key 带 paperId 避免跨卷同题号串线（A49 / A50 / #020 / #021） */
+function aiChatKey(q, paperId){
   const flat = String((q && q.question) || "").replace(/<[^>]+>/g," ").replace(/\s+/g,"").slice(0,40);
-  return String((q && q.id) || "") + "|" + flat;
+  return (paperId ? String(paperId) + ":" : "") + String((q && q.id) || "") + "|" + flat;
 }
 function aiChatStore(){
   if(!DB.chats || typeof DB.chats !== "object" || Array.isArray(DB.chats)) DB.chats = {};
@@ -5997,19 +6170,17 @@ function aiChatSave(key, msgs){
   const clean = (msgs || []).filter(m => m && (m.role === "user" || m.role === "assistant") && m.content)
     .map(m => ({ role:m.role, content:String(m.content) }));
   if(!clean.length){ delete st[key]; saveDB(); return }
-  st[key] = { at: Date.now(), msgs: clean.slice(-AI_CHAT_MAX_MSGS) };
-  const keys = Object.keys(st);
-  if(keys.length > AI_CHAT_KEEP){
-    keys.sort((a,b) => (st[a].at || 0) - (st[b].at || 0));
-    keys.slice(0, keys.length - AI_CHAT_KEEP).forEach(k => { delete st[k] });
-  }
+  st[key] = { at: Date.now(), msgs: clean };
   saveDB();
 }
 function aiChatClear(key){ delete aiChatStore()[key]; saveDB(true) }
 
 function openAIChat(q, ctx){
-  const ckey = aiChatKey(q);
-  const saved = aiChatStore()[ckey];
+  const ckey = aiChatKey(q, ctx && ctx.paperId);
+  let saved = aiChatStore()[ckey];
+  // 兼容旧 key（无 paperId）
+  if(!saved){ const legacyKey = aiChatKey(q); if(aiChatStore()[legacyKey]) { saved = aiChatStore()[legacyKey]; } }
+  const saveKey = ckey;
   const history = (saved && Array.isArray(saved.msgs)) ? saved.msgs.filter(m => m && (m.role === "user" || m.role === "assistant") && m.content) : [];
   const rounds = history.filter(m => m.role === "user").length;
   const sys = (cfg("ai.system") || "你是一位耐心的老师。") + "\n\n当前题目：\n" + aiQuestionBlock(q, ctx);
@@ -6031,29 +6202,29 @@ function openAIChat(q, ctx){
   let busy = false;
   const ask = async (text) => {
     if(busy) return; busy = true; send.disabled = true;
-    msgs.push({ role:"user", content:text }); bubble("me", text); aiChatSave(ckey, msgs);
+    msgs.push({ role:"user", content:text }); bubble("me", text); aiChatSave(saveKey, msgs);
     const ab = bubble("ai", "…"); let acc = "";
     try{
       await aiStream(msgs, d => { acc += d; ab.textContent = acc; log.scrollTop = log.scrollHeight; });
       if(!acc) ab.textContent = "（模型没有返回内容）";
-      else { msgs.push({ role:"assistant", content:acc }); aiChatSave(ckey, msgs); }
+      else { msgs.push({ role:"assistant", content:acc }); aiChatSave(saveKey, msgs); }
     }catch(e){ ab.textContent = "⚠️ " + e.message; }
     busy = false; send.disabled = false; inp.focus();
   };
   send.onclick = () => { const t = inp.value.trim(); if(!t) return; inp.value = ""; ask(t); };
   inp.onkeydown = e => { if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send.onclick(); } };
   const clr = document.getElementById("ai-clear");
-  if(clr) clr.onclick = () => { aiChatClear(ckey); log.innerHTML = ""; msgs.length = 1; bubble("sys", "已清空这道题的对话记录。"); };
+  if(clr) clr.onclick = () => { aiChatClear(saveKey); log.innerHTML = ""; msgs.length = 1; bubble("sys", "已清空这道题的对话记录。"); };
   setTimeout(() => inp.focus(), 60);
 }
 
 /* ===== AI 批改：填空题 / 大题 ===== */
 function aiGradeEligible(q, r){
   if(!q) return false;
-  if(q.type !== "fill" && q.type !== "short_answer") return false;
+  if(q.type !== "fill" && q.type !== "short_answer" && q.type !== "programming") return false;
   const g = (S() && S().grading) || {};
   if(q.type === "fill" && !g.aiFill) return false;
-  if(q.type === "short_answer" && !g.aiShort) return false;
+  if((q.type === "short_answer" || q.type === "programming") && !g.aiShort) return false;
   if(!r) return false;
   if(r.note === "未作答") return false;
   if(g.aiReviewMode !== "always" && r.correct === true) return false;
@@ -6109,10 +6280,14 @@ function parseAIVerdict(text, full){
   const t = String(text || "");
   const f = Number(full) || 5;
   let correct = null, score = null, reason = "";
-  const mc = t.match(/判\s*定\s*[:：]?\s*(正确|错误|对|错)/);
-  if(mc) correct = /正确|对/.test(mc[1]);
-  const ms = t.match(/得\s*分\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)/);
-  if(ms) score = Math.min(f, Math.max(0, parseFloat(ms[1])));
+  // 先匹配否定词，避免「判定：不对」被包含的「对」误判为正确（A51）。
+  const mc = t.match(/判\s*定\s*[:：]?\s*(不正确|不对|错误|错|正确|对|否|是)/);
+  if(mc) correct = !/^(不正确|不对|错误|错|否)/.test(mc[1]);
+  const ms = t.match(/得\s*分\s*[:：]?\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)/);
+  if(ms){
+    const n = parseFloat(ms[1]);
+    if(isFinite(n)) score = Math.min(f, Math.max(0, n));
+  }
   const mr = t.match(/理\s*由\s*[:：]?\s*([\s\S]+)/);
   if(mr) reason = mr[1].trim().split("\n")[0].replace(/^[：:\s]+/,"").slice(0, 80);
   if(!reason){
@@ -6718,12 +6893,8 @@ function v16MergeKnowledgeWeb(local, remote){
     const ll = out.links[ref];
     if(ll){
       const lu = Date.parse(ll.updatedAt) || 0; const ru = Date.parse(link.updatedAt) || 0;
+      // 同时间戳不合并（A46），避免把已删除关联加回来。
       if(ru > lu){ out.links[ref] = link; changed = true; }
-      else if(ru === lu){
-        const ids = (ll.knowledgePointIds || []).slice();
-        (link.knowledgePointIds || []).forEach(id => { if(!ids.includes(id)) ids.push(id); });
-        if(ids.length !== (ll.knowledgePointIds || []).length){ out.links[ref] = Object.assign({}, ll, { knowledgePointIds:ids }); changed = true; }
-      }
     } else { out.links[ref] = link; changed = true; }
   });
   return { data:out, changed };
@@ -6736,7 +6907,6 @@ function v16MergeAnalysesWeb(local, remote){
     if(i >= 0){ if((Date.parse(r.updatedAt)||0) > (Date.parse(out[i].updatedAt)||0)){ out[i] = r; changed = true; } }
     else { out.push(r); changed = true; }
   });
-  if(out.length > 1000) out.splice(0, out.length - 1000);
   return { items:out, changed };
 }
 function v16MergeExamPlansWeb(local, remote){
@@ -6760,7 +6930,11 @@ function v16MergeAssetsWeb(local, remote){
   (remote.items || []).forEach(rm => {
     if(!rm || !rm.assetId) return;
     const i = out.items.findIndex(m => m.assetId === rm.assetId);
-    if(i >= 0){ if(JSON.stringify(out.items[i]) !== JSON.stringify(rm)){ out.items[i] = rm; changed = true; } }
+    if(i >= 0){
+      const l = out.items[i];
+      const lc = Date.parse(l.createdAt) || 0, rc = Date.parse(rm.createdAt) || 0;
+      if(rc > lc && JSON.stringify(l) !== JSON.stringify(rm)){ out.items[i] = rm; changed = true; }
+    }
     else { out.items.push(rm); changed = true; }
   });
   return { index:out, changed };
@@ -7304,7 +7478,13 @@ function mergeDuplicateGroupWeb(group, keepRef){
       if(kp){ w.paperId = kp.paperId; w.question.id = kp.questionId; }
       if(keepPaper) w.paperTitle = keepPaper.title;
       if(keepQ) w.question = clone(keepQ);
+      // 去重键同步重算（A06），避免旧 key 永久失配。
+      w.key = wrongKey(w.question, w.paperId);
       w.updatedAt = now;
+    });
+    // AI 分析旧引用迁移（044）。
+    (DB.aiAnalyses || []).forEach(a => {
+      if(a && (a.questionRef === old || a.questionRef === oldRaw)){ a.questionRef = keep; a.updatedAt = now; }
     });
     // 每日记录
     Object.keys(DB.study.dailyRecords || {}).forEach(date => {
@@ -7381,8 +7561,8 @@ function parseQuestionTextWeb(rawText, opts){
     /^\s*[一二三四五六七八九十]+\s*[、.．]\s*(.*)$/,
     /^\s*【题目】\s*(.*)$/
   ];
-  const optRe = /^\s*[（(]?\s*([A-Ha-h])\s*[\)）]?\s*[\.、．:：]\s*(.+)$/;
-  const optLabelOnlyRe = /^\s*[（(]?\s*([A-Ha-h])\s*[\)）]?\s*[\.、．:：]\s*$/;
+  const optRe = /^\s*[（(]?\s*([A-Za-z])\s*[\)）]?\s*[\.、．:：]\s*(.+)$/;
+  const optLabelOnlyRe = /^\s*[（(]?\s*([A-Za-z])\s*[\)）]?\s*[\.、．:：]\s*$/;
   const pushDraft = () => {
     if(!cur) return;
     cur.question = cur.question.trim(); cur.explanation = cur.explanation.trim(); cur.answer = cur.answer.trim();
@@ -7395,6 +7575,8 @@ function parseQuestionTextWeb(rawText, opts){
   for(const lineRaw of lines){
     paragraphIndex++;
     const line = lineRaw.trim();
+    // 保留行首缩进（代码题 / 程序输出缩进，A61），仅去行尾空白。
+    const contentLine = lineRaw.replace(/\s+$/, "");
     if(!line) continue;
     if(line.length <= 12 && line.includes("第") && line.includes("页") && line.includes("/")) continue;
     let matched = null;
@@ -7430,24 +7612,32 @@ function parseQuestionTextWeb(rawText, opts){
     const om = optRe.exec(line);
     if(om){
       if(!cur) cur = { draftId:"draft-" + uid("d"), sourceFileId, sourcePage, sourceSheet:"", sourceParagraph: base !== undefined && base !== null ? base + paragraphIndex : paragraphIndex, type:"single", question:"", options:[], answer:"", explanation:"", score:5, tags:[], assetIds:[], confidence:0.9, warnings:[] };
-      cur.options.push(om[2].trim()); if(cur.options.length > 8) cur.options.pop();
-      mode = "option"; if(cur.options.length === 1) cur.type = "single";
+      // 按原始字母定位选项（A24 / A64）：支持 A-Z、保留原顺序，溢出占位在推断前清理。
+      const oi = om[1].toUpperCase().charCodeAt(0) - 65;
+      if(oi >= 0 && oi < 26){
+        while(cur.options.length <= oi) cur.options.push("");
+        if(cur.options[oi]) cur.options[oi] += "\n" + om[2].trim();
+        else cur.options[oi] = om[2].trim();
+      }
+      mode = "option"; if(cur.options.filter(Boolean).length === 1) cur.type = "single";
       continue;
     }
     if(!cur) continue;
-    if(mode === "stem") cur.question += (cur.question ? "\n" : "") + line;
-    else if(mode === "option"){ if(cur.options.length) cur.options[cur.options.length-1] += " " + line; }
+    if(mode === "stem") cur.question += (cur.question ? "\n" : "") + contentLine;
+    else if(mode === "option"){ let li = cur.options.length - 1; while(li >= 0 && !cur.options[li]) li--; if(li >= 0) cur.options[li] += " " + line; }
     else if(mode === "answer") cur.answer += " " + line;
-    else if(mode === "explanation") cur.explanation += (cur.explanation ? "\n" : "") + line;
+    else if(mode === "explanation") cur.explanation += (cur.explanation ? "\n" : "") + contentLine;
     else if(mode === "tags") splitListWeb(line).forEach(t => { if(!cur.tags.includes(t)) cur.tags.push(t); });
-    else cur.question += "\n" + line;
+    else cur.question += "\n" + contentLine;
   }
   pushDraft();
   drafts.forEach(d => {
+    while(d.options.length && !String(d.options[d.options.length-1] || "").trim()) d.options.pop();
     if(!d.options.length){
       const a = d.answer.trim(); const low = a.toLowerCase();
-      if(["对","错","正确","错误","true","false","t","f","√","×","a","b"].includes(low) && d.type === "single") d.type = "judge";
-      else if(a && Array.from(a).length <= 24 && !a.includes("。") && !a.includes("；") && !a.includes(";")) d.type = "fill";
+      const hasBlank = d.question.includes("___") || d.question.includes("____") || d.question.includes("（ ）") || d.question.includes("( )");
+      if(["对","错","正确","错误","true","false","t","f","√","×"].includes(low) && d.type === "single") d.type = "judge";
+      else if(a && hasBlank) d.type = "fill";
       else if(a) d.type = "short_answer";
     } else {
       const on = d.options.map(o => dedupNormalizeText(dedupStripOptPrefix(o)));
@@ -7479,6 +7669,8 @@ async function parseDocxBytesWeb(bytes, fileName){
   let doc;
   try{ doc = parseXmlWeb(bytesUtf8Web(docBytes)); }catch(e){ return { format:"DOCX", drafts:[], warnings:[], error:"DOCX 正文解析失败" } }
   const paragraphs = []; const embeds = [];
+  // 自动编号（A59）：按 numId + 层级维护计数器，把 Word 列表序号写回段落文本。
+  const numCounters = {};
   xmlLocalAll(doc, "p").forEach((pEl, pIdx) => {
     let text = "";
     const walk = el => {
@@ -7496,6 +7688,18 @@ async function parseDocxBytesWeb(bytes, fileName){
       });
     };
     walk(pEl);
+    const hasNum = xmlLocalAll(pEl, "numPr").length > 0;
+    if(hasNum){
+      const numIdEl = xmlLocalAll(pEl, "numId")[0];
+      const ilvlEl = xmlLocalAll(pEl, "ilvl")[0];
+      const numId = (numIdEl && (numIdEl.getAttribute("w:val") || numIdEl.getAttribute("val"))) || "1";
+      const lvl = Math.max(0, parseInt((ilvlEl && (ilvlEl.getAttribute("w:val") || ilvlEl.getAttribute("val"))) || "0", 10) || 0);
+      const key = numId + "-" + lvl;
+      Object.keys(numCounters).forEach(k => { if(k.startsWith(numId + "-") && (+k.split("-").pop() || 0) > lvl) numCounters[k] = 0; });
+      const n = (numCounters[key] || 0) + 1; numCounters[key] = n;
+      const marker = lvl === 0 ? (n + ". ") : ("(" + n + ") ");
+      text = "  ".repeat(lvl) + marker + text;
+    }
     paragraphs.push(text);
   });
   const text = paragraphs.join("\n");
@@ -7517,7 +7721,7 @@ async function parseDocxBytesWeb(bytes, fileName){
     const key = emb.paragraph + "|" + norm; if(seen.has(key)) return; seen.add(key);
     const data = lower[norm]; if(!data || !data.length) return;
     const ext = (norm.split(".").pop() || "").toLowerCase();
-    const mime = ext === "png" ? "image/png" : (ext === "gif" ? "image/gif" : (ext === "webp" ? "image/webp" : "image/jpeg"));
+    const mime = ext === "png" ? "image/png" : (ext === "gif" ? "image/gif" : (ext === "webp" ? "image/webp" : (ext === "svg" ? "image/svg+xml" : ((ext === "jpg" || ext === "jpeg") ? "image/jpeg" : "application/octet-stream"))));
     const pLine = emb.paragraph + 1; let targetIdx = 0; let found = false;
     drafts.forEach((d, i) => { if((d.sourceParagraph || 0) <= pLine){ targetIdx = i; found = true; } });
     if(!drafts.length) return;
@@ -7525,6 +7729,8 @@ async function parseDocxBytesWeb(bytes, fileName){
     pendingImages.push({ draftIndex:targetIdx, bytes:data, mimeType:mime, name:norm.split("/").pop() });
   });
   if(pendingImages.length) warnings.push("已提取 " + pendingImages.length + " 张文档图片，关联到相邻题目，请在预览中确认");
+  const badImgs = pendingImages.filter(x => x.mimeType === "image/jpeg" ? false : x.mimeType === "application/octet-stream").length;
+  if(badImgs > 0) warnings.push("有 " + badImgs + " 张矢量图（EMF/WMF 等）无法直接渲染，已保留资源但可能无法显示");
   return { format:"DOCX", drafts, warnings, pendingImages, error: drafts.length ? null : "没有从 DOCX 中识别出题目：请确认题目带明确题号与选项，或改用粘贴导入" };
 }
 async function parseXlsxBytesWeb(bytes){
@@ -8184,12 +8390,34 @@ function analysisUserPromptWeb(q, userAnswer, correctAnswer, historySummary, kpN
   if(kpNames && kpNames.length) lines.push("【已知知识点】" + kpNames.join("、"));
   return lines.join("\n");
 }
+function extractJSONObjectWeb(raw){
+  const text = String(raw || "");
+  let start = -1, depth = 0, inStr = false, esc = false;
+  for(let i=0;i<text.length;i++){
+    const ch = text[i];
+    if(inStr){
+      if(esc) esc = false;
+      else if(ch === "\\") esc = true;
+      else if(ch === '"') inStr = false;
+      continue;
+    }
+    if(ch === '"'){ inStr = true; continue; }
+    if(start < 0){ if(ch === "{"){ start = i; depth = 1; } }
+    else if(ch === "{") depth++;
+    else if(ch === "}"){
+      depth--;
+      if(depth === 0){
+        const sub = text.slice(start, i + 1);
+        try{ const o = JSON.parse(sub); if(o && typeof o === "object") return o; }catch(e){}
+        start = -1;
+      }
+    }
+  }
+  return null;
+}
 function parseAnalysisResponseWeb(raw){
-  const text = String(raw || "").trim();
-  const a = text.indexOf("{"); const b = text.lastIndexOf("}");
-  if(a < 0 || b <= a) return null;
-  let obj;
-  try{ obj = JSON.parse(text.slice(a, b + 1)); }catch(e){ return null; }
+  const obj = extractJSONObjectWeb(raw);
+  if(!obj) return null;
   const body = (obj && obj.analysis && typeof obj.analysis === "object") ? obj.analysis : obj;
   const rawType = body.errorType || body.error_type || "unknown";
   const clean = (s, max) => { let t = (s === undefined || s === null) ? "" : String(s); if(t.length > max) t = t.slice(0, max); return t; };
@@ -8224,7 +8452,6 @@ async function analyzeWrongWeb(questionRef, question, userAnswer, attemptId, for
     model:model, promptVersion:1, questionHash:questionHashWeb(q), questionSnapshot:clone(q), createdAt:t, updatedAt:t, userCorrectedType:"" };
   DB.aiAnalyses = (DB.aiAnalyses || []).filter(x => analysisCacheKeyWeb(x.questionRef, x.questionSnapshot || q, x.userAnswer) !== analysisCacheKeyWeb(ref, q, ua));
   DB.aiAnalyses.push(a);
-  if(DB.aiAnalyses.length > 500) DB.aiAnalyses.splice(0, DB.aiAnalyses.length - 500);
   saveDB(true);
   return a;
 }
@@ -8366,7 +8593,6 @@ function mergeRemoteIntoLocalDBWeb(remote){
   });
   if(recAdded){
     DB.records.sort((a,b) => (Date.parse(b.endTime || b.endAt) || 0) - (Date.parse(a.endTime || a.endAt) || 0));
-    if(DB.records.length > 60) DB.records = DB.records.slice(0, 60);
   }
   Object.keys(remote.chats || {}).forEach(k => {
     const r = remote.chats[k]; if(!r) return;
@@ -9224,8 +9450,8 @@ ROUTES.notify = function(){
     const parts = el.dataset.nwd.split(":"); const i = +parts[0], d = +parts[1];
     const r = DB.notifications.rules[i]; let w = (r.weekdays || []).slice();
     if(w.includes(d)) w = w.filter(x => x !== d); else w.push(d);
-    if(!w.length) w = [1,2,3,4,5,6,7];
-    r.weekdays = w.sort(); DB.notifications.updatedAt = isoNow(); saveDB(true); ROUTES.notify();
+    // 允许取消全部星期（显式空数组 = 该提醒不触发），不再强制回落全周（023 / 025）。
+    r.weekdays = w.sort((a,b) => a - b); DB.notifications.updatedAt = isoNow(); saveDB(true); ROUTES.notify();
   });
   const inst = document.getElementById("nt-install"); if(inst) inst.onclick = async () => {
     if(!INSTALL_PROMPT){ toast("请使用浏览器菜单的「安装应用 / 添加到主屏幕」","warn"); return; }

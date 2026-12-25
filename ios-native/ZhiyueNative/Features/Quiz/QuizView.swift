@@ -5,6 +5,7 @@
 //  视图只排版与绑定：会话、答案、计时、存档、AI 复核与交卷都在 QuizViewModel 里。
 //
 
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -15,6 +16,7 @@ struct QuizView: View {
     let source: PracticeSource?
 
     @Environment(AppStore.self) private var store
+    @Environment(\.windowID) private var windowID
     @Environment(\.dismiss) private var dismiss
     /// 视图模型要拿 store 才能建：环境值在 body 之后才有，只能进页时创建。
     @State private var vm: QuizViewModel?
@@ -35,7 +37,8 @@ struct QuizView: View {
         }
         .onAppear {
             if vm == nil {
-                let model = QuizViewModel(paper: paper, mode: mode, store: store, source: source)
+                let model = QuizViewModel(paper: paper, mode: mode, store: store, source: source,
+                                          windowID: windowID)
                 model.requestExit = { dismiss() }
                 vm = model
             }
@@ -64,6 +67,8 @@ private struct QuizStage: View {
     /// 外接键盘：在选择题上下键移动焦点、空格选中（输入文字时不拦截）。
     @State private var keyFocus = 0
     @FocusState private var choiceFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showCameraDenied = false
 
     var body: some View {
         Group {
@@ -78,21 +83,13 @@ private struct QuizStage: View {
             }
         }
         .sheet(isPresented: $vm.showNav) { navSheet }
-        .alert("确认交卷？", isPresented: $vm.showSubmitAlert) {
-            Button("交卷") { vm.submit() }
-            Button("继续作答", role: .cancel) {}
+        .alert("数据已更新", isPresented: $vm.showDataChangedAlert) {
+            Button("返回") { dismiss() }
         } message: {
-            Text("还有 " + String(vm.unansweredCount) + " 题未作答。")
+            Text("题库或学习数据已在其他窗口被恢复 / 同步更新，本页持有的旧题目快照已失效，请返回后重新进入。")
         }
-        .alert("发现未完成的作答", isPresented: $vm.showResumeAlert) {
-            Button("继续作答") { vm.resumeSaved() }
-            Button("重新开始", role: .destructive) { vm.restartFresh() }
-            Button("返回", role: .cancel) {
-                vm.cancelResume()
-                dismiss()
-            }
-        } message: {
-            Text("这套卷子上次保存过作答进度：可以继续作答，或清除进度重新开始。")
+        .onChange(of: scenePhase) { _, phase in
+            vm.handleScenePhase(phase)
         }
     }
 
@@ -136,10 +133,15 @@ private struct QuizStage: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             Spacer()
+            if vm.submitting && vm.reviewTotal > 0 {
+                Text("AI 复核 " + String(vm.reviewDone) + "/" + String(vm.reviewTotal))
+                    .font(.caption2).foregroundColor(.secondary)
+            }
             // 计时文字单独成 View：每秒只刷新这一小块，题干 / 选项 / 解析不跟着重算。
             QuizTimerText(vm: vm)
             if vm.showNavButton {
                 GlassIconButton(system: "square.grid.3x3") { vm.showNav = true }
+                    .accessibilityLabel("题号")
             }
             // 交卷进行中再存进度没意义：藏起来给「跳过 AI」腾地方，窄屏上不挤。
             if !vm.submitting {
@@ -156,6 +158,12 @@ private struct QuizStage: View {
         .glassBar(16)
         .padding(.horizontal, 12)
         .padding(.top, 6)
+        .alert("确认交卷？", isPresented: $vm.showSubmitAlert) {
+            Button("交卷") { vm.submit() }
+            Button("继续作答", role: .cancel) {}
+        } message: {
+            Text("还有 " + String(vm.unansweredCount) + " 题未作答。")
+        }
     }
 
     private var footer: some View {
@@ -179,6 +187,16 @@ private struct QuizStage: View {
         .padding(.vertical, 8)
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
+        .alert("发现未完成的作答", isPresented: $vm.showResumeAlert) {
+            Button("继续作答") { vm.resumeSaved() }
+            Button("重新开始", role: .destructive) { vm.restartFresh() }
+            Button("返回", role: .cancel) {
+                vm.cancelResume()
+                dismiss()
+            }
+        } message: {
+            Text("这套卷子上次保存过作答进度：可以继续作答，或清除进度重新开始。")
+        }
     }
 
     // MARK: - 题卡
@@ -260,7 +278,8 @@ private struct QuizStage: View {
                     }
                 }
             case .programming:
-                CodeAnswerView(code: vm.answerBinding(q), locked: vm.revealed.contains(q.id),
+                CodeAnswerView(code: vm.answerBinding(q),
+                               locked: vm.revealed.contains(q.id) || vm.submitting || vm.dataChanged,
                                stdin: vm.runInputBinding(q))
                     // 换题时重建：上一题的运行结果与「运行输入」展开状态不该带过来。
                     .id(q.id)
@@ -288,6 +307,8 @@ private struct QuizStage: View {
         // 卡片至少铺满滚动可视区：底部一直顶到屏幕边，不再露出页面底色
         .frame(minHeight: minHeight, alignment: .top)
         .glassCard(14)
+        // 提交 / 批阅窗口内统一锁定本题所有作答控件（026）。
+        .disabled(vm.submitting || vm.dataChanged)
     }
 
     private func choiceKeyboard<Content: View>(_ content: Content, count: Int, q: Question) -> some View {
@@ -339,7 +360,7 @@ private struct QuizStage: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(GlassCTAStyle(prominent: false))
-        .disabled(vm.aiBusy.contains(q.id))
+        .disabled(vm.aiBusy.contains(q.id) || vm.submitting)
     }
 
     private func feedbackCard(_ q: Question) -> some View {
@@ -407,10 +428,10 @@ private struct QuizStage: View {
     private func photoAnswerRow(_ q: Question) -> some View {
         HStack(spacing: 8) {
             if CameraPicker.isAvailable {
-                GlassSmallButton(title: "拍照答题", icon: "camera") { showCamera = true }
+                GlassSmallButton(title: "拍照答题", icon: "camera") { requestCamera() }
             }
             GlassSmallButton(title: "从相册选择", icon: "photo") { showAlbum = true }
-            if vm.ocrBusyId == q.id {
+            if vm.ocrBusyIds.contains(q.id) {
                 ProgressView().controlSize(.small)
                 Text("识别中…").font(.caption2).foregroundColor(.secondary)
             }
@@ -424,6 +445,16 @@ private struct QuizStage: View {
                     pendingQuestion = q
                 }
             }
+        }
+        .alert("需要相机权限", isPresented: $showCameraDenied) {
+            Button("前往设置") {
+                if let u = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(u)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("相机权限已关闭或受限，请在系统设置里允许智阅题库使用相机。")
         }
         .photosPicker(isPresented: $showAlbum, selection: $albumItem, matching: .images)
         .onChange(of: albumItem) { _, item in
@@ -447,6 +478,21 @@ private struct QuizStage: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("识别在本机离线完成。公式里的根号、分式、上下标这类符号可能认不准，可以只存照片对照。")
+        }
+    }
+
+    private func requestCamera() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            showCamera = true
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { ok in
+                Task { @MainActor in
+                    if ok { showCamera = true } else { showCameraDenied = true }
+                }
+            }
+        default:
+            showCameraDenied = true
         }
     }
 

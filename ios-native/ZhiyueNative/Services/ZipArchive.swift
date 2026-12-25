@@ -112,6 +112,12 @@ enum ZipArchive {
         return !parts.contains { $0 == ".." || $0 == "." || $0.isEmpty }
     }
 
+    /// 解压安全上限（A03）：条目数、单文件大小、总解压大小与压缩比，防压缩炸弹 / 磁盘内存耗尽。
+    static let maxEntries = 5000
+    static let maxEntryBytes = 64 * 1024 * 1024
+    static let maxTotalBytes = 512 * 1024 * 1024
+    static let maxRatio = 1000
+
     static func read(_ data: Data) throws -> [ZipEntry] {
         guard data.count >= 22 else { throw ZipError.invalidArchive("文件过短") }
         let bytes = [UInt8](data)
@@ -132,8 +138,12 @@ enum ZipArchive {
         guard cdOffset >= 0, cdSize >= 0, cdOffset + cdSize <= data.count else {
             throw ZipError.invalidArchive("目录偏移越界")
         }
+        guard total >= 0, total <= maxEntries else {
+            throw ZipError.invalidArchive("条目数量超出安全上限（" + String(total) + "）")
+        }
         var pos = cdOffset
         var out: [ZipEntry] = []
+        var totalUncompressed = 0
         for _ in 0..<total {
             guard pos + 46 <= data.count, readU32(data, pos) == 0x02014b50 else {
                 throw ZipError.invalidArchive("中央目录项损坏")
@@ -142,6 +152,12 @@ enum ZipArchive {
             let crc = readU32(data, pos + 16)
             let compSize = Int(readU32(data, pos + 20))
             let uncompSize = Int(readU32(data, pos + 24))
+            guard uncompSize >= 0, uncompSize <= maxEntryBytes else {
+                throw ZipError.invalidArchive("单个文件解压后过大：" + String(uncompSize) + " 字节")
+            }
+            guard compSize >= 0, compSize <= data.count else {
+                throw ZipError.invalidArchive("压缩数据大小异常")
+            }
             let nameLen = Int(readU16(data, pos + 28))
             let extraLen = Int(readU16(data, pos + 30))
             let commentLen = Int(readU16(data, pos + 32))
@@ -164,12 +180,22 @@ enum ZipArchive {
             if method == 0 {
                 raw = comp
             } else if method == 8 {
+                guard compSize == 0 || uncompSize <= compSize * maxRatio + 1024 * 1024 else {
+                    throw ZipError.invalidArchive("压缩比异常（疑似压缩炸弹）：" + name)
+                }
                 guard let inf = inflateRaw(comp, expected: uncompSize) else {
                     throw ZipError.unsupported("无法解压：" + name)
                 }
                 raw = inf
             } else {
                 throw ZipError.unsupported("压缩方式 " + String(method) + "：" + name)
+            }
+            guard raw.count == uncompSize else {
+                throw ZipError.invalidArchive("解压后大小与声明不一致：" + name)
+            }
+            totalUncompressed += raw.count
+            guard totalUncompressed <= maxTotalBytes else {
+                throw ZipError.invalidArchive("解压总量超出安全上限")
             }
             if !raw.isEmpty || crc != 0 {
                 guard HashUtil.crc32(raw) == crc else { throw ZipError.invalidArchive("CRC 校验失败：" + name) }
@@ -184,6 +210,7 @@ enum ZipArchive {
     private static func inflateRaw(_ data: Data, expected: Int) -> Data? {
         #if canImport(Compression)
         if expected == 0 { return Data() }
+        if expected > maxEntryBytes { return nil }
         var capacity = max(expected, 1)
         for _ in 0..<6 {
             var dst = [UInt8](repeating: 0, count: capacity)

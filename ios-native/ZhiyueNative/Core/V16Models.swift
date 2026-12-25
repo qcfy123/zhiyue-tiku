@@ -29,12 +29,22 @@ struct QuestionMerge: Codable, Hashable, Sendable {
 }
 
 enum RefMerge {
-    /// 沿合并映射解析引用；最多 10 次防环。
+    /// 沿合并映射解析引用；显式环检测：遇到环时取环上字典序最小的引用，保证多端结果一致。
     static func resolve(_ ref: String, _ map: [String: QuestionMerge]) -> String {
         var cur = ref
+        var path: [String] = []
         var seen = Set<String>()
-        for _ in 0..<10 {
-            guard let next = map[cur]?.newQuestionRef, !next.isEmpty, !seen.contains(next) else { break }
+        var guardCount = 0
+        while guardCount < 64 {
+            guardCount += 1
+            guard let next = map[cur]?.newQuestionRef, !next.isEmpty else { break }
+            if seen.contains(next) {
+                // 环：cur → next 已在路径中，取环内字典序最小节点作为稳定规范引用。
+                let start = path.firstIndex(of: next) ?? 0
+                let cycle = path[start...] + [cur]
+                return cycle.min() ?? ref
+            }
+            path.append(cur)
             seen.insert(cur)
             cur = next
         }
@@ -516,8 +526,13 @@ struct NotificationRule: Codable, Identifiable, Hashable, Sendable {
         enabled = c.lenient("enabled", false)
         hour = min(23, max(0, c.lenientInt("hour", 20)))
         minute = min(59, max(0, c.lenientInt("minute", 0)))
-        let w = c.lenient("weekdays", [1, 2, 3, 4, 5, 6, 7])
-        weekdays = w.filter { (1...7).contains($0) }.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : w.filter { (1...7).contains($0) }
+        // 显式空数组（用户取消全部星期）必须保留；只有缺键时用默认全周。
+        if c.hasKey("weekdays") {
+            let w = c.lenient("weekdays", [Int]())
+            weekdays = Array(Set(w.filter { (1...7).contains($0) })).sorted()
+        } else {
+            weekdays = [1, 2, 3, 4, 5, 6, 7]
+        }
         title = c.lenient("title", "")
         body = c.lenient("body", "")
     }
@@ -562,7 +577,7 @@ struct NotificationPrefs: Codable, Hashable, Sendable {
 
 // MARK: - 备份配置
 
-struct BackupCfg: Codable, Hashable, Sendable {
+struct BackupCfg: Codable, Equatable, Hashable, Sendable {
     var autoEnabled = false
     var keepCount = 3
 
@@ -625,7 +640,7 @@ struct BackupManifest: Codable, Hashable, Sendable {
     var backupSchemaVersion: Int = 1
     var backupId: String = "backup-" + UUID().uuidString
     var createdAt: String = Clock.iso()
-    var appVersion: String = "1.6.0"
+    var appVersion: String = "1.6.1"
     var platform: String = "ios"
     var data: BackupManifestData = BackupManifestData()
     var assets: [BackupManifestAsset] = []
@@ -827,18 +842,32 @@ struct SmartGenerationSnapshot: Codable, Hashable, Sendable {
     var typeCounts: [String: Int]
     var difficultyCounts: [String: Int]
     var createdAt: String
+    /// 各来源实际命中候选数（014）。
+    var sourceCounts: [String: Int] = [:]
 
     init(candidateCount: Int = 0, selectedCount: Int = 0, typeCounts: [String: Int] = [:],
-         difficultyCounts: [String: Int] = [:], createdAt: String = Clock.iso()) {
+         difficultyCounts: [String: Int] = [:], createdAt: String = Clock.iso(),
+         sourceCounts: [String: Int] = [:]) {
         self.candidateCount = candidateCount
         self.selectedCount = selectedCount
         self.typeCounts = typeCounts
         self.difficultyCounts = difficultyCounts
         self.createdAt = createdAt
+        self.sourceCounts = sourceCounts
     }
 
     enum CodingKeys: String, CodingKey {
-        case candidateCount, selectedCount, typeCounts, difficultyCounts, createdAt
+        case candidateCount, selectedCount, typeCounts, difficultyCounts, createdAt, sourceCounts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        candidateCount = c.lenientInt("candidateCount", 0)
+        selectedCount = c.lenientInt("selectedCount", 0)
+        typeCounts = c.lenient("typeCounts", [String: Int]())
+        difficultyCounts = c.lenient("difficultyCounts", [String: Int]())
+        createdAt = c.lenient("createdAt", Clock.iso())
+        sourceCounts = c.lenient("sourceCounts", [String: Int]())
     }
 }
 

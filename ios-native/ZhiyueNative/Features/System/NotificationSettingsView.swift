@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// 本地通知设置：每日学习、到期复习、考试倒计时、计划未完成。
@@ -6,6 +7,8 @@ struct NotificationSettingsView: View {
     @Environment(AppStore.self) private var store
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
     @State private var note = ""
+    @State private var refreshing = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private let wdNames = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -22,12 +25,27 @@ struct NotificationSettingsView: View {
                                         let ok = await NotificationScheduler.requestAuthorization()
                                         authStatus = await NotificationScheduler.authorizationStatus()
                                         note = ok ? "已获得通知权限" : "未获得通知权限，仍可正常使用其他功能，可在系统设置中开启"
-                                        if ok { NotificationScheduler.refresh(store: store) }
+                                        if ok {
+                                            note = await NotificationScheduler.refreshNow(store: store)
+                                        } else {
+                                            await NotificationScheduler.refreshNow(store: store)
+                                        }
                                     }
                                 }
-                                GlassSmallButton(title: "立即刷新通知", icon: "arrow.clockwise") {
-                                    NotificationScheduler.refresh(store: store)
-                                    note = "已按当前计划与数据重新安排通知"
+                                GlassSmallButton(title: refreshing ? "刷新中…" : "立即刷新通知",
+                                                 icon: "arrow.clockwise", disabled: refreshing) {
+                                    Task { @MainActor in
+                                        refreshing = true
+                                        note = await NotificationScheduler.refreshNow(store: store)
+                                        refreshing = false
+                                    }
+                                }
+                                if authStatus == .denied {
+                                    GlassSmallButton(title: "前往系统设置", icon: "gearshape") {
+                                        if let u = URL(string: UIApplication.openSettingsURLString) {
+                                            UIApplication.shared.open(u)
+                                        }
+                                    }
                                 }
                             }
                             if !note.isEmpty {
@@ -48,6 +66,14 @@ struct NotificationSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             authStatus = await NotificationScheduler.authorizationStatus()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 从系统设置返回后重新读取授权状态（156）。
+            if phase == .active {
+                Task { @MainActor in
+                    authStatus = await NotificationScheduler.authorizationStatus()
+                }
+            }
         }
     }
 
@@ -93,11 +119,15 @@ struct NotificationSettingsView: View {
                             GlassChip(text: "周" + wdNames[d - 1], on: store.notifications.rules[i].weekdays.contains(d)) {
                                 var w = store.notifications.rules[i].weekdays
                                 if let idx = w.firstIndex(of: d) { w.remove(at: idx) } else { w.append(d) }
-                                if w.isEmpty { w = [1, 2, 3, 4, 5, 6, 7] }
+                                // 允许取消所有星期（显式空数组 = 不提醒），不再强制回落全周（023 / 025）。
                                 store.notifications.rules[i].weekdays = w.sorted()
                                 commit()
                             }
                         }
+                    }
+                    if store.notifications.rules[i].weekdays.isEmpty {
+                        Text("未选择星期：该提醒不会触发。")
+                            .font(.caption2).foregroundColor(.secondary)
                     }
                 }
             }

@@ -6,6 +6,8 @@ import FoundationXML
 struct XlsxSheet: Sendable {
     var name: String
     var rows: [[String]]
+    /// 超出安全行列上限被截断（防止稀疏表 OOM，A15）。
+    var truncated: Bool = false
 }
 
 /// XLSX 解析：多工作表、共享字符串、行内字符串、合并单元格左上值（首期支持 .xlsx）。
@@ -202,14 +204,18 @@ enum XlsxParser {
             let sp = XMLParser(data: sheetData)
             sp.delegate = sd
             _ = sp.parse()
-            let maxRow = (sd.cells.keys.max() ?? -1) + 1
-            var maxCol = 0
-            for (_, row) in sd.cells { maxCol = max(maxCol, (row.keys.max() ?? -1) + 1) }
+            let rawMaxRow = (sd.cells.keys.max() ?? -1) + 1
+            var rawMaxCol = 0
+            for (_, row) in sd.cells { rawMaxCol = max(rawMaxCol, (row.keys.max() ?? -1) + 1) }
+            // 稀疏表格防御：限制最大行列数与单元格总数，避免异常表格把内存撑爆（A15）。
+            let maxRow = min(rawMaxRow, 5000)
+            let maxCol = min(rawMaxCol, 200)
+            let truncated = maxRow != rawMaxRow || maxCol != rawMaxCol
             var rows: [[String]] = []
             for r in 0..<maxRow {
                 var row = [String](repeating: "", count: maxCol)
                 if let c = sd.cells[r] {
-                    for (col, v) in c where col < maxCol { row[col] = v }
+                    for (col, v) in c where col >= 0 && col < maxCol { row[col] = v }
                 }
                 rows.append(row)
             }
@@ -226,7 +232,7 @@ enum XlsxParser {
                     }
                 }
             }
-            out.append(XlsxSheet(name: s.name, rows: rows))
+            out.append(XlsxSheet(name: s.name, rows: rows, truncated: truncated))
         }
         if out.isEmpty { return ([], "XLSX 中没有可读取的工作表") }
         return (out, nil)
@@ -247,18 +253,35 @@ enum XlsxParser {
         "subject": ["subject", "科目", "学科"]
     ]
 
-    /// 根据表头自动猜测字段映射（target → 列名）；单字母 A-H 列作为选项列。
+    /// 列映射值：优先使用不依赖表头重名的列序号编码（@col:index），读取时兼容旧模板里的表头名。
+    static func columnKey(_ index: Int, _ header: String) -> String {
+        "@col:" + String(index) + ":" + header
+    }
+
+    static func resolveColumn(_ spec: String, headers: [String]) -> Int? {
+        if spec.hasPrefix("@col:") {
+            let rest = spec.dropFirst(5)
+            if let n = Int(String(rest.split(separator: ":", maxSplits: 1).first ?? "")) {
+                return n >= 0 && n < headers.count ? n : nil
+            }
+        }
+        let low = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return headers.firstIndex { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == low }
+    }
+
+    /// 根据表头自动猜测字段映射（target → 列标识）；单字母 A-Z 列作为选项列（A24 / 085）。
     static func defaultMapping(headers: [String]) -> [String: String] {
         var out: [String: String] = [:]
-        for h in headers {
-            let low = h.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for (idx, raw) in headers.enumerated() {
+            let h = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let low = h.lowercased()
             if low.isEmpty { continue }
-            if low.count == 1, let ch = low.first, ch.isLetter, "abcdefgh".contains(ch), out["option" + low.uppercased()] == nil {
-                out["option" + low.uppercased()] = h
+            if low.count == 1, let ch = low.first, ch.isLetter, ch.isASCII, out["option" + low.uppercased()] == nil {
+                out["option" + low.uppercased()] = columnKey(idx, h)
                 continue
             }
             for (field, names) in fieldAliases where out[field] == nil {
-                if names.contains(low) { out[field] = h; break }
+                if names.contains(low) { out[field] = columnKey(idx, h); break }
             }
         }
         return out
@@ -271,8 +294,8 @@ enum XlsxParser {
         var map = mapping
         if map.isEmpty { map = defaultMapping(headers: headers) }
         var colIndex: [String: Int] = [:]
-        for (field, header) in map {
-            if let i = headers.firstIndex(where: { $0.lowercased() == header.lowercased() }) { colIndex[field] = i }
+        for (field, spec) in map {
+            if let i = resolveColumn(spec, headers: headers) { colIndex[field] = i }
         }
         guard colIndex["question"] != nil else {
             return ([], ["表头映射里缺少「题目 / question」列，请手动指定"])
@@ -294,15 +317,20 @@ enum XlsxParser {
             if !optCell.isEmpty {
                 opts = QuestionTextParser.splitList(optCell).map { DedupCheck.stripOptionPrefix($0) }.filter { !$0.isEmpty }
             } else {
-                for ch in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+                for ch in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+                           "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"] {
                     let v = cell(row, "option" + ch)
                     if !v.isEmpty { opts.append(DedupCheck.stripOptionPrefix(v)) }
                 }
+                // 只保留连续到最后一个非空选项之外的空占位（避免 A、C 时中间空项造成答案错位）。
+                while opts.last == "" { opts.removeLast() }
             }
+            let scoreRaw = Double(cell(row, "score"))
+            let score = (scoreRaw?.isFinite == true && (scoreRaw ?? 0) > 0 && (scoreRaw ?? 0) <= 100_000) ? (scoreRaw ?? 5) : 5
             var d = ImportQuestionDraft(sourceFileId: sourceFileId, sourceSheet: sheet.name,
                                         sourceParagraph: r + 1, type: cell(row, "type"),
                                         question: stem, options: opts, answer: cell(row, "answer"),
-                                        explanation: cell(row, "explanation"), score: Double(cell(row, "score")) ?? 5,
+                                        explanation: cell(row, "explanation"), score: score,
                                         tags: QuestionTextParser.splitList(cell(row, "tags")), confidence: 0.9)
             if d.type.isEmpty {
                 d.type = opts.isEmpty ? "fill" : (DedupCheck.normalizedAnswerLetters(d.answer).count > 1 ? "multi" : "single")

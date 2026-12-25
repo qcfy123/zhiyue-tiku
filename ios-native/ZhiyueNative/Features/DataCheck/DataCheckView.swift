@@ -12,6 +12,8 @@ struct DataCheckView: View {
     @State private var hideFixed = true
     @State private var pendingMerge: DedupGroup?
     @State private var pendingDeleteFix = false
+    @State private var checkTask: Task<Void, Never>?
+    @State private var running = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,7 +24,13 @@ struct DataCheckView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text("正在检查…").font(.footnote).foregroundColor(.secondary)
-                }.padding(.vertical, 8)
+                    Spacer()
+                    GlassSmallButton(title: "取消", icon: "stop.circle", destructive: true) {
+                        checkTask?.cancel()
+                        busy = false
+                        message = "已取消检查"
+                    }
+                }.padding(.horizontal, 16).padding(.vertical, 8)
             }
             if !message.isEmpty {
                 Text(message).font(.footnote).foregroundColor(.secondary)
@@ -41,10 +49,11 @@ struct DataCheckView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                GlassSmallButton(title: "重新检查", icon: "arrow.clockwise", disabled: busy) { runAll() }
+                GlassSmallButton(title: "重新检查", icon: "arrow.clockwise", disabled: busy) { Task { await runAll() } }
             }
         }
-        .task { runAll() }
+        .task { await runAll() }
+        .onDisappear { checkTask?.cancel() }
         .confirmationDialog("合并这组重复题？", isPresented: Binding(get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } }),
                             titleVisibility: .visible) {
             Button("合并到保留题", role: .destructive) { doMerge() }
@@ -73,11 +82,9 @@ struct DataCheckView: View {
             if report.issues.isEmpty {
                 GlassEmptyState(icon: "checkmark.seal", title: "没有发现问题", hint: "题库、学习数据与资源引用检查通过")
             } else {
-                ForEach(report.issues.prefix(300)) { issue in
+                // 不再截断前 300 条（064），完整展示全部问题。
+                ForEach(report.issues) { issue in
                     issueRow(issue)
-                }
-                if report.issues.count > 300 {
-                    Text("仅显示前 300 条，共 " + String(report.issues.count) + " 条").font(.caption2).foregroundColor(.secondary)
                 }
             }
         }
@@ -186,15 +193,24 @@ struct DataCheckView: View {
         }
     }
 
-    private func runAll() {
+    private func runAll() async {
+        guard !busy else { return }
         busy = true
+        running = true
+        checkTask?.cancel()
         let papers = store.papers
-        Task { @MainActor in
-            let dup = await Task.detached(priority: .userInitiated) { DedupCheck.findDuplicates(papers: papers) }.value
-            let r = store.runDataCheck()
+        checkTask = Task { @MainActor in
+            let dup = await Task.detached(priority: .userInitiated) {
+                if Task.isCancelled { return [DedupGroup]() }
+                return DedupCheck.findDuplicates(papers: papers)
+            }.value
+            if Task.isCancelled { busy = false; running = false; return }
+            let r = await store.runDataCheckAsync()
+            if Task.isCancelled { busy = false; running = false; return }
             duplicates = dup
             report = r
             busy = false
+            running = false
             message = "检查完成：发现 " + String(r.issues.count) + " 条问题 / " + String(dup.count) + " 组重复候选"
         }
     }
@@ -205,18 +221,29 @@ struct DataCheckView: View {
         let n = store.mergeDuplicateGroup(g, keepRef: keep)
         pendingMerge = nil
         message = n > 0 ? "已合并 " + String(n) + " 道重复题到 " + keep : "合并未执行"
-        runAll()
+        Task { await runAll() }
     }
 
     private func fixAll() {
-        var fixed = 0
-        var failed = 0
-        report = store.runDataCheck()
-        let list = report.issues.filter { $0.autoFixable }
-        for issue in list {
-            if store.applyDataFix(issue) { fixed += 1 } else { failed += 1 }
+        guard !running else { return }
+        busy = true
+        running = true
+        let snapshotReport = report
+        let list = snapshotReport.issues.filter { $0.autoFixable }
+        Task { @MainActor in
+            var fixed = 0
+            var failed = 0
+            for issue in list {
+                if Task.isCancelled { break }
+                if store.applyDataFix(issue) { fixed += 1 } else { failed += 1 }
+                if fixed % 20 == 0 { await Task.yield() }
+            }
+            var msg = "自动修复 " + String(fixed) + " 项" + (failed > 0 ? "，另有 " + String(failed) + " 项需手动处理" : "")
+            if Task.isCancelled { msg += "（已取消，剩余未处理）" }
+            busy = false
+            running = false
+            message = msg
+            await runAll()
         }
-        message = "自动修复 " + String(fixed) + " 项" + (failed > 0 ? "，另有 " + String(failed) + " 项需手动处理" : "")
-        runAll()
     }
 }

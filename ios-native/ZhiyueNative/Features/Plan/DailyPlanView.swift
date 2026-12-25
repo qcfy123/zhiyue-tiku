@@ -5,7 +5,24 @@ struct DailyPlanView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.pal) private var pal
     @State private var draft = DailyPlanConfig()
+    @State private var baseDraft = DailyPlanConfig()
     @State private var loaded = false
+    @State private var persistTask: Task<Void, Never>?
+
+    /// 考试日期严格校验：空或 yyyy-MM-dd 且为真实日期（081）。
+    private var examDateError: String? {
+        let s = draft.examDate.trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { return nil }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.calendar = Calendar(identifier: .gregorian)
+        df.dateFormat = "yyyy-MM-dd"
+        df.isLenient = false
+        guard let d = df.date(from: s), df.string(from: d) == s else {
+            return "日期格式应为 yyyy-MM-dd（如 2026-06-20）"
+        }
+        return nil
+    }
 
     var body: some View {
         ScrollView {
@@ -16,19 +33,19 @@ struct DailyPlanView: View {
                     GlassStepperRow(label: "每日题量", value: $draft.dailyQuestionTarget, range: 5...200, step: 5) {
                         String($0) + " 题"
                     }
-                    .onChange(of: draft.dailyQuestionTarget) { _, _ in persist() }
+                    .onChange(of: draft.dailyQuestionTarget) { _, _ in persistNow() }
                     GlassStepperRow(label: "每日学习时间", value: $draft.dailyMinuteTarget, range: 5...180, step: 5) {
                         String($0) + " 分钟"
                     }
-                    .onChange(of: draft.dailyMinuteTarget) { _, _ in persist() }
+                    .onChange(of: draft.dailyMinuteTarget) { _, _ in persistNow() }
                     GlassStepperRow(label: "每日新题上限", value: $draft.newQuestionLimit, range: 0...100, step: 5) {
                         String($0) + " 题"
                     }
-                    .onChange(of: draft.newQuestionLimit) { _, _ in persist() }
+                    .onChange(of: draft.newQuestionLimit) { _, _ in persistNow() }
                     GlassStepperRow(label: "每日复习上限", value: $draft.reviewLimit, range: 5...200, step: 5, divider: false) {
                         String($0) + " 题"
                     }
-                    .onChange(of: draft.reviewLimit) { _, _ in persist() }
+                    .onChange(of: draft.reviewLimit) { _, _ in persistNow() }
                 }
 
                 GlassGroup(title: "考试与学习日") {
@@ -37,7 +54,11 @@ struct DailyPlanView: View {
                             .multilineTextAlignment(.trailing)
                             .font(.footnote)
                             .frame(width: 120)
-                            .onChange(of: draft.examDate) { _, _ in persist() }
+                            .onChange(of: draft.examDate) { _, _ in schedulePersist() }
+                    }
+                    if let err = examDateError {
+                        Text(err).font(.caption2).foregroundColor(.orange)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     GlassBlock(divider: false) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -48,7 +69,7 @@ struct DailyPlanView: View {
                                         var w = draft.weekdays
                                         if let i = w.firstIndex(of: d) { w.remove(at: i) } else { w.append(d) }
                                         draft.weekdays = w.sorted()
-                                        persist()
+                                        persistNow()
                                     }
                                 }
                             }
@@ -74,8 +95,8 @@ struct DailyPlanView: View {
                 HStack {
                     Spacer()
                     GlassSmallButton(title: "保存计划", icon: "checkmark", prominent: true) {
-                        persist()
-                        store.toast("学习计划已保存")
+                        persistNow()
+                        store.toast(examDateError == nil ? "学习计划已保存" : "考试日期格式无效，其他设置已保存")
                     }
                 }
             }
@@ -90,6 +111,11 @@ struct DailyPlanView: View {
             guard !loaded else { return }
             loaded = true
             draft = store.study.dailyPlan
+            baseDraft = store.study.dailyPlan
+        }
+        .onDisappear {
+            persistTask?.cancel()
+            persistNow()
         }
     }
 
@@ -97,17 +123,35 @@ struct DailyPlanView: View {
         ["一", "二", "三", "四", "五", "六", "日"][max(0, min(6, d - 1))] + ""
     }
 
-    private func persist() {
-        guard loaded else { return }
-        let snapshot = draft
-        store.updateDailyPlan { p in
-            p.enabled = snapshot.enabled
-            p.dailyQuestionTarget = snapshot.dailyQuestionTarget
-            p.dailyMinuteTarget = snapshot.dailyMinuteTarget
-            p.newQuestionLimit = snapshot.newQuestionLimit
-            p.reviewLimit = snapshot.reviewLimit
-            p.weekdays = snapshot.weekdays
-            p.examDate = snapshot.examDate
+    /// 文本输入防抖：停止输入 500ms 再落盘（086）。
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            persistNow()
         }
+    }
+
+    private func persistNow() {
+        persistTask?.cancel()
+        guard loaded else { return }
+        // 日期非法时不写入非法文本（081），其余字段照常保存。
+        let invalidDate = examDateError != nil
+        let snapshot = draft
+        let base = baseDraft
+        store.updateDailyPlan { p in
+            if snapshot.enabled != base.enabled { p.enabled = snapshot.enabled }
+            if snapshot.dailyQuestionTarget != base.dailyQuestionTarget { p.dailyQuestionTarget = snapshot.dailyQuestionTarget }
+            if snapshot.dailyMinuteTarget != base.dailyMinuteTarget { p.dailyMinuteTarget = snapshot.dailyMinuteTarget }
+            if snapshot.newQuestionLimit != base.newQuestionLimit { p.newQuestionLimit = snapshot.newQuestionLimit }
+            if snapshot.reviewLimit != base.reviewLimit { p.reviewLimit = snapshot.reviewLimit }
+            if snapshot.weekdays != base.weekdays { p.weekdays = snapshot.weekdays }
+            if !invalidDate && snapshot.examDate != base.examDate { p.examDate = snapshot.examDate.trimmingCharacters(in: .whitespaces) }
+        }
+        // 以合并后的库内计划为准同步草稿快照，保留其他窗口修改的字段（175）。
+        let merged = store.study.dailyPlan
+        if !invalidDate { draft = merged }
+        baseDraft = merged
     }
 }

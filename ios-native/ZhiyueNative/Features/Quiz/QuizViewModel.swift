@@ -19,6 +19,9 @@ final class QuizViewModel {
     private let paper: Paper
     private let mode: String
     private let source: PracticeSource?
+    let windowID: String
+    /// 进页时的数据代际：备份恢复 / 云同步整体替换数据后，旧页面不能再写回。
+    private let startGeneration: Int
     /// 原始 paper.questions 的题号 → 来源引用：会话题目乱序后仍能按题目 id 找回原始位置。
     private let sourceRefByQuestionId: [String: String]
     /// 向根视图申请收起标签栏的标识：每个会话一份，离开时只归还自己那一份。
@@ -37,19 +40,34 @@ final class QuizViewModel {
     /// 本卷总时长（秒）。
     private(set) var total = 0
     private var startAt = Date()
+    /// 上一次计时采样时刻：按绝对时间差补扣后台时间（A17）。
+    private var lastTickAt = Date()
     /// AI 复核覆盖的判分结果（题号 → 结果），随进度一起保存。
     private(set) var aiOverrides: [String: GradeResult] = [:]
     private(set) var aiBusy = Set<String>()
     private(set) var genBusy = false
     private(set) var result: ExamRecord?
-    /// 交卷进行中（AI 复核可能耗时很久），期间禁止重复交卷。
+    /// 交卷进行中（AI 复核可能耗时很久），期间禁止重复交卷与修改答案。
     private(set) var submitting = false
     /// 交卷时手动跳过剩余的 AI 复核（只在 submitting 期间可点）。
     private(set) var skipAI = false
+    /// AI 复核进度：已完成 / 待复核总数。
+    private(set) var reviewDone = 0
+    private(set) var reviewTotal = 0
+    /// 数据被恢复 / 云同步整体替换：当前页面持有的旧快照已失效。
+    private(set) var dataChanged = false
+    var showDataChangedAlert = false
+    /// 本窗口的进度 ID：同卷多窗口互不覆盖（177）。
+    private(set) var attemptId: String
     /// 进页时发现的存档，等用户在弹窗里决定继续还是重来。
     private var resumeAttempt: Attempt?
     /// 每秒一跳的计时任务；不参与观察，否则每秒都会把整页重绘一遍。
     @ObservationIgnored private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private var submitTask: Task<Void, Never>?
+    @ObservationIgnored private var reviewTask: Task<(result: GradeResult?, error: String?), Never>?
+    @ObservationIgnored private var genTask: Task<Void, Never>?
+    @ObservationIgnored private var ocrTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var aiReviewTasks: [String: Task<Void, Never>] = [:]
 
     // MARK: - 展示开关（sheet / alert）
 
@@ -65,14 +83,21 @@ final class QuizViewModel {
 
     /// 拍照作答：题目 id → 照片文件名。照片本身只存本机 photos 目录，这里只记名字。
     private(set) var photos: [String: [String]] = [:]
-    /// 正在识别文字的题目 id；空串 = 空闲。
-    private(set) var ocrBusyId = ""
+    /// 正在识别文字的题目 id 集合：多张图片可并行 OCR，互不覆盖（135）。
+    private(set) var ocrBusyIds = Set<String>()
 
-    init(paper: Paper, mode: String, store: AppStore, source: PracticeSource? = nil) {
+    /// 编程题「测试运行」的标准输入：题目 id → 用户填的内容（A20 随进度与记录持久化）。
+    private(set) var runInputs: [String: String] = [:]
+
+    init(paper: Paper, mode: String, store: AppStore, source: PracticeSource? = nil,
+         windowID: String = "main") {
         self.paper = paper
         self.mode = mode
         self.store = store
         self.source = source
+        self.windowID = windowID
+        self.startGeneration = store.dataGeneration
+        self.attemptId = store.newAttemptId(paper.id, mode)
         var map: [String: String] = [:]
         if let source, source.questionRefs.count == paper.questions.count {
             for (i, q) in paper.questions.enumerated() { map[q.id] = source.questionRefs[i] }
@@ -96,26 +121,44 @@ final class QuizViewModel {
 
     /// 进页：收起标签栏（底部只留自己的「上一题 / 下一题」），准备会话并开始计时。
     func onAppear() {
-        store.hideTabBar(tabBarOwner)
+        store.hideTabBar(tabBarOwner, window: windowID)
         prepare()
         startTimer()
         let center = KeyboardCommandCenter.shared
-        center.set(.submit, owner: tabBarOwner) { [weak self] in self?.requestSubmit() }
-        center.set(.prevQuestion, owner: tabBarOwner) { [weak self] in self?.goPrev() }
-        center.set(.nextQuestion, owner: tabBarOwner) { [weak self] in self?.goNext() }
-        center.set(.escape, owner: tabBarOwner) { [weak self] in self?.requestExit?() }
+        center.set(.submit, owner: tabBarOwner, window: windowID) { [weak self] in self?.requestSubmit() }
+        center.set(.prevQuestion, owner: tabBarOwner, window: windowID) { [weak self] in self?.goPrev() }
+        center.set(.nextQuestion, owner: tabBarOwner, window: windowID) { [weak self] in self?.goNext() }
+        center.set(.escape, owner: tabBarOwner, window: windowID) { [weak self] in self?.requestExit?() }
     }
 
     /// 离页：归还自己那份标签栏申请；没交卷就把进度存下来，下次可以接着答。
     func onDisappear() {
-        store.showTabBar(tabBarOwner)
+        store.showTabBar(tabBarOwner, window: windowID)
         stopTimer()
         KeyboardCommandCenter.shared.clear(owner: tabBarOwner)
-        if result == nil, !submitting, !session.isEmpty { saveProgress(quiet: true) }
+        cancelAsyncTasks()
+        if submitting {
+            // 离开页面时取消在途 AI 复核与提交任务，保存当前作答供下次继续（139 / 212）。
+            submitTask?.cancel()
+            reviewTask?.cancel()
+            submitting = false
+        }
+        if result == nil, !session.isEmpty { saveProgress(quiet: true) }
+    }
+
+    /// 前后台切换：进后台立即落盘并记住时刻，回前台按绝对时间补扣（A17 / A18 / 207）。
+    func handleScenePhase(_ phase: ScenePhase) {
+        if phase == .background {
+            lastTickAt = Date()
+            if result == nil, !session.isEmpty { saveProgress(quiet: true) }
+        } else if phase == .active {
+            onTick()
+        }
     }
 
     private func startTimer() {
         guard timerTask == nil else { return }
+        lastTickAt = Date()
         timerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 _ = try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -131,10 +174,19 @@ final class QuizViewModel {
     }
 
     private func onTick() {
-        // 卷子还没就绪（正在问要不要续答）时不计时：此时 total 还是 0，
-        // 考试模式会当场判「已到点」而交一份空卷。
-        guard result == nil, !submitting, !session.isEmpty else { return }
-        elapsed += 1
+        // 数据被恢复 / 云同步整体替换：旧快照失效，停止计时并提示返回（180）。
+        if !dataChanged, store.dataGeneration != startGeneration {
+            dataChanged = true
+            showDataChangedAlert = true
+            stopTimer()
+            return
+        }
+        guard !dataChanged, result == nil, !submitting, !session.isEmpty else { return }
+        let now = Date()
+        let delta = max(0, Int(now.timeIntervalSince(lastTickAt)))
+        lastTickAt = now
+        guard delta > 0 else { return }
+        elapsed += delta
         if !isPractice, remaining == 0, settings.exam.autoSubmitOnTimeout { submit() }
     }
 
@@ -161,10 +213,6 @@ final class QuizViewModel {
 
     // MARK: - 编程题的运行输入
 
-    /// 编程题「测试运行」的标准输入：题目 id → 用户填的内容。
-    /// 只喂给解释器，不进成绩、不写数据文件；没填过时用题目 options[0] 当默认值。
-    private(set) var runInputs: [String: String] = [:]
-
     /// 运行输入绑定：默认题目 options[0]，用户改过就用自己的。
     func runInputBinding(_ q: Question) -> Binding<String> {
         Binding(
@@ -179,6 +227,7 @@ final class QuizViewModel {
 
     /// 拍照 / 选图之后：按用户的选择存照片、识别文字，或两者都做。
     func attachPhoto(_ image: UIImage, to q: Question, keepPhoto: Bool, recognize: Bool) {
+        guard !submitting, !dataChanged else { return }
         var saved = false
         if keepPhoto {
             if let name = PhotoStore.save(image) {
@@ -193,10 +242,16 @@ final class QuizViewModel {
             if saved { store.toast("照片已存到本题作答") }
             return
         }
-        ocrBusyId = q.id
-        Task { @MainActor in
+        // 同一题重复识别：取消上一轮，结果只认最后一次（068 / 135）。
+        ocrTasks[q.id]?.cancel()
+        ocrBusyIds.insert(q.id)
+        let qid = q.id
+        ocrTasks[qid] = Task { @MainActor [weak self] in
             let text = await PhotoOCR.recognize(image)
-            if self.ocrBusyId == q.id { self.ocrBusyId = "" }
+            guard let self, !Task.isCancelled else { return }
+            self.ocrBusyIds.remove(qid)
+            self.ocrTasks.removeValue(forKey: qid)
+            guard self.session.contains(where: { $0.id == qid }) else { return }
             guard !text.isEmpty else {
                 self.store.toast("没识别出文字，可以改选「只存照片」")
                 return
@@ -208,6 +263,7 @@ final class QuizViewModel {
 
     /// 识别结果接到原答案后面（原来有内容就换行隔开），不覆盖已经写好的内容。
     private func appendRecognized(_ text: String, to q: Question) {
+        guard !submitting else { return }
         let old = answers[q.id] ?? ""
         if old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             setAnswer(q, text)
@@ -216,8 +272,12 @@ final class QuizViewModel {
         }
     }
 
-    /// 删掉一张照片：引用和本机文件一起删。
+    /// 删掉一张照片：引用和本机文件一起删；在途 OCR 取消，避免删除后追加结果（068）。
     func removePhoto(_ name: String, from q: Question) {
+        guard !submitting else { return }
+        ocrTasks[q.id]?.cancel()
+        ocrTasks.removeValue(forKey: q.id)
+        ocrBusyIds.remove(q.id)
         photos[q.id]?.removeAll { $0 == name }
         if photos[q.id]?.isEmpty == true { photos[q.id] = nil }
         PhotoStore.delete(name)
@@ -227,12 +287,20 @@ final class QuizViewModel {
 
     func answer(_ q: Question) -> String { answers[q.id] ?? "" }
 
-    func setAnswer(_ q: Question, _ text: String) { answers[q.id] = text }
+    func setAnswer(_ q: Question, _ text: String) {
+        // 提交 / 批阅窗口内答案控件统一锁定（026）。
+        guard !submitting, !dataChanged else { return }
+        answers[q.id] = text
+    }
 
     func answered(_ q: Question) -> Bool {
         let v = answers[q.id] ?? ""
         if q.type == .fill {
-            return v.components(separatedBy: "||").contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            let blanks = blankCount(q)
+            let parts = v.components(separatedBy: "||")
+            // 多空填空：必须所有空都填了才算已作答（103）。
+            guard parts.count >= blanks else { return false }
+            return parts.prefix(blanks).allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         }
         return !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -267,7 +335,7 @@ final class QuizViewModel {
     }
 
     func choose(_ q: Question, _ letter: Character) {
-        guard !revealed.contains(q.id) else { return }
+        guard !revealed.contains(q.id), !submitting, !dataChanged else { return }
         switch q.type {
         case .single:
             setAnswer(q, String(letter))
@@ -297,6 +365,7 @@ final class QuizViewModel {
     }
 
     func confirm(_ q: Question) {
+        guard !submitting, !dataChanged else { return }
         revealed.insert(q.id)
         runAIReview(q)
     }
@@ -306,17 +375,23 @@ final class QuizViewModel {
         let ua = answers[q.id] ?? ""
         let local = Grader(settings.grading).grade(q, ua)
         guard AIGrade.eligible(q, local, settings: settings) else { return }
+        aiReviewTasks[q.id]?.cancel()
         aiBusy.insert(q.id)
-        Task { @MainActor in
-            // 错题统一在交卷时按 overrides 收集，练习中不重复计数。
-            let out = await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: settings)
+        let qid = q.id
+        let settingsSnap = settings
+        let task = Task { @MainActor [weak self] in
+            let out = await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: settingsSnap)
+            guard let self, !Task.isCancelled else { return }
+            guard self.session.contains(where: { $0.id == qid }) else { return }
             if let r = out.result {
-                aiOverrides[q.id] = r
+                self.aiOverrides[qid] = r
             } else if let e = out.error {
-                store.toast(e)   // 失败原因透出，不再静默
+                self.store.toast(e)   // 失败原因透出，不再静默
             }
-            aiBusy.remove(q.id)
+            self.aiBusy.remove(qid)
+            self.aiReviewTasks.removeValue(forKey: qid)
         }
+        aiReviewTasks[qid] = task
     }
 
     /// 本地判分；本题已由 AI 复核过就用 AI 的结果。
@@ -355,21 +430,30 @@ final class QuizViewModel {
         aiCtx = AIContext(question: q,
                           userAnswer: answers[q.id] ?? "",
                           label: "第 " + String(index + 1) + " 题",
-                          answerText: effectResult(q).answerDisplay)
+                          answerText: effectResult(q).answerDisplay,
+                          paperId: sourceRefByQuestionId[q.id].flatMap { QuestionRef.parse($0)?.paperId } ?? paper.id)
     }
 
     /// AI 同类题：生成一道同考点同题型的新题，追加进「AI 同类题」试卷。
     func genSimilar(_ q: Question) {
         guard !genBusy else { return }
         genBusy = true
-        Task { @MainActor in
-            defer { genBusy = false }
+        let snap = settings
+        let subject = paper.subject
+        genTask?.cancel()
+        genTask = Task { @MainActor [weak self] in
+            defer {
+                self?.genBusy = false
+                self?.genTask = nil
+            }
             do {
-                let nq = try await AIGen.generate(q, settings: settings)
-                _ = store.addSimilarQuestions([nq], subject: paper.subject)
-                store.toast("已生成同类题，追加到试卷「AI 同类题」")
+                let nq = try await AIGen.generate(q, settings: snap)
+                guard let self, !Task.isCancelled else { return }
+                _ = self.store.addSimilarQuestions([nq], subject: subject)
+                self.store.toast("已生成同类题，追加到试卷「AI 同类题」")
             } catch {
-                store.toast("生成同类题失败：" + error.localizedDescription)
+                guard let self, !Task.isCancelled else { return }
+                self.store.toast("生成同类题失败：" + error.localizedDescription)
             }
         }
     }
@@ -378,7 +462,7 @@ final class QuizViewModel {
 
     /// 「完成 / 交卷」按钮：考试模式按设置先弹确认。
     func requestSubmit() {
-        guard result == nil, !submitting else { return }
+        guard result == nil, !submitting, !dataChanged else { return }
         if !isPractice, settings.exam.confirmSubmit {
             showSubmitAlert = true
         } else {
@@ -386,17 +470,21 @@ final class QuizViewModel {
         }
     }
 
-    /// 跳过剩下的 AI 复核（只在 submitting 期间可点）。
+    /// 跳过剩下的 AI 复核（只在 submitting 期间可点）；同时取消当前在途请求（046）。
     func skipAIReview() {
         guard submitting else { return }
         skipAI = true
+        reviewTask?.cancel()
     }
 
     /// 交卷：先让 AI 复核主观题（结论以 override 一次性并入判分），再写记录、清进度。
     func submit() {
-        guard result == nil, !submitting else { return }
+        guard result == nil, !submitting, !dataChanged else { return }
         submitting = true
         skipAI = false
+        reviewDone = 0
+        reviewTotal = 0
+        cancelAsyncTasks(includeOCR: true)
         var p = paper
         p.questions = session
         // 题目乱序后 session 与原始 paper.questions 顺序不同：按题目 id 重建与 session 同序的引用。
@@ -409,16 +497,25 @@ final class QuizViewModel {
         let qs = session
         let ans = answers
         let shots = photos
+        let inputs = runInputs
         let sec = elapsed
         let started = startAt
-        let cfg = settings.grading
         let settingsSnap = settings
-        Task { @MainActor in
-            defer { submitting = false }
+        let handDraft = hand.draftData
+        let handAnswer = hand.answerData
+        let attempt = attemptId
+        let gen = startGeneration
+        submitTask?.cancel()
+        submitTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.submitting = false
+                self.reviewTask = nil
+                self.submitTask = nil
+            }
             // 本地判分放到后台线程：题量大时主线程只负责更新进度与最终落库。
-            // Grader 在循环外建一次复用，不再每题重新创建。
             let graded = await Task.detached(priority: .userInitiated) {
-                let grader = Grader(cfg)
+                let grader = Grader(settingsSnap.grading)
                 var results: [String: GradeResult] = [:]
                 results.reserveCapacity(qs.count)
                 var pending = 0
@@ -430,47 +527,75 @@ final class QuizViewModel {
                 }
                 return (results, pending)
             }.value
+            guard !Task.isCancelled else { return }
             let localResults = graded.0
             let pending = graded.1
+            self.reviewTotal = pending
             if pending > 0 {
-                store.toast("🤖 AI 正在复核 " + String(pending) + " 道主观题…")
+                self.store.toast("🤖 AI 正在复核 " + String(pending) + " 道主观题…")
             }
             var overrides: [String: GradeResult] = [:]
             var firstError: String?
             for q in qs {
-                if skipAI { break }
+                if self.skipAI || Task.isCancelled { break }
                 let ua = ans[q.id] ?? ""
                 guard let local = localResults[q.id] else { continue }
-                guard AIGrade.eligible(q, local, settings: settings) else { continue }
-                let out = await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: settings)
+                guard AIGrade.eligible(q, local, settings: settingsSnap) else { continue }
+                let task = Task { await AIGrade.reviewVerbose(q, userAnswer: ua, local: local, settings: settingsSnap) }
+                self.reviewTask = task
+                let out = await task.value
+                self.reviewTask = nil
+                if self.skipAI || Task.isCancelled { break }
                 if let r = out.result {
                     overrides[q.id] = r
                 } else if firstError == nil {
                     firstError = out.error
                 }
+                self.reviewDone += 1
             }
-            if let e = firstError { store.toast(e) }
-            let rec = store.submit(paper: p, mode: mode, answers: ans,
-                                   startAt: started, usedSec: sec, overrides: overrides,
-                                   photos: shots, preGraded: localResults, source: submitSource)
-            aiOverrides.merge(overrides) { a, _ in a }
-            result = rec
-            store.toast(isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷")
+            guard !Task.isCancelled, !self.dataChanged, self.store.dataGeneration == gen else { return }
+            let rec = self.store.submit(paper: p, mode: self.mode, answers: ans,
+                                        startAt: started, usedSec: sec, overrides: overrides,
+                                        photos: shots, preGraded: localResults, source: submitSource,
+                                        attemptId: attempt, runInputs: inputs,
+                                        handwritingDraft: handDraft, handwritingAnswer: handAnswer)
+            self.aiOverrides.merge(overrides) { a, _ in a }
+            self.result = rec
+            // 单题失败提示不立刻被完成提示覆盖：并入最终提示（138）。
+            var finalMsg = self.isPractice ? "练习完成，得分 " + String(format: "%.1f", rec.gotScore) : "已交卷"
+            if let e = firstError { finalMsg += "（部分 AI 复核未生效：" + e + "）" }
+            if self.skipAI && pending > 0 { finalMsg += "（已跳过剩余 AI 复核）" }
+            self.store.toast(finalMsg)
+        }
+    }
+
+    /// 取消 OCR / AI 单题复核 / 同类题生成等异步任务并阻止旧结果回写（047 / 139）。
+    private func cancelAsyncTasks(includeOCR: Bool = true) {
+        genTask?.cancel()
+        genTask = nil
+        genBusy = false
+        for (_, t) in aiReviewTasks { t.cancel() }
+        aiReviewTasks.removeAll()
+        aiBusy.removeAll()
+        if includeOCR {
+            for (_, t) in ocrTasks { t.cancel() }
+            ocrTasks.removeAll()
+            ocrBusyIds.removeAll()
         }
     }
 
     // MARK: - 进度保存与恢复
 
-    /// 保存当前作答进度（含手写画布），退出后可继续作答。
+    /// 保存当前作答进度（含手写画布与运行输入），退出后可继续作答。
     func saveProgress(quiet: Bool = false) {
-        guard result == nil, !submitting, !session.isEmpty else { return }
-        let a = Attempt(id: AppStore.attemptId(paper.id, mode),
+        guard result == nil, !dataChanged, !session.isEmpty else { return }
+        let a = Attempt(id: attemptId,
                         paperId: paper.id, paperTitle: paper.title, mode: mode,
                         index: index, answers: answers, flagged: flagged, revealed: revealed,
                         elapsed: elapsed, total: total, startAt: startAt, aiOverrides: aiOverrides,
                         order: session.map { $0.id },
                         draft: hand.draftData, answerSheet: hand.answerData,
-                        photos: photos, savedAt: Date())
+                        photos: photos, runInputs: runInputs, savedAt: Date())
         store.saveAttempt(a)
         if !quiet { store.toast("进度已保存，可从试卷列表继续作答") }
     }
@@ -505,9 +630,11 @@ final class QuizViewModel {
     }
 
     func restartFresh() {
-        store.deleteAttempt(AppStore.attemptId(paper.id, mode))
+        let id = resumeAttempt?.id ?? attemptId
+        store.deleteAttempt(id)
         resumeAttempt = nil
         showResumeAlert = false
+        attemptId = store.newAttemptId(paper.id, mode)
         prepareFresh()
     }
 
@@ -527,7 +654,10 @@ final class QuizViewModel {
         elapsed = a.elapsed
         total = a.total
         startAt = a.startAt
+        lastTickAt = Date()
         aiOverrides = a.aiOverrides
+        attemptId = a.id
+        runInputs = a.runInputs
         // 题目对不上的照片（题库重新导入过、题号变了）直接清掉，免得留一堆没人看的文件。
         let ids = Set(restored.map(\.id))
         for (qid, names) in a.photos where !ids.contains(qid) { PhotoStore.delete(names) }
@@ -538,6 +668,7 @@ final class QuizViewModel {
 
     private func prepareFresh() {
         startAt = Date()
+        lastTickAt = Date()
         session = QuizViewModel.buildSession(paper, practice: isPractice, settings: settings)
         let mins = isPractice ? max(1, paper.duration)
                               : max(1, settings.exam.duration > 0 ? settings.exam.duration : paper.duration)
@@ -554,11 +685,14 @@ final class QuizViewModel {
         index = 0
         elapsed = 0
         aiOverrides = [:]
+        runInputs = [:]
         // 照片只清引用、不删文件：上一份成绩单和错题集还引用着它们。
         photos = [:]
         hand.reset()
-        store.deleteAttempt(AppStore.attemptId(paper.id, mode))
+        store.deleteAttempt(attemptId)
+        attemptId = store.newAttemptId(paper.id, mode)
         startAt = Date()
+        lastTickAt = Date()
         session = QuizViewModel.buildSession(paper, practice: isPractice, settings: settings)
     }
 

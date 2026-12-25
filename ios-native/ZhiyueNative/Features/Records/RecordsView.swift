@@ -24,6 +24,8 @@ private struct RecordsContent: View {
     @State private var period = "all"
     @State private var trendMode = 0
     @State private var run: BuiltPractice?
+    @State private var pendingDeleteRecord: ExamRecord?
+    @State private var reportBusy = false
     @Environment(\.openWindow) private var openWindow
 
     @MainActor
@@ -32,8 +34,11 @@ private struct RecordsContent: View {
     }
 
     private var reportKey: String {
-        String(store.papersRevision) + "|" + String(store.studyRevision) + "|"
+        let cal = Calendar(identifier: .gregorian)
+        let hour = cal.component(.hour, from: Date())
+        return String(store.papersRevision) + "|" + String(store.studyRevision) + "|"
             + String(store.recordsRevision) + "|" + String(store.wrongRevision) + "|" + period
+            + "|" + Clock.dayKey() + "|" + String(hour)
     }
 
     var body: some View {
@@ -68,9 +73,9 @@ private struct RecordsContent: View {
                     }
                     .buttonStyle(GlassPressStyle(scale: 0.985))
                     .glassListRow()
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
-                            vm.delete(rec)
+                            pendingDeleteRecord = rec
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -104,8 +109,21 @@ private struct RecordsContent: View {
             .navigationDestination(item: $run) { r in
                 QuizView(paper: r.paper, mode: r.mode, source: r.source)
             }
+            .confirmationDialog("删除这条作答记录？", isPresented: Binding(get: { pendingDeleteRecord != nil },
+                                                                   set: { if !$0 { pendingDeleteRecord = nil } }),
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let rec = pendingDeleteRecord { vm.delete(rec) }
+                    pendingDeleteRecord = nil
+                }
+                Button("取消", role: .cancel) { pendingDeleteRecord = nil }
+            } message: {
+                Text("删除后无法恢复，记录关联的错题与笔记不受影响。")
+            }
             .task(id: reportKey) {
-                report = store.buildReport(period: period)
+                reportBusy = true
+                report = await store.buildReportAsync(period: period)
+                reportBusy = false
             }
         }
     }
@@ -199,7 +217,7 @@ private struct RecordsContent: View {
     private var knowledgeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("知识点掌握度").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                Text("知识点掌握度" + (reportBusy ? "（更新中…）" : "")).font(.footnote.weight(.semibold)).foregroundColor(.secondary)
                 Spacer()
                 if !report.weakRefs.isEmpty {
                     GlassSmallButton(title: "练习薄弱知识点", icon: "play.fill", prominent: true) {
@@ -213,14 +231,11 @@ private struct RecordsContent: View {
                 Text("还没有知识点。先在「管理」里创建知识点，并在题目详情关联题目或按标签建议。")
                     .font(.caption2).foregroundColor(.secondary)
             } else {
-                ForEach(report.mastery.prefix(10)) { m in
+                ForEach(report.mastery) { m in
                     NavigationLink { KnowledgeDetailView(kpId: m.id) } label: {
                         masteryRowView(m)
                     }
                     .buttonStyle(.plain)
-                }
-                if report.mastery.count > 10 {
-                    Text("仅显示前 10 个知识点，完整列表见知识点管理").font(.caption2).foregroundColor(.secondary)
                 }
             }
         }

@@ -28,28 +28,40 @@ extension AppStore {
     // MARK: 用户题目状态
 
     func userState(_ ref: String) -> UserQuestionState {
-        if let s = study.userQuestionStates[ref] { return s }
-        let parsed = QuestionRef.parse(ref)
-        return UserQuestionState(id: ref, paperId: parsed?.paperId ?? "", questionId: parsed?.questionId ?? "")
+        let r = resolveRef(ref)
+        if let s = study.userQuestionStates[r] { return s }
+        if r != ref, let old = study.userQuestionStates[ref] {
+            var m = old
+            m.id = r
+            let p = QuestionRef.parse(r)
+            m.paperId = p?.paperId ?? m.paperId
+            m.questionId = p?.questionId ?? m.questionId
+            return m
+        }
+        let parsed = QuestionRef.parse(r)
+        return UserQuestionState(id: r, paperId: parsed?.paperId ?? "", questionId: parsed?.questionId ?? "")
     }
 
-    func isFavorite(_ ref: String) -> Bool { study.userQuestionStates[ref]?.isFavorite ?? false }
-    func questionNote(_ ref: String) -> String { study.userQuestionStates[ref]?.note ?? "" }
-    func questionDifficulty(_ ref: String) -> String { study.userQuestionStates[ref]?.difficulty ?? "" }
+    func isFavorite(_ ref: String) -> Bool { userState(ref).isFavorite }
+    func questionNote(_ ref: String) -> String { userState(ref).note }
+    func questionDifficulty(_ ref: String) -> String { userState(ref).difficulty }
 
     private func mutateState(_ ref: String, _ body: (inout UserQuestionState) -> Void) {
-        var s = userState(ref)
+        let r = resolveRef(ref)
+        var s = userState(r)
         body(&s)
-        let parsed = QuestionRef.parse(ref)
-        s.id = ref
+        let parsed = QuestionRef.parse(r)
+        s.id = r
         if s.paperId.isEmpty { s.paperId = parsed?.paperId ?? "" }
         if s.questionId.isEmpty { s.questionId = parsed?.questionId ?? "" }
         s.updatedAt = Clock.iso()
         if s.isEmpty {
+            study.userQuestionStates.removeValue(forKey: r)
             study.userQuestionStates.removeValue(forKey: ref)
         } else {
             if s.createdAt.isEmpty { s.createdAt = s.updatedAt }
-            study.userQuestionStates[ref] = s
+            study.userQuestionStates[r] = s
+            if ref != r { study.userQuestionStates.removeValue(forKey: ref) }
         }
         touchStudy()
     }
@@ -80,18 +92,33 @@ extension AppStore {
     func activeCollections() -> [StudyCollection] { study.activeCollections }
 
     func collectionRefs(_ id: String) -> [String] {
-        study.activeItems(in: id).map(\.questionRef)
+        var seen = Set<String>()
+        var out: [String] = []
+        for it in study.activeItems(in: id) {
+            let r = resolveRef(it.questionRef)
+            if seen.insert(r).inserted { out.append(r) }
+        }
+        return out
     }
 
     func collectionsContaining(_ ref: String) -> [StudyCollection] {
-        let ids = Set(study.collectionItems.values.filter { $0.questionRef == ref && !$0.isDeleted }.map(\.collectionId))
+        let r = resolveRef(ref)
+        let ids = Set(study.collectionItems.values.filter {
+            !$0.isDeleted && resolveRef($0.questionRef) == r
+        }.map(\.collectionId))
         return study.activeCollections.filter { ids.contains($0.id) }
+    }
+
+    func collectionNameExists(_ name: String, excluding id: String? = nil) -> Bool {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return false }
+        return study.activeCollections.contains { $0.id != id && $0.name == n }
     }
 
     @discardableResult
     func createCollection(name: String, description: String = "", color: String = "orange") -> StudyCollection? {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !n.isEmpty else { return nil }
+        guard !n.isEmpty, !collectionNameExists(n) else { return nil }
         let now = Clock.iso()
         let order = (study.collections.map(\.sortOrder).max() ?? -1) + 1
         let c = StudyCollection(name: n, description: description, color: color, sortOrder: order,
@@ -105,7 +132,8 @@ extension AppStore {
     func updateCollection(_ id: String, name: String, description: String, color: String) {
         guard let i = study.collections.firstIndex(where: { $0.id == id }) else { return }
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !n.isEmpty { study.collections[i].name = n }
+        guard !n.isEmpty, !collectionNameExists(n, excluding: id) else { return }
+        study.collections[i].name = n
         study.collections[i].description = description
         study.collections[i].color = color
         study.collections[i].updatedAt = Clock.iso()
@@ -136,35 +164,50 @@ extension AppStore {
 
     func addQuestion(_ ref: String, toCollection id: String) {
         guard study.activeCollections.contains(where: { $0.id == id }) else { return }
-        let key = id + "|" + ref
+        let r = resolveRef(ref)
+        let key = id + "|" + r
         let now = Clock.iso()
         if var item = study.collectionItems[key] {
             if item.deletedAt != nil {
                 item.deletedAt = nil
+                item.questionRef = r
                 item.updatedAt = now
                 study.collectionItems[key] = item
             }
         } else {
-            study.collectionItems[key] = CollectionItem(collectionId: id, questionRef: ref,
+            study.collectionItems[key] = CollectionItem(collectionId: id, questionRef: r,
                                                         addedAt: now, updatedAt: now)
+        }
+        // 旧引用成员同时清理，避免同一题在专题里出现两条
+        if r != ref, var old = study.collectionItems[id + "|" + ref], old.deletedAt == nil {
+            old.deletedAt = now
+            old.updatedAt = now
+            study.collectionItems[id + "|" + ref] = old
         }
         touchStudy()
         save()
     }
 
     func removeQuestion(_ ref: String, fromCollection id: String) {
-        let key = id + "|" + ref
-        guard var item = study.collectionItems[key], item.deletedAt == nil else { return }
+        let r = resolveRef(ref)
         let now = Clock.iso()
-        item.deletedAt = now
-        item.updatedAt = now
-        study.collectionItems[key] = item
+        var changed = false
+        for k in [id + "|" + r, id + "|" + ref] {
+            if var item = study.collectionItems[k], item.deletedAt == nil {
+                item.deletedAt = now
+                item.updatedAt = now
+                study.collectionItems[k] = item
+                changed = true
+            }
+        }
+        guard changed else { return }
         touchStudy()
         save()
     }
 
     func toggleQuestion(_ ref: String, inCollection id: String) {
-        let key = id + "|" + ref
+        let r = resolveRef(ref)
+        let key = id + "|" + r
         if let item = study.collectionItems[key], item.deletedAt == nil {
             removeQuestion(ref, fromCollection: id)
         } else {
@@ -177,20 +220,43 @@ extension AppStore {
     /// 加入复习；返回 true = 新加入，false = 已在复习队列里。
     @discardableResult
     func addToReview(_ ref: String) -> Bool {
-        if study.reviewStates[ref] == nil {
-            study.reviewStates[ref] = ReviewScheduler.freshState(questionRef: ref, dueNow: true)
+        let r = resolveRef(ref)
+        if study.reviewStates[r] == nil {
+            if r != ref, let old = study.reviewStates[ref] {
+                var st = old
+                st.questionRef = r
+                study.reviewStates[r] = st
+                study.reviewStates.removeValue(forKey: ref)
+            } else {
+                study.reviewStates[r] = ReviewScheduler.freshState(questionRef: r, dueNow: true)
+            }
+            // 旧事件引用一并迁移
+            if r != ref {
+                for i in study.reviewEvents.indices where study.reviewEvents[i].questionRef == ref {
+                    study.reviewEvents[i].questionRef = r
+                }
+            }
             touchStudy()
             save()
             return true
+        }
+        if r != ref, study.reviewStates[ref] != nil {
+            study.reviewStates.removeValue(forKey: ref)
+            touchStudy()
+            save()
         }
         return false
     }
 
     /// 移出复习：状态与历史事件一并移除，避免云同步重放事件时又被恢复。
     func removeFromReview(_ ref: String) {
-        guard study.reviewStates[ref] != nil || study.reviewEvents.contains(where: { $0.questionRef == ref }) else { return }
+        let r = resolveRef(ref)
+        let hasState = study.reviewStates[r] != nil || study.reviewStates[ref] != nil
+        let hasEvents = study.reviewEvents.contains { $0.questionRef == r || $0.questionRef == ref }
+        guard hasState || hasEvents else { return }
+        study.reviewStates.removeValue(forKey: r)
         study.reviewStates.removeValue(forKey: ref)
-        study.reviewEvents.removeAll { $0.questionRef == ref }
+        study.reviewEvents.removeAll { $0.questionRef == r || $0.questionRef == ref }
         touchStudy()
         save()
     }
@@ -199,26 +265,46 @@ extension AppStore {
     @discardableResult
     func reviewQuestion(_ ref: String, rating: ReviewRating, answerCorrect: Bool? = nil,
                         now: Date = Date()) -> ReviewState {
-        let cur = study.reviewStates[ref] ?? ReviewScheduler.freshState(questionRef: ref)
+        let r = resolveRef(ref)
+        let cur = study.reviewStates[r] ?? study.reviewStates[ref] ?? ReviewScheduler.freshState(questionRef: r)
+        // 多窗口同时评分去重：同一题 3 秒内重复提交相同评价只记一次（179）。
+        if let last = study.reviewEvents.last(where: { $0.questionRef == r }),
+           last.rating == rating.rawValue,
+           let lastDate = Clock.date(last.reviewedAt),
+           abs(lastDate.timeIntervalSince(now)) < 3 {
+            return cur
+        }
         let out = ReviewScheduler.schedule(current: cur, rating: rating, reviewedAt: now,
                                            answerCorrect: answerCorrect)
         var st = out.state
-        st.questionRef = ref
-        study.reviewStates[ref] = st
+        st.questionRef = r
+        study.reviewStates[r] = st
+        study.reviewStates.removeValue(forKey: ref)
         var ev = out.event
-        ev.questionRef = ref
+        ev.questionRef = r
+        if let hit = question(for: r) {
+            ev.paperTitle = hit.paper.title
+            let plain = Markup.plain(hit.question.question, imageHint: false)
+            ev.questionPreview = plain.count > 80 ? String(plain.prefix(80)) + "…" : plain
+        }
         study.reviewEvents.append(ev)
         if study.reviewEvents.count > 10_000 {
             study.reviewEvents.removeFirst(study.reviewEvents.count - 10_000)
         }
         touchStudy()
-        recordDailyReview(ref: ref, now: now)
+        recordDailyReview(ref: r, now: now)
         save()
         return st
     }
 
     func reviewEvents(for ref: String? = nil) -> [ReviewEvent] {
-        let list = ref == nil ? study.reviewEvents : study.reviewEvents.filter { $0.questionRef == ref }
+        let list: [ReviewEvent]
+        if let ref {
+            let target = resolveRef(ref)
+            list = study.reviewEvents.filter { $0.questionRef == target || $0.questionRef == ref }
+        } else {
+            list = study.reviewEvents
+        }
         return list.sorted {
             let a = Clock.date($0.reviewedAt) ?? .distantPast
             let b = Clock.date($1.reviewedAt) ?? .distantPast
@@ -247,6 +333,15 @@ extension AppStore {
         save()
     }
 
+    /// 删除单条搜索历史。
+    func removeRecentSearch(_ keyword: String) {
+        let before = study.recentSearches.count
+        study.recentSearches.removeAll { $0 == keyword }
+        guard study.recentSearches.count != before else { return }
+        touchStudy()
+        save()
+    }
+
     // MARK: 每日计划与统计
 
     func updateDailyPlan(_ body: (inout DailyPlanConfig) -> Void) {
@@ -256,9 +351,17 @@ extension AppStore {
         p.dailyMinuteTarget = max(1, p.dailyMinuteTarget)
         p.newQuestionLimit = max(0, p.newQuestionLimit)
         p.reviewLimit = max(1, p.reviewLimit)
-        p.weekdays = p.weekdays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : p.weekdays.filter { (1...7).contains($0) }
+        // 保留显式空数组（用户取消了全部星期），只剔除越界值；不再强制回落全周。
+        p.weekdays = Array(Set(p.weekdays.filter { (1...7).contains($0) })).sorted()
         p.updatedAt = Clock.iso()
         study.dailyPlan = p
+        // 目标/学习日变化后按新目标重算全部日期记录的完成状态。
+        for date in Array(study.dailyRecords.keys) {
+            guard var rec = study.dailyRecords[date] else { continue }
+            let was = rec.completed
+            refreshDailyCompletion(&rec, plan: p)
+            if rec.completed != was { study.dailyRecords[date] = rec }
+        }
         touchStudy()
         save()
     }
@@ -287,12 +390,23 @@ extension AppStore {
             }
         }
         let uniqueNew = Set(refs)
-        rec.newQuestionCount += uniqueNew.filter { !doneBefore.contains($0) }.count
+        let newCount = uniqueNew.filter { !doneBefore.contains($0) }.count
+        // 分会话计数：合并时按会话并集求和，不丢多设备当天增量（A39）。
+        let sid = UUID().uuidString
+        if rec.answerBySession.isEmpty && rec.answerCount > 0 { rec.answerBySession["legacy"] = rec.answerCount }
+        if rec.newBySession.isEmpty && rec.newQuestionCount > 0 { rec.newBySession["legacy"] = rec.newQuestionCount }
+        if rec.secondsBySession.isEmpty && rec.usedSeconds > 0 { rec.secondsBySession["legacy"] = rec.usedSeconds }
+        if rec.practiceSessions.isEmpty && rec.practiceCount > 0 { rec.practiceSessions = ["legacy"] }
+        rec.answerBySession[sid] = refs.count
+        rec.newBySession[sid] = newCount
+        rec.secondsBySession[sid] = max(0, usedSec)
+        if !rec.practiceSessions.contains(sid) { rec.practiceSessions.append(sid) }
+        rec.newQuestionCount = max(rec.newQuestionCount, rec.newBySession.values.reduce(0, +))
         rec.refs = Array(Set(rec.refs).union(refs)).sorted()
         rec.uniqueQuestionCount = max(rec.uniqueQuestionCount, rec.refs.count)
-        rec.answerCount += refs.count
-        rec.practiceCount += 1
-        rec.usedSeconds += max(0, usedSec)
+        rec.answerCount = max(rec.answerCount, rec.answerBySession.values.reduce(0, +))
+        rec.practiceCount = max(rec.practiceCount, rec.practiceSessions.count)
+        rec.usedSeconds = max(rec.usedSeconds, rec.secondsBySession.values.reduce(0, +))
         rec.updatedAt = Clock.iso()
         refreshDailyCompletion(&rec, plan: study.dailyPlan)
         study.dailyRecords[date] = rec
@@ -331,10 +445,13 @@ enum StudyMerge {
         var m = ub > ua ? b : a
         if ua == ub {
             m.isFavorite = a.isFavorite || b.isFavorite
-            if a.note != b.note && !a.note.isEmpty && !b.note.isEmpty {
-                m.note = a.note + "\n\n【冲突副本】\n" + b.note
-            } else if m.note.isEmpty {
-                m.note = a.note.isEmpty ? b.note : a.note
+            // 稳定版本合并：时间戳相同且两边笔记不同时，选更完整的一份（长度大者优先，再按字典序），
+            // 不再把两份拼成「冲突副本」反复追加导致重复膨胀。
+            if a.note != b.note {
+                if a.note.isEmpty { m.note = b.note }
+                else if b.note.isEmpty { m.note = a.note }
+                else if a.note.count != b.note.count { m.note = a.note.count > b.note.count ? a.note : b.note }
+                else { m.note = a.note >= b.note ? a.note : b.note }
             }
         }
         m.createdAt = min(a.createdAt, b.createdAt)
@@ -441,15 +558,28 @@ enum StudyMerge {
         m.refs = Array(Set(a.refs).union(b.refs)).sorted()
         m.reviewRefs = Array(Set(a.reviewRefs).union(b.reviewRefs)).sorted()
         m.reviewedCount = max(max(a.reviewedCount, b.reviewedCount), m.reviewRefs.count)
-        m.newQuestionCount = max(a.newQuestionCount, b.newQuestionCount)
-        m.practiceCount = max(a.practiceCount, b.practiceCount)
-        m.answerCount = max(a.answerCount, b.answerCount)
-        m.usedSeconds = max(a.usedSeconds, b.usedSeconds)
+        // 按会话并集合并增量计数（A39）；旧记录没有分项时保留 max 兜底。
+        var ans = a.answerBySession
+        for (k, v) in b.answerBySession { ans[k] = max(ans[k] ?? 0, v) }
+        var newc = a.newBySession
+        for (k, v) in b.newBySession { newc[k] = max(newc[k] ?? 0, v) }
+        var secs = a.secondsBySession
+        for (k, v) in b.secondsBySession { secs[k] = max(secs[k] ?? 0, v) }
+        let sessions = Array(Set(a.practiceSessions).union(b.practiceSessions))
+        m.answerBySession = ans
+        m.newBySession = newc
+        m.secondsBySession = secs
+        m.practiceSessions = sessions.sorted()
+        m.newQuestionCount = max(max(a.newQuestionCount, b.newQuestionCount), newc.values.reduce(0, +))
+        m.practiceCount = max(max(a.practiceCount, b.practiceCount), sessions.count)
+        m.answerCount = max(max(a.answerCount, b.answerCount), ans.values.reduce(0, +))
+        m.usedSeconds = max(max(a.usedSeconds, b.usedSeconds), secs.values.reduce(0, +))
         m.uniqueQuestionCount = max(max(a.uniqueQuestionCount, b.uniqueQuestionCount), m.refs.count)
-        m.completed = a.completed || b.completed
-        let ca = a.completedAt.isEmpty ? .distantPast : (Clock.date(a.completedAt) ?? .distantPast)
-        let cb = b.completedAt.isEmpty ? .distantPast : (Clock.date(b.completedAt) ?? .distantPast)
-        if ca >= cb { m.completedAt = a.completedAt } else { m.completedAt = b.completedAt }
+        // 完成状态跟随 updatedAt 更新较晚的一方（允许撤销/回滚），不再简单 OR。
+        let ta = Clock.date(a.updatedAt) ?? .distantPast
+        let tb = Clock.date(b.updatedAt) ?? .distantPast
+        if ta >= tb { m.completed = a.completed; m.completedAt = a.completedAt }
+        else { m.completed = b.completed; m.completedAt = b.completedAt }
         m.updatedAt = max(a.updatedAt, b.updatedAt)
         return m
     }

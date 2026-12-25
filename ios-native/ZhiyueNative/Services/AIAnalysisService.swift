@@ -20,8 +20,9 @@ enum AIAnalysisService {
 
     static func questionHash(_ q: Question) -> String { ReportEngine.questionHash(q) }
 
-    static func cacheKey(questionRef: String, questionHash: String, userAnswer: String) -> String {
-        questionRef + "|" + questionHash + "|" + userAnswer
+    static func cacheKey(questionRef: String, questionHash: String, userAnswer: String,
+                         model: String = "", promptVersion: Int = AIAnalysisService.promptVersion) -> String {
+        questionRef + "|" + questionHash + "|" + userAnswer + "|" + model + "|" + String(promptVersion)
     }
 
     static func systemPrompt() -> String {
@@ -62,22 +63,54 @@ enum AIAnalysisService {
         }
     }
 
+    /// 从自由文本中提取第一个「括号配对且能解析」的 JSON 对象：
+    /// 不再简单取第一个 { 到最后一个 }（回答里带代码示例时会拼出无效 JSON）。
+    static func extractJSONObject(_ raw: String) -> [String: Any]? {
+        let chars = Array(raw)
+        var startIdx: Int? = nil
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for i in 0..<chars.count {
+            let ch = chars[i]
+            if inString {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+                continue
+            }
+            if ch == "\"" { inString = true; continue }
+            if startIdx == nil {
+                if ch == "{" { startIdx = i; depth = 1 }
+            } else {
+                if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        let s = String(chars[startIdx!...i])
+                        if let d = s.data(using: .utf8),
+                           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                            return obj
+                        }
+                        startIdx = nil
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     /// 从模型自由文本中提取第一个完整 JSON 对象并校验。
     static func parseResponse(_ raw: String) -> AnalysisBody? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let start = text.firstIndex(of: "{"),
-              let end = text.lastIndex(of: "}"),
-              start < end else { return nil }
-        let json = String(text[start...end])
-        guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard let obj = extractJSONObject(raw) else { return nil }
         // 兼容模型把字段包在 analysis 里
         let body = (obj["analysis"] as? [String: Any]) ?? obj
         let rawType = (body["errorType"] as? String) ?? (body["error_type"] as? String) ?? "unknown"
-        let kp = String(describing: body["knowledgePoint"] ?? body["knowledge_point"] ?? "")
-        let reason = String(describing: body["reason"] ?? "")
-        let expl = String(describing: body["correctExplanation"] ?? body["correct_explanation"] ?? "")
-        let tip = String(describing: body["memoryTip"] ?? body["memory_tip"] ?? "")
+        func text(_ v: Any?) -> String { (v as? String) ?? "" }
+        let kp = text(body["knowledgePoint"] ?? body["knowledge_point"])
+        let reason = text(body["reason"])
+        let expl = text(body["correctExplanation"] ?? body["correct_explanation"])
+        let tip = text(body["memoryTip"] ?? body["memory_tip"])
         if reason.isEmpty && expl.isEmpty && tip.isEmpty { return nil }
         var actions: [String] = []
         if let arr = (body["suggestedActions"] as? [Any]) ?? (body["suggested_actions"] as? [Any]) {

@@ -57,19 +57,31 @@ struct PhotoStrip: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(names, id: \.self) { name in
-                    PhotoThumb(name: name)
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .onTapGesture { viewing = name }
-                        .overlay(alignment: .topTrailing) {
-                            if let onDelete {
-                                Button { onDelete(name) } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 17))
-                                        .foregroundStyle(.white, Color.black.opacity(0.5))
-                                }
-                                .padding(4)
-                            }
+                    // 预览与删除是两个并列按钮，避免点击删除时手势冒泡触发预览（217）。
+                    ZStack(alignment: .topTrailing) {
+                        Button {
+                            viewing = name
+                        } label: {
+                            PhotoThumb(name: name)
+                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看照片")
+                        if let onDelete {
+                            Button {
+                                onDelete(name)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(.white, Color.black.opacity(0.5))
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(2)
+                            .accessibilityLabel("删除照片")
+                        }
+                    }
                 }
             }
             .padding(.vertical, 2)
@@ -128,30 +140,14 @@ struct PhotoViewer: View {
     @State private var image: UIImage?
     /// 读完了没有：读不到（照片不随备份 / 云同步走，换机或恢复备份后文件可能不在）要明说，不能一直转圈。
     @State private var loaded = false
-    /// 当前缩放倍数，以及这次捏合开始时的倍数。
-    @State private var zoom: CGFloat = 1
-    @State private var base: CGFloat = 1
-
     var body: some View {
         NavigationStack {
             ZStack {
                 pal.bg.ignoresSafeArea()
                 if let image {
-                    GeometryReader { g in
-                        // 缩放改用「改尺寸」而不是 scaleEffect：scaleEffect 不改布局尺寸，
-                        // 放大后超出原框的那部分滚不到，等于只能看到中间一块。
-                        let fit = aspectFit(image.size, in: g.size)
-                        ScrollView([.horizontal, .vertical]) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .frame(width: fit.width * zoom, height: fit.height * zoom)
-                        }
-                        .gesture(
-                            MagnifyGesture()
-                                .onChanged { zoom = min(4, max(1, base * $0.magnification)) }
-                                .onEnded { _ in base = zoom }
-                        )
-                    }
+                    // 用 UIScrollView 原生缩放 / 平移，避免 MagnifyGesture 与双向滚动竞争（224）。
+                    ZoomablePhotoView(image: image)
+                        .ignoresSafeArea()
                 } else if loaded {
                     VStack(spacing: 8) {
                         Image(systemName: "photo.badge.exclamationmark")
@@ -186,11 +182,73 @@ struct PhotoViewer: View {
         }
     }
 
-    /// 图片按比例放进给定范围后的尺寸。
-    private func aspectFit(_ image: CGSize, in box: CGSize) -> CGSize {
-        guard image.width > 0, image.height > 0, box.width > 0, box.height > 0 else { return box }
-        let k = min(box.width / image.width, box.height / image.height)
-        return CGSize(width: image.width * k, height: image.height * k)
+}
+
+/// 原生缩放图片查看：UIScrollView 负责捏合缩放与拖动，双击放大 / 还原。
+private struct ZoomablePhotoView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeCoordinator() -> Coordinator { Coordinator(image: image) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 4
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.backgroundColor = .clear
+        scroll.delegate = context.coordinator
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        scroll.addSubview(iv)
+        context.coordinator.imageView = iv
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        return scroll
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.layout(scroll: uiView)
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        let image: UIImage
+        weak var imageView: UIImageView?
+
+        init(image: UIImage) { self.image = image }
+
+        func layout(scroll: UIScrollView) {
+            guard let iv = imageView else { return }
+            let bounds = scroll.bounds.size
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            iv.frame = CGRect(origin: .zero, size: bounds)
+            scroll.contentSize = bounds
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            guard let iv = imageView else { return }
+            let w = scrollView.bounds.width, h = scrollView.bounds.height
+            let cw = iv.frame.width, ch = iv.frame.height
+            let x = cw < w ? (w - cw) / 2 : 0
+            let y = ch < h ? (h - ch) / 2 : 0
+            scrollView.contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        }
+
+        @objc func doubleTap(_ g: UITapGestureRecognizer) {
+            guard let scroll = g.view as? UIScrollView else { return }
+            if scroll.zoomScale > 1.01 {
+                scroll.setZoomScale(1, animated: true)
+            } else {
+                let p = g.location(in: imageView)
+                let size = CGSize(width: scroll.bounds.width / 2.5, height: scroll.bounds.height / 2.5)
+                scroll.zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2,
+                                       width: size.width, height: size.height), animated: true)
+            }
+        }
     }
 }
 

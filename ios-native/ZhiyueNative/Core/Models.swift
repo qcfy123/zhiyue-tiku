@@ -373,12 +373,14 @@ struct RecordItem: Codable, Identifiable, Sendable {
     var explanation: String = ""
     /// 拍照作答的照片文件名：照片本身只存本机 photos 目录，不进备份、不进云同步。
     var photos: [String] = []
+    /// 编程题测试运行输入快照：复盘时能还原当时喂给程序的标准输入。
+    var runInputs: [String: String] = [:]
 }
 
 extension RecordItem {
     enum CodingKeys: String, CodingKey {
         case id, question, type, userAnswer, answerDisplay, got, full, correct, note
-        case options, answer, explanation, photos
+        case options, answer, explanation, photos, runInputs
     }
 
     /// 老记录没有快照字段：全部按缺省值容错，不影响老备份读取。
@@ -398,6 +400,7 @@ extension RecordItem {
         answer = c.lenient("answer", "")
         explanation = c.lenient("explanation", "")
         photos = c.lenient("photos", [String]())
+        runInputs = c.lenient("runInputs", [String: String]())
     }
 
     func encode(to encoder: Encoder) throws {
@@ -415,6 +418,7 @@ extension RecordItem {
         try c.encode(answer, forKey: .answer)
         try c.encode(explanation, forKey: .explanation)
         try c.encode(photos, forKey: .photos)
+        if !runInputs.isEmpty { try c.encode(runInputs, forKey: .runInputs) }
     }
 }
 
@@ -440,12 +444,16 @@ struct ExamRecord: Codable, Identifiable, Sendable {
     var subject: String
     /// 本次练习来源（整套试卷 / 错题重练 / 收藏 / 专题 / 条件组卷 / 复习 / 随机）；旧记录为 nil。
     var source: PracticeSource?
+    /// iPad 手写草稿 / 答题画布快照（PKDrawing 数据）：交卷时一并进入正式记录（132）。
+    var handwritingDraft: Data? = nil
+    var handwritingAnswer: Data? = nil
 
     init(id: String, paperId: String, paperTitle: String, mode: String,
          startAt: String, endAt: String, usedSec: Int,
          fullScore: Double, gotScore: Double, autoFull: Double, autoGot: Double,
          pending: Int, correctCount: Int, wrongCount: Int, items: [RecordItem],
-         subject: String = "", source: PracticeSource? = nil) {
+         subject: String = "", source: PracticeSource? = nil,
+         handwritingDraft: Data? = nil, handwritingAnswer: Data? = nil) {
         self.id = id
         self.paperId = paperId
         self.paperTitle = paperTitle
@@ -463,12 +471,15 @@ struct ExamRecord: Codable, Identifiable, Sendable {
         self.items = items
         self.subject = subject
         self.source = source
+        self.handwritingDraft = handwritingDraft
+        self.handwritingAnswer = handwritingAnswer
     }
 
     enum CodingKeys: String, CodingKey {
         case id, paperId, paperTitle, mode, startAt, endAt, usedSec
         case fullScore, gotScore, autoFull, autoGot, pending
         case correctCount, wrongCount, items, subject, source
+        case handwritingDraft, handwritingAnswer
     }
 
     init(from decoder: Decoder) throws {
@@ -490,6 +501,8 @@ struct ExamRecord: Codable, Identifiable, Sendable {
         items = c.lenient("items", [RecordItem]())
         subject = c.lenient("subject", "")
         source = try? c.decode(PracticeSource.self, forKey: .source)
+        handwritingDraft = (try? c.decodeIfPresent(Data.self, forKey: .handwritingDraft)) ?? nil
+        handwritingAnswer = (try? c.decodeIfPresent(Data.self, forKey: .handwritingAnswer)) ?? nil
     }
 
     var accuracy: Double {
@@ -524,6 +537,8 @@ struct Attempt: Codable, Identifiable, Sendable {
     var answerSheet: Data?
     /// 拍照作答的照片：题目 id → 照片文件名（照片本身只存本机 photos 目录）。
     var photos: [String: [String]]
+    /// 编程题「运行输入」：题目 id → 用户填写的标准输入。
+    var runInputs: [String: String] = [:]
     var savedAt: Date
 
     init(id: String, paperId: String, paperTitle: String, mode: String,
@@ -531,7 +546,7 @@ struct Attempt: Codable, Identifiable, Sendable {
          revealed: Set<String> = [], elapsed: Int = 0, total: Int = 0,
          startAt: Date = Date(), aiOverrides: [String: GradeResult] = [:],
          order: [String] = [], draft: Data? = nil, answerSheet: Data? = nil,
-         photos: [String: [String]] = [:], savedAt: Date = Date()) {
+         photos: [String: [String]] = [:], runInputs: [String: String] = [:], savedAt: Date = Date()) {
         self.id = id
         self.paperId = paperId
         self.paperTitle = paperTitle
@@ -548,6 +563,7 @@ struct Attempt: Codable, Identifiable, Sendable {
         self.draft = draft
         self.answerSheet = answerSheet
         self.photos = photos
+        self.runInputs = runInputs
         self.savedAt = savedAt
     }
 }
@@ -555,7 +571,7 @@ struct Attempt: Codable, Identifiable, Sendable {
 extension Attempt {
     enum CodingKeys: String, CodingKey {
         case id, paperId, paperTitle, mode, index, answers, flagged, revealed
-        case elapsed, total, startAt, aiOverrides, order, draft, answerSheet, photos, savedAt
+        case elapsed, total, startAt, aiOverrides, order, draft, answerSheet, photos, runInputs, savedAt
     }
 
     /// 逐键宽容解码：老存档没有 photos 键，缺哪个补哪个。
@@ -583,6 +599,7 @@ extension Attempt {
         draft = (try? c.decodeIfPresent(Data.self, forKey: .draft)) ?? nil
         answerSheet = (try? c.decodeIfPresent(Data.self, forKey: .answerSheet)) ?? nil
         photos = c.lenient("photos", [String: [String]]())
+        runInputs = c.lenient("runInputs", [String: String]())
         savedAt = c.lenient("savedAt", Date())
     }
 }
@@ -593,19 +610,35 @@ struct AIChatMessage: Codable, Equatable, Hashable, Sendable {
     /// user / assistant / system
     var role: String
     var content: String
+    /// 失败/中断标记：重进会话时能恢复失败现场，模型上下文只取成功消息。
+    var failed: Bool = false
+    /// 流式中断时已接收的部分回答：保留可读内容，不当作完整回答。
+    var partial: Bool = false
 
-    init(_ role: String, _ content: String) {
+    init(_ role: String, _ content: String, failed: Bool = false, partial: Bool = false) {
         self.role = role
         self.content = content
+        self.failed = failed
+        self.partial = partial
     }
 
-    enum CodingKeys: String, CodingKey { case role, content }
+    enum CodingKeys: String, CodingKey { case role, content, failed, partial }
 
     /// 缺字段的老数据按空串补齐，别让一条坏消息把整份会话弄丢。
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         role = c.lenient("role", "user")
         content = c.lenient("content", "")
+        failed = c.lenient("failed", false)
+        partial = c.lenient("partial", false)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(role, forKey: .role)
+        try c.encode(content, forKey: .content)
+        if failed { try c.encode(true, forKey: .failed) }
+        if partial { try c.encode(true, forKey: .partial) }
     }
 }
 
@@ -621,9 +654,12 @@ struct ChatSession: Codable, Identifiable, Sendable {
     var turns: [AIChatMessage]
     var createdAt: String
     var updatedAt: String
+    /// 会话归档：不删除，只是从默认列表收起。
+    var archived: Bool = false
 
     init(id: String, kind: String = "question", title: String = "", question: Question? = nil,
-         turns: [AIChatMessage] = [], createdAt: String = Clock.iso(), updatedAt: String = Clock.iso()) {
+         turns: [AIChatMessage] = [], createdAt: String = Clock.iso(), updatedAt: String = Clock.iso(),
+         archived: Bool = false) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -631,10 +667,11 @@ struct ChatSession: Codable, Identifiable, Sendable {
         self.turns = turns
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.archived = archived
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, question, turns, createdAt, updatedAt
+        case id, kind, title, question, turns, createdAt, updatedAt, archived
     }
 
     init(from decoder: Decoder) throws {
@@ -646,6 +683,7 @@ struct ChatSession: Codable, Identifiable, Sendable {
         turns = c.lenient("turns", [AIChatMessage]())
         createdAt = c.lenient("createdAt", Clock.iso())
         updatedAt = c.lenient("updatedAt", createdAt)
+        archived = c.lenient("archived", false)
     }
 }
 
@@ -657,6 +695,14 @@ enum Clock {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f.string(from: Date())
+    }
+
+    /// 带毫秒的 UTC ISO8601：复习事件等需要区分同秒顺序的数据用。
+    static func isoMillis(_ date: Date = Date()) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f.string(from: date)
     }
 
     /// 本地时区「yyyy-MM-dd HH:mm:ss」：记录落库即所见，不再差 8 小时。

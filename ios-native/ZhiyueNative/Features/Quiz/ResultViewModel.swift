@@ -23,8 +23,10 @@ final class ResultViewModel {
 
     /// 当前要讲解的题目；非 nil 时弹出 AI 讲解页。
     var aiContext: AIContext?
-    /// 正在生成同类题的题目 id；空串 = 空闲（同一时间只跑一个）。
-    var genBusyId = ""
+    /// 正在生成同类题的题目 id 集合：每题独立进度，互不覆盖（037 / 189）。
+    var genBusyIds = Set<String>()
+    @ObservationIgnored private var genTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var alive = true
 
     init(store: AppStore, record: ExamRecord) {
         self.store = store
@@ -75,20 +77,37 @@ final class ResultViewModel {
                               answerText: it.answerDisplay)
     }
 
-    /// AI 同类题：生成后追加到「AI 同类题」试卷，成败都用 toast 告知。
+    /// AI 同类题：生成后追加到「AI 同类题」试卷，每题独立进度，离开页面取消未完成请求（037 / 188 / 189）。
     func genSimilar(_ it: RecordItem) {
-        guard genBusyId.isEmpty else { return }
         let q = question(for: it)
-        genBusyId = q.id
-        Task { @MainActor in
-            defer { genBusyId = "" }
+        let key = it.id
+        guard !genBusyIds.contains(key) else { return }
+        genBusyIds.insert(key)
+        let settings = store.settings
+        let subject = record.subject
+        genTasks[key]?.cancel()
+        genTasks[key] = Task { @MainActor [weak self] in
+            defer {
+                self?.genBusyIds.remove(key)
+                self?.genTasks.removeValue(forKey: key)
+            }
             do {
-                let nq = try await AIGen.generate(q, settings: store.settings)
-                _ = store.addSimilarQuestions([nq], subject: record.subject)
-                store.toast("已生成同类题，追加到试卷「AI 同类题」")
+                let nq = try await AIGen.generate(q, settings: settings)
+                guard let self, self.alive, !Task.isCancelled else { return }
+                _ = self.store.addSimilarQuestions([nq], subject: subject)
+                self.store.toast("已生成同类题，追加到试卷「AI 同类题」")
             } catch {
-                store.toast("生成同类题失败：" + error.localizedDescription)
+                guard let self, self.alive, !Task.isCancelled else { return }
+                self.store.toast("生成同类题失败：" + error.localizedDescription)
             }
         }
+    }
+
+    /// 离开成绩单：取消仍在执行的同类题生成，防止退出后继续写入题库（188）。
+    func cancelAll() {
+        alive = false
+        for (_, t) in genTasks { t.cancel() }
+        genTasks.removeAll()
+        genBusyIds.removeAll()
     }
 }

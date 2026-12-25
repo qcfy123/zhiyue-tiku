@@ -38,17 +38,19 @@ struct ZhiyueNativeApp: App {
                 } else if phase == .active {
                     store.refreshExamPlanStatuses()
                     WidgetBridge.update(store: store, force: true)
+                    NotificationScheduler.refresh(store: store)
                 }
             }
             .applyAppEnvironment(store: store)
+        }
+        .commands {
+            // 命令菜单挂在主 WindowGroup 上，所有窗口共享同一套快捷键（127）。
+            ZhiyueCommands()
         }
         // iPad 多窗口：从题目 / 试卷 / 搜索 / 报告等打开独立窗口，共享 AppStore、导航独立。
         WindowGroup(id: "detail", for: WindowSession.self) { $session in
             SecondaryWindowView(session: session ?? WindowSession(route: "home"))
                 .applyAppEnvironment(store: store)
-        }
-        .commands {
-            ZhiyueCommands()
         }
     }
 }

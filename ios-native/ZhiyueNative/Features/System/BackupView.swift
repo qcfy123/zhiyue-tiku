@@ -25,16 +25,11 @@ struct BackupView: View {
     @State private var confirmRestore = false
     @State private var busy = false
     @State private var message = ""
-
-    private var totalBytes: Int64 {
-        var total: Int64 = 0
-        for m in store.assets.items {
-            if let u = AssetStore.url(forRelative: m.path),
-               let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
-               let n = attrs[.size] as? NSNumber { total += n.int64Value }
-        }
-        return total
-    }
+    @State private var totalBytes: Int64 = 0
+    @State private var pendingDelete: BackupRecord?
+    @State private var backupTask: Task<Void, Never>?
+    @State private var historyTask: Task<Void, Never>?
+    @State private var readingId = ""
 
     private var lastBackupText: String {
         guard let first = store.backupHistory.first else { return "还没有备份" }
@@ -63,6 +58,14 @@ struct BackupView: View {
                             GlassSmallButton(title: "从备份文件恢复", icon: "arrow.counterclockwise", disabled: busy) {
                                 showImporter = true
                             }
+                            if busy {
+                                GlassSmallButton(title: "取消当前任务", icon: "stop.circle", destructive: true) {
+                                    backupTask?.cancel()
+                                    historyTask?.cancel()
+                                    busy = false
+                                    message = "已取消当前备份任务"
+                                }
+                            }
                         }
                     }
                 }
@@ -70,12 +73,15 @@ struct BackupView: View {
                     GlassNote(text: message, divider: false)
                 }
                 GlassGroup(title: "自动备份") {
-                    GlassToggleRow(label: "自动备份（每天最多一次）",
-                                   isOn: Binding(get: { store.settings.backup.autoEnabled },
-                                                 set: { store.settings.backup.autoEnabled = $0; store.save() }))
-                    GlassStepperRow(label: "自动备份保留数量", value: Binding(get: { store.settings.backup.keepCount },
-                                                                     set: { store.settings.backup.keepCount = $0; store.save() }),
-                                    range: 1...20, step: 1, divider: false) { String($0) + " 份" }
+                    Group {
+                        GlassToggleRow(label: "自动备份（每天最多一次）",
+                                       isOn: Binding(get: { store.settings.backup.autoEnabled },
+                                                     set: { store.settings.backup.autoEnabled = $0; store.save() }))
+                        GlassStepperRow(label: "自动备份保留数量", value: Binding(get: { store.settings.backup.keepCount },
+                                                                         set: { store.settings.backup.keepCount = $0; store.save() }),
+                                        range: 1...20, step: 1, divider: false) { String($0) + " 份" }
+                    }
+                    .disabled(busy)
                 }
                 GlassGroup(title: "备份历史") {
                     if store.backupHistory.isEmpty {
@@ -94,15 +100,16 @@ struct BackupView: View {
                                     Text(historySummary(rec))
                                         .font(.caption2).foregroundColor(.secondary)
                                     HStack(spacing: 8) {
-                                        GlassSmallButton(title: "恢复", icon: "arrow.counterclockwise") {
+                                        GlassSmallButton(title: readingId == rec.id ? "读取中…" : "恢复",
+                                                         icon: "arrow.counterclockwise", disabled: busy) {
                                             restoreHistory(rec)
                                         }
-                                        GlassSmallButton(title: "导出", icon: "square.and.arrow.up") {
+                                        GlassSmallButton(title: "导出", icon: "square.and.arrow.up", disabled: busy) {
                                             exportHistory(rec)
                                         }
                                         Spacer()
-                                        GlassSmallButton(title: "删除", icon: "trash", destructive: true) {
-                                            store.deleteBackupRecord(rec.id)
+                                        GlassSmallButton(title: "删除", icon: "trash", destructive: true, disabled: busy) {
+                                            pendingDelete = rec
                                         }
                                     }
                                 }
@@ -121,7 +128,7 @@ struct BackupView: View {
                             }
                         }
                     }
-                    ForEach(store.assets.items.prefix(30)) { meta in
+                    ForEach(store.assets.items) { meta in
                         GlassBlock(divider: true) {
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -156,6 +163,38 @@ struct BackupView: View {
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip]) { result in
             handlePicked(result)
         }
+        .task(id: store.assets.items.count) {
+            let items = store.assets.items
+            let bytes = await Task.detached(priority: .utility) { () -> Int64 in
+                var total: Int64 = 0
+                for m in items {
+                    if let u = AssetStore.url(forRelative: m.path),
+                       let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
+                       let n = attrs[.size] as? NSNumber { total += n.int64Value }
+                }
+                return total
+            }.value
+            totalBytes = bytes
+        }
+        .onDisappear {
+            backupTask?.cancel()
+            historyTask?.cancel()
+        }
+        .confirmationDialog("删除这份备份？", isPresented: Binding(get: { pendingDelete != nil },
+                                                            set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除备份", role: .destructive) {
+                if let rec = pendingDelete {
+                    let ok = store.deleteBackupRecord(rec.id)
+                    message = ok ? "已删除备份：" + rec.fileName
+                                 : (store.backupNotice.isEmpty ? "删除备份失败" : store.backupNotice)
+                }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("将删除本机备份 ZIP 与对应历史记录，删除后无法恢复。")
+        }
         .alert("从完整备份恢复？", isPresented: $confirmRestore) {
             Button("恢复", role: .destructive) { applyPendingImport() }
             Button("取消", role: .cancel) { pendingImport = nil }
@@ -172,10 +211,12 @@ struct BackupView: View {
     }
 
     private func makeBackup() {
+        guard !busy else { return }
         busy = true
-        Task { @MainActor in
+        backupTask = Task { @MainActor in
             let outcome = await store.createBackupAsync(auto: false, note: "手动备份")
             busy = false
+            backupTask = nil
             guard let o = outcome else { message = store.backupNotice.isEmpty ? "备份失败" : store.backupNotice; return }
             exportDoc = BackupFileDoc(data: o.data)
             exportName = o.fileName
@@ -185,17 +226,35 @@ struct BackupView: View {
     }
 
     private func exportHistory(_ rec: BackupRecord) {
-        guard let d = store.readBackupArchiveData(rec.id) else { message = "备份文件不存在"; return }
-        exportDoc = BackupFileDoc(data: d)
-        exportName = rec.fileName
-        showExporter = true
+        guard !busy else { return }
+        readingId = rec.id
+        busy = true
+        historyTask = Task { @MainActor in
+            let data = await store.readBackupArchiveDataAsync(rec.id)
+            readingId = ""
+            busy = false
+            historyTask = nil
+            guard let d = data else { message = "备份文件不存在或读取失败"; return }
+            exportDoc = BackupFileDoc(data: d)
+            exportName = rec.fileName
+            showExporter = true
+        }
     }
 
     private func restoreHistory(_ rec: BackupRecord) {
-        guard let d = store.readBackupArchiveData(rec.id) else { message = "备份文件不存在"; return }
-        pendingImport = BackupFileDoc(data: d)
-        pendingImportName = rec.fileName
-        confirmRestore = true
+        guard !busy else { return }
+        readingId = rec.id
+        busy = true
+        historyTask = Task { @MainActor in
+            let data = await store.readBackupArchiveDataAsync(rec.id)
+            readingId = ""
+            busy = false
+            historyTask = nil
+            guard let d = data else { message = "备份文件不存在或读取失败"; return }
+            pendingImport = BackupFileDoc(data: d)
+            pendingImportName = rec.fileName
+            confirmRestore = true
+        }
     }
 
     private func handlePicked(_ result: Result<URL, Error>) {
@@ -212,12 +271,13 @@ struct BackupView: View {
     }
 
     private func applyPendingImport() {
-        guard let doc = pendingImport else { return }
+        guard let doc = pendingImport, !busy else { return }
         pendingImport = nil
         busy = true
-        Task { @MainActor in
+        backupTask = Task { @MainActor in
             let msg = await store.restoreBackupZipAsync(doc.data)
             busy = false
+            backupTask = nil
             message = msg
             store.toast(msg.hasPrefix("已从") ? "完整备份恢复成功" : "备份恢复失败")
         }

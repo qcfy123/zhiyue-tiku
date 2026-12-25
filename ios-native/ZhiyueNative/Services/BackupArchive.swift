@@ -16,14 +16,14 @@ enum BackupArchive {
     static let requiredDataFiles = ["data/papers.json", "data/wrong.json", "data/study.json",
                                     "data/records.json", "data/settings.json"]
 
-    static func json<T: Encodable>(_ value: T) -> Data {
+    static func json<T: Encodable>(_ value: T) throws -> Data {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return (try? e.encode(value)) ?? Data("null".utf8)
+        return try e.encode(value)
     }
 
     static func makeZip(payload: DataPayload, assets: [(meta: AssetMeta, data: Data)],
-                        appVersion: String, platform: String, now: Date = Date()) -> Data {
+                        appVersion: String, platform: String, now: Date = Date()) throws -> Data {
         var manifests: [BackupManifestAsset] = []
         var assetEntries: [(name: String, data: Data)] = []
         for pair in assets.sorted(by: { $0.meta.path < $1.meta.path }) {
@@ -35,20 +35,20 @@ enum BackupArchive {
         }
         let merges = payload.questionMerges.values.sorted { $0.oldQuestionRef < $1.oldQuestionRef }
         let dataEntries: [(name: String, data: Data)] = [
-            ("data/papers.json", json(payload.papers)),
-            ("data/wrong.json", json(payload.wrong)),
-            ("data/study.json", json(payload.study)),
-            ("data/records.json", json(payload.records)),
-            ("data/settings.json", json(payload.settings)),
-            ("data/chats.json", json(payload.chats)),
-            ("data/attempts.json", json(payload.attempts)),
-            ("data/ai-analyses.json", json(payload.aiAnalyses)),
-            ("data/assets.json", json(payload.assets)),
-            ("data/knowledge.json", json(payload.knowledge)),
-            ("data/exam-plans.json", json(payload.examPlans)),
-            ("data/notifications.json", json(payload.notifications)),
-            ("data/question-merges.json", json(merges)),
-            ("data/import-templates.json", json(payload.importTemplates))
+            ("data/papers.json", try json(payload.papers)),
+            ("data/wrong.json", try json(payload.wrong)),
+            ("data/study.json", try json(payload.study)),
+            ("data/records.json", try json(payload.records)),
+            ("data/settings.json", try json(payload.settings)),
+            ("data/chats.json", try json(payload.chats)),
+            ("data/attempts.json", try json(payload.attempts)),
+            ("data/ai-analyses.json", try json(payload.aiAnalyses)),
+            ("data/assets.json", try json(payload.assets)),
+            ("data/knowledge.json", try json(payload.knowledge)),
+            ("data/exam-plans.json", try json(payload.examPlans)),
+            ("data/notifications.json", try json(payload.notifications)),
+            ("data/question-merges.json", try json(merges)),
+            ("data/import-templates.json", try json(payload.importTemplates))
         ]
         var manifest = BackupManifest()
         manifest.createdAt = Clock.iso(now)
@@ -62,12 +62,12 @@ enum BackupArchive {
             aiAnalyses: payload.aiAnalyses.count, examPlans: payload.examPlans.plans.count,
             knowledgePoints: payload.knowledge.points.count, assets: manifests.count)
         manifest.files = ["manifest.json"] + dataEntries.map { $0.name } + assetEntries.map { $0.name }
-        let manifestData = json(manifest)
+        let manifestData = try json(manifest)
         var checksums = BackupChecksums()
         checksums.files["manifest.json"] = HashUtil.sha256Hex(manifestData)
         for e in dataEntries { checksums.files[e.name] = HashUtil.sha256Hex(e.data) }
         for e in assetEntries { checksums.files[e.name] = HashUtil.sha256Hex(e.data) }
-        let checksumData = json(checksums)
+        let checksumData = try json(checksums)
         var entries: [(name: String, data: Data)] = [("manifest.json", manifestData), ("checksums.json", checksumData)]
         entries.append(contentsOf: dataEntries)
         entries.append(contentsOf: assetEntries)

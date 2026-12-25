@@ -12,24 +12,32 @@ extension KeyedDecodingContainer {
         allKeys.first { $0.stringValue == name }
     }
 
+    /// 是否存在该键（用于区分「缺键用默认」与「显式空数组/空串」）。
+    func hasKey(_ name: String) -> Bool { anyKey(name) != nil }
+
     /// 取值，缺键或类型不符时回落 fallback。
     func lenient<T: Decodable>(_ name: String, _ fallback: T) -> T {
         guard let key = anyKey(name), let value = try? decode(T.self, forKey: key) else { return fallback }
         return value
     }
 
-    /// 数字容错：JSON 数字 / 整数字符串都收。
+    /// 数字容错：JSON 数字 / 整数字符串都收；NaN / 无穷 / 溢出值一律回落 fallback，
+    /// 避免坏数据被静默转换成看似有效的极端值（或转 Int 时崩溃）。
     func lenientNumber(_ name: String, _ fallback: Double) -> Double {
         guard let key = anyKey(name) else { return fallback }
-        if let v = try? decode(Double.self, forKey: key) { return v }
-        if let v = try? decode(Int.self, forKey: key) { return Double(v) }
-        if let s = try? decode(String.self, forKey: key),
-           let n = Double(s.trimmingCharacters(in: .whitespaces)) { return n }
-        return fallback
+        let raw: Double?
+        if let v = try? decode(Double.self, forKey: key) { raw = v }
+        else if let v = try? decode(Int.self, forKey: key) { raw = Double(v) }
+        else if let s = try? decode(String.self, forKey: key) { raw = Double(s.trimmingCharacters(in: .whitespaces)) }
+        else { raw = nil }
+        guard let n = raw, n.isFinite, abs(n) <= 1_000_000_000 else { return fallback }
+        return n
     }
 
     func lenientInt(_ name: String, _ fallback: Int) -> Int {
-        Int(lenientNumber(name, Double(fallback)))
+        let n = lenientNumber(name, Double(fallback))
+        guard n.isFinite, n >= Double(Int.min), n <= Double(Int.max) else { return fallback }
+        return Int(n.rounded(.towardZero))
     }
 
     /// 答案字段可能是字符串 / 布尔 / 整数 / 字符串数组：统一成字符串（数组用 | 连接）。

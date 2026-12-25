@@ -259,11 +259,15 @@ struct ReviewEvent: Codable, Identifiable, Hashable, Sendable {
     var newEase: Double
     var answerCorrect: Bool?
     var algorithmVersion: Int
+    /// 题目快照摘要：原题删除后复习历史仍能看懂当时复习的是什么（151）。
+    var questionPreview: String = ""
+    var paperTitle: String = ""
 
     init(id: String = UUID().uuidString, questionRef: String, rating: String,
          reviewedAt: String = Clock.iso(), prevIntervalDays: Double = 0, newIntervalDays: Double = 0,
          prevStage: Int = 0, newStage: Int = 0, prevEase: Double = 2.5, newEase: Double = 2.5,
-         answerCorrect: Bool? = nil, algorithmVersion: Int = 1) {
+         answerCorrect: Bool? = nil, algorithmVersion: Int = 1,
+         questionPreview: String = "", paperTitle: String = "") {
         self.id = id
         self.questionRef = questionRef
         self.rating = rating
@@ -276,11 +280,14 @@ struct ReviewEvent: Codable, Identifiable, Hashable, Sendable {
         self.newEase = newEase
         self.answerCorrect = answerCorrect
         self.algorithmVersion = algorithmVersion
+        self.questionPreview = questionPreview
+        self.paperTitle = paperTitle
     }
 
     enum CodingKeys: String, CodingKey {
         case id, questionRef, rating, reviewedAt, prevIntervalDays, newIntervalDays
         case prevStage, newStage, prevEase, newEase, answerCorrect, algorithmVersion
+        case questionPreview, paperTitle
     }
 
     init(from decoder: Decoder) throws {
@@ -303,6 +310,8 @@ struct ReviewEvent: Codable, Identifiable, Hashable, Sendable {
             answerCorrect = nil
         }
         algorithmVersion = c.lenientInt("algorithmVersion", 1)
+        questionPreview = c.lenient("questionPreview", "")
+        paperTitle = c.lenient("paperTitle", "")
     }
 }
 
@@ -349,8 +358,13 @@ struct DailyPlanConfig: Codable, Hashable, Sendable {
         newQuestionLimit = max(0, c.lenientInt("newQuestionLimit", 15))
         reviewLimit = max(1, c.lenientInt("reviewLimit", 50))
         enabled = c.lenient("enabled", true)
-        let w = c.lenient("weekdays", [Int]())
-        weekdays = w.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : w.filter { (1...7).contains($0) }
+        // 显式空数组 = 用户取消了所有星期，必须原样保留；只有旧数据缺键时才回落全周。
+        if c.hasKey("weekdays") {
+            let w = c.lenient("weekdays", [Int]())
+            weekdays = Array(Set(w.filter { (1...7).contains($0) })).sorted()
+        } else {
+            weekdays = [1, 2, 3, 4, 5, 6, 7]
+        }
         examDate = c.lenient("examDate", "")
         updatedAt = c.lenient("updatedAt", Clock.iso())
     }
@@ -372,11 +386,19 @@ struct DailyStudyRecord: Codable, Hashable, Sendable {
     var refs: [String]
     /// 当天完成过复习的题目引用集合（同一题重复复习只算一次）。
     var reviewRefs: [String]
+    /// 增量合并用的分设备 / 分会话计数（A39）：answerCount / practiceCount / newQuestionCount /
+    /// usedSeconds 由这些分项求和得出，云端合并做并集而不丢多设备增量。
+    var answerBySession: [String: Int] = [:]
+    var newBySession: [String: Int] = [:]
+    var secondsBySession: [String: Int] = [:]
+    var practiceSessions: [String] = []
 
     init(date: String, reviewedCount: Int = 0, newQuestionCount: Int = 0, practiceCount: Int = 0,
          uniqueQuestionCount: Int = 0, answerCount: Int = 0, usedSeconds: Int = 0,
          completed: Bool = false, completedAt: String = "", updatedAt: String = Clock.iso(),
-         refs: [String] = [], reviewRefs: [String] = []) {
+         refs: [String] = [], reviewRefs: [String] = [],
+         answerBySession: [String: Int] = [:], newBySession: [String: Int] = [:],
+         secondsBySession: [String: Int] = [:], practiceSessions: [String] = []) {
         self.date = date
         self.reviewedCount = reviewedCount
         self.newQuestionCount = newQuestionCount
@@ -389,11 +411,16 @@ struct DailyStudyRecord: Codable, Hashable, Sendable {
         self.updatedAt = updatedAt
         self.refs = refs
         self.reviewRefs = reviewRefs
+        self.answerBySession = answerBySession
+        self.newBySession = newBySession
+        self.secondsBySession = secondsBySession
+        self.practiceSessions = practiceSessions
     }
 
     enum CodingKeys: String, CodingKey {
         case date, reviewedCount, newQuestionCount, practiceCount, uniqueQuestionCount
         case answerCount, usedSeconds, completed, completedAt, updatedAt, refs, reviewRefs
+        case answerBySession, newBySession, secondsBySession, practiceSessions
     }
 
     init(from decoder: Decoder) throws {
@@ -410,6 +437,10 @@ struct DailyStudyRecord: Codable, Hashable, Sendable {
         updatedAt = c.lenient("updatedAt", Clock.iso())
         refs = c.lenient("refs", [String]())
         reviewRefs = c.lenient("reviewRefs", [String]())
+        answerBySession = c.lenient("answerBySession", [String: Int]())
+        newBySession = c.lenient("newBySession", [String: Int]())
+        secondsBySession = c.lenient("secondsBySession", [String: Int]())
+        practiceSessions = c.lenient("practiceSessions", [String]())
     }
 }
 

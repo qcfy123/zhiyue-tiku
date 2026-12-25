@@ -111,65 +111,23 @@ struct CodeAnswerView: View {
     }
 
     private var editor: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                editorRow
-            }
-            .background(codeSurface)
-            .onChange(of: runner.outcome?.errorLine) { _, _ in
-                scrollToErrorLine(proxy)
-            }
-        }
-    }
-
-    /// 行号槽 + 分隔线 + 代码输入。拆成几个独立子视图，避免类型检查器超时。
-    private var editorRow: some View {
-        HStack(alignment: .top, spacing: 0) {
-            lineGutter
-            Rectangle()
-                .fill(pal.line.opacity(0.6))
-                .frame(width: 1)
-            codeInput
-        }
-    }
-
-    private var lineGutter: some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { pair in
-                lineNumber(pair.offset)
-            }
-        }
-        .padding(.top, 10)
-    }
-
-    private func lineNumber(_ i: Int) -> some View {
-        Text(String(i + 1))
-            .font(.system(size: 13, design: .monospaced))
-            .foregroundColor(errLine == i + 1 ? pal.bad : .secondary.opacity(0.65))
-            .frame(width: 34, alignment: .trailing)
-            .padding(.vertical, 0.5)
-            .background(errLine == i + 1 ? pal.bad.opacity(0.14) : Color.clear)
-            .id("ln" + String(i + 1))
-    }
-
-    private var codeInput: some View {
-        TextEditor(text: $code)
-            .font(.system(size: 14, design: .monospaced))
-            .scrollContentBackground(.hidden)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .disabled(locked)
+        // 行号与正文放在同一个 UITextView 内绘制，滚动完全同步（034 / 215）；
+        // 运行期间锁定编辑（036），同一错误行再次报错也会重新滚动定位（219）。
+        CodeEditorView(text: $code,
+                       locked: locked || runner.running,
+                       errorLine: errLine,
+                       scrollLine: runner.outcome?.errorLine,
+                       scrollToken: runner.runSerial)
             .frame(minHeight: 220)
+            .background(codeSurface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(pal.line.opacity(0.5), lineWidth: 1)
+            }
     }
 
     /// 代码 / 输出区的底色：深色主题用次级表面，浅色用填充色，和外层玻璃卡拉开一档。
     private var codeSurface: Color { pal.dark ? pal.surface2 : pal.fill }
-
-    private func scrollToErrorLine(_ proxy: ScrollViewProxy) {
-        if let l = runner.outcome?.errorLine {
-            withAnimation { proxy.scrollTo("ln" + String(l), anchor: .center) }
-        }
-    }
 
     /// 需要标红的行号（只有失败时才标）。
     private var errLine: Int? {
@@ -218,7 +176,7 @@ struct CodeAnswerView: View {
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 64, maxHeight: 120)
                     .glassField(10)
-                    .disabled(locked)
+                    .disabled(locked || runner.running)
                 Text("程序里 scanf / gets / getchar / fgets 读的就是这里的内容：每行一条，相当于在终端里敲一行再回车。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -230,25 +188,36 @@ struct CodeAnswerView: View {
     }
 
     private var runButton: some View {
-        Button {
-            runner.run(code, stdin: stdin)
-        } label: {
-            HStack(spacing: 7) {
-                if runner.running {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .scaleEffect(0.8)
-                        .tint(.white)
-                    Text("运行中…")
-                } else {
-                    Image(systemName: "play.fill")
-                    Text("测试运行")
+        HStack(spacing: 8) {
+            if runner.running {
+                Button {
+                    runner.cancel()
+                } label: {
+                    Label("停止等待", systemImage: "stop.fill")
                 }
+                .buttonStyle(GlassCTAStyle(prominent: false))
+                .accessibilityLabel("停止等待运行")
             }
-            .frame(minWidth: 96)
+            Button {
+                runner.run(code, stdin: stdin)
+            } label: {
+                HStack(spacing: 7) {
+                    if runner.running {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .scaleEffect(0.8)
+                            .tint(.white)
+                        Text("运行中…")
+                    } else {
+                        Image(systemName: "play.fill")
+                        Text("测试运行")
+                    }
+                }
+                .frame(minWidth: 96)
+            }
+            .buttonStyle(GlassCTAStyle(prominent: true))
+            .disabled(runner.running || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .buttonStyle(GlassCTAStyle(prominent: true))
-        .disabled(runner.running || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private func statusChip(_ o: CRunOutcome) -> some View {
@@ -365,5 +334,183 @@ struct CodeAnswerView: View {
         }
         .padding(10)
         .glassCard(14)
+    }
+}
+
+
+/// 单 UITextView 代码编辑器：行号槽与错误行高亮由同一 text storage 布局绘制，
+/// 与正文滚动天然同步（034 / 215）；支持错误行跳转（含重复行号，219）。
+private struct CodeEditorView: UIViewRepresentable {
+    @Binding var text: String
+    var locked: Bool
+    var errorLine: Int?
+    var scrollLine: Int?
+    var scrollToken: Int
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> LineNumberTextView {
+        let v = LineNumberTextView()
+        v.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        v.backgroundColor = .clear
+        v.textColor = .label
+        v.isEditable = !locked
+        v.isSelectable = true
+        v.autocorrectionType = .no
+        v.autocapitalizationType = .none
+        v.spellCheckingType = .no
+        v.smartQuotesType = .no
+        v.smartDashesType = .no
+        v.smartInsertDeleteType = .no
+        v.keyboardType = .asciiCapable
+        v.textContainerInset = UIEdgeInsets(top: 10, left: 48, bottom: 10, right: 8)
+        v.textContainer.lineFragmentPadding = 0
+        v.delegate = context.coordinator
+        v.text = text
+        v.errorLine = errorLine
+        return v
+    }
+
+    func updateUIView(_ uiView: LineNumberTextView, context: Context) {
+        context.coordinator.parent = self
+        if uiView.text != text { uiView.text = text }
+        if uiView.isEditable == locked { uiView.isEditable = !locked }
+        if uiView.errorLine != errorLine {
+            uiView.errorLine = errorLine
+            uiView.setNeedsDisplay()
+        }
+        // 每次运行（scrollToken 变化）都尝试定位，即使错误行号与上次相同（219）。
+        if context.coordinator.lastScrollToken != scrollToken {
+            context.coordinator.lastScrollToken = scrollToken
+            if let line = scrollLine {
+                DispatchQueue.main.async { uiView.scrollToLine(line) }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: CodeEditorView
+        var lastScrollToken = -1
+        init(_ parent: CodeEditorView) { self.parent = parent }
+        func textViewDidChange(_ textView: UITextView) {
+            let t = textView.text ?? ""
+            if parent.text != t { parent.text = t }
+            textView.setNeedsDisplay()
+        }
+    }
+}
+
+private final class LineNumberTextView: UITextView {
+    var errorLine: Int?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        setNeedsDisplay()
+    }
+
+    func scrollToLine(_ line: Int) {
+        let ns = text as NSString
+        guard line >= 1, ns.length > 0 else { return }
+        var current = 1
+        var idx = 0
+        while current < line && idx < ns.length {
+            let r = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: ns.length - idx))
+            if r.location == NSNotFound { break }
+            idx = r.location + r.length
+            current += 1
+        }
+        if idx >= ns.length { idx = max(0, ns.length - 1) }
+        let range = NSRange(location: idx, length: idx < ns.length ? 1 : 0)
+        scrollRangeToVisible(range)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { super.draw(rect); return }
+        let ns = text as NSString
+        let inset = textContainerInset
+        let lm = layoutManager
+        let container = textContainer
+        // 1) 错误行整行浅红底
+        if let err = errorLine, err >= 1, ns.length > 0 {
+            if let y = yOffset(forLine: err, ns: ns, lm: lm, container: container) {
+                ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.14).cgColor)
+                ctx.fill(CGRect(x: 0, y: y + inset.top, width: bounds.width, height: font?.lineHeight ?? 17))
+            }
+        }
+        super.draw(rect)
+        // 2) 行号（与正文同一布局坐标，滚动完全同步）
+        let text = ns
+        guard text.length > 0 else {
+            drawNumber(1, y: inset.top, color: .secondaryLabel)
+            return
+        }
+        let visibleGlyphs = lm.glyphRange(forBoundingRect: rect, in: container)
+        let para = NSMutableParagraphStyle()
+        para.alignment = .right
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: UIColor.secondaryLabel,
+            .paragraphStyle: para
+        ]
+        let errAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: UIColor.systemRed,
+            .paragraphStyle: para
+        ]
+        var lineNo = 1
+        var countedTo = 0
+        var lineStarts: [Int] = [0]
+        // 预计算每行起始字符（代码通常几十到几百行，线性扫描足够）
+        var i = 0
+        while i < text.length {
+            if text.character(at: i) == 10 { lineStarts.append(i + 1) }
+            i += 1
+        }
+        if visibleGlyphs.length > 0 {
+            lm.enumerateLineFragments(forGlyphRange: visibleGlyphs) { _, usedRect, _, glyphRange, _ in
+                let charIdx = lm.characterIndexForGlyph(at: glyphRange.location)
+                // 二分找行号
+                var lo = 0, hi = lineStarts.count - 1
+                while lo < hi {
+                    let mid = (lo + hi + 1) / 2
+                    if lineStarts[mid] <= charIdx { lo = mid } else { hi = mid - 1 }
+                }
+                lineNo = lo + 1
+                let y = usedRect.origin.y + inset.top
+                let color: UIColor = (self.errorLine == lineNo) ? .systemRed : .secondaryLabel
+                let a = (self.errorLine == lineNo) ? errAttrs : attrs
+                let s = String(lineNo) as NSString
+                let size = s.size(withAttributes: a)
+                let x = inset.left - 10 - size.width
+                s.draw(at: CGPoint(x: max(2, x), y: y + (usedRect.height - size.height) / 2), withAttributes: a)
+                _ = color
+            }
+        }
+    }
+
+    private func drawNumber(_ n: Int, y: CGFloat, color: UIColor) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: color
+        ]
+        let s = String(n) as NSString
+        let size = s.size(withAttributes: attrs)
+        s.draw(at: CGPoint(x: max(2, textContainerInset.left - 10 - size.width), y: y), withAttributes: attrs)
+    }
+
+    private func yOffset(forLine target: Int, ns: NSString, lm: NSLayoutManager, container: NSTextContainer) -> CGFloat? {
+        guard target >= 1, ns.length > 0 else { return nil }
+        var line = 1
+        var idx = 0
+        while line < target && idx < ns.length {
+            let r = ns.range(of: "\n", options: [], range: NSRange(location: idx, length: ns.length - idx))
+            if r.location == NSNotFound { return nil }
+            idx = r.location + r.length
+            line += 1
+        }
+        if idx >= ns.length { return nil }
+        let glyph = lm.glyphIndexForCharacter(at: idx)
+        let rect = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return rect.origin.y
     }
 }

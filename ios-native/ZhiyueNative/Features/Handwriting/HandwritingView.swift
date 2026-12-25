@@ -108,9 +108,14 @@ struct HandwritingCanvas: UIViewRepresentable {
         scroll.addSubview(canvas)
         context.coordinator.canvas = canvas
         context.coordinator.page = page
-        context.coordinator.applyTool()
+        context.coordinator.applyTool(force: true)
         context.coordinator.activateTools()
         return scroll
+    }
+
+    /// 视图销毁时清理工具选择器观察者并隐藏系统工具条（134）。
+    static func dismantleUIView(_ uiView: UIScrollView, coordinator: Coordinator) {
+        coordinator.cleanup()
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
@@ -136,6 +141,8 @@ struct HandwritingCanvas: UIViewRepresentable {
         let model: HandwritingModel
         private var toolsShown = false
         private var lastRevision = 0
+        private var lastModelTool: HandwritingModel.Tool?
+        private var lastModelWidth: Double = -1
         /// 每个画布配自己的工具条：按窗口共享的 shared(for:) 自 iOS 14 起已废弃。
         private let picker = PKToolPicker()
 
@@ -158,19 +165,35 @@ struct HandwritingCanvas: UIViewRepresentable {
         }
 
         /// 按模型当前工具与粗细设置画布笔。
-        func applyTool() {
+        /// 只在模型侧工具 / 粗细确实变化时才写 canvas.tool，避免覆盖系统 PKToolPicker 的用户选择（133）。
+        func applyTool(force: Bool = false) {
             guard let canvas else { return }
+            let w = model.tool == .pen ? model.penWidth : model.eraserWidth
+            guard force || lastModelTool != model.tool || lastModelWidth != w else { return }
+            lastModelTool = model.tool
+            lastModelWidth = w
             switch model.tool {
             case .pen:
                 canvas.tool = PKInkingTool(.pen, color: UIColor.darkGray, width: model.penWidth)
             case .eraser:
-                // PKEraserTool 的带宽初始化要 iOS 16.4+；低版本退回默认宽度橡皮。
                 if #available(iOS 16.4, *) {
                     canvas.tool = PKEraserTool(.bitmap, width: model.eraserWidth)
                 } else {
                     canvas.tool = PKEraserTool(.bitmap)
                 }
             }
+        }
+
+        /// 视图销毁：移除工具选择器观察者并隐藏工具条，避免跨页面残留回调（134）。
+        func cleanup() {
+            if let canvas {
+                picker.removeObserver(canvas)
+                picker.setVisible(false, forFirstResponder: canvas)
+                canvas.resignFirstResponder()
+                canvas.delegate = nil
+            }
+            canvas = nil
+            toolsShown = false
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {

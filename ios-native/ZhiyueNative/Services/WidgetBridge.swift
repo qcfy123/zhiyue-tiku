@@ -6,6 +6,7 @@ import WidgetKit
 enum WidgetBridge {
 
     private static var lastUpdate: Date = .distantPast
+    private static var pendingUpdate: Task<Void, Never>?
 
     static func makeSnapshot(store: AppStore, now: Date = Date()) -> WidgetSnapshot {
         let snap = store.dailySnapshot(now: now)
@@ -18,35 +19,53 @@ enum WidgetBridge {
         w.examDaysRemaining = snap.examDaysLeft
         w.examName = snap.examPlanName.isEmpty ? (store.planExamNameFallback()) : snap.examPlanName
         w.streakDays = snap.streakDays
-        var days: [WidgetDayStat] = []
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = .current
         let today = cal.startOfDay(for: now)
-        for offset in stride(from: 6, through: 0, by: -1) {
-            guard let d = cal.date(byAdding: .day, value: -offset, to: today),
-                  let end = cal.date(byAdding: .day, value: 1, to: d) else { continue }
-            let key = Clock.dayKey(d)
-            var answered = 0
-            var correct = 0
-            for rec in store.records {
-                guard let rd = Clock.date(rec.endAt), rd >= d, rd < end else { continue }
-                for it in rec.items where it.correct != nil {
-                    answered += 1
-                    if it.correct == true { correct += 1 }
-                }
+        // 一次遍历记录，按本地日期聚合，避免对 7 天重复扫描全部记录（124）。
+        var buckets: [String: (answered: Int, correct: Int)] = [:]
+        for rec in store.records {
+            guard let rd = Clock.date(rec.endAt) else { continue }
+            let key = Clock.dayKey(rd)
+            var b = buckets[key] ?? (0, 0)
+            for it in rec.items where it.correct != nil {
+                b.answered += 1
+                if it.correct == true { b.correct += 1 }
             }
-            let acc = answered > 0 ? Double(correct) / Double(answered) : 0
-            days.append(WidgetDayStat(date: key, answered: answered, accuracy: acc))
+            buckets[key] = b
+        }
+        var days: [WidgetDayStat] = []
+        for offset in stride(from: 6, through: 0, by: -1) {
+            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
+            let key = Clock.dayKey(d)
+            let b = buckets[key] ?? (0, 0)
+            let acc = b.answered > 0 ? Double(b.correct) / Double(b.answered) : 0
+            days.append(WidgetDayStat(date: key, answered: b.answered, accuracy: acc))
         }
         w.last7 = days
         return w
     }
 
-    /// 刷新小组件快照与时间线；默认 15 秒内合并多次保存触发的刷新，避免高频保存反复全量扫描。
+    /// 刷新小组件快照与时间线；15 秒节流窗口内不直接丢弃请求，而是合并为一次尾随刷新（210）。
     static func update(store: AppStore, force: Bool = false) {
         guard !store.isLoading else { return }
         let now = Date()
-        if !force, now.timeIntervalSince(lastUpdate) < 15 { return }
+        let elapsed = now.timeIntervalSince(lastUpdate)
+        if !force, elapsed < 15 {
+            if pendingUpdate == nil {
+                let wait = max(0.5, 15 - elapsed)
+                pendingUpdate = Task { @MainActor [weak store] in
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    pendingUpdate = nil
+                    guard let store else { return }
+                    update(store: store, force: true)
+                }
+            }
+            return
+        }
+        pendingUpdate?.cancel()
+        pendingUpdate = nil
         lastUpdate = now
         let snap = makeSnapshot(store: store, now: now)
         WidgetShared.save(snap)

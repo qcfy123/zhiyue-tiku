@@ -60,6 +60,7 @@ private struct ImportPage: View {
                                 .font(.system(.footnote, design: .monospaced))
                                 .scrollContentBackground(.hidden)
                                 .glassField(10)
+                                .disabled(vm.working)
                         }
                         GlassBlock(divider: false) {
                             HStack(spacing: 10) {
@@ -93,6 +94,7 @@ private struct ImportPage: View {
                             vm.loadSamples()
                             dismiss()
                         }
+                        .disabled(vm.working)
                     }
                 }
                 .padding(16)

@@ -37,12 +37,46 @@ private struct HomePage: View {
     @State private var vm: HomeViewModel
     @Environment(\.pal) private var pal
     @State private var showImport = false
-    @State private var pendingDelete: Paper?
-    /// 正在设置科目的试卷。
-    @State private var subjectEdit: Paper?
+    /// 同一层级的弹窗统一路由，避免多个 .alert 互相覆盖（168）。
+    @State private var activeAlert: HomeAlert?
     @State private var subjectText = ""
     /// 左滑行操作需要 List；行点击改用 Button + navigationDestination 跳转。
     @State private var navPaper: Paper?
+
+    private enum HomeAlert: Identifiable {
+        case delete(Paper)
+        case subject(Paper)
+        case clear(Paper)
+        var id: String {
+            switch self {
+            case .delete(let p): return "delete-" + p.id
+            case .subject(let p): return "subject-" + p.id
+            case .clear(let p): return "clear-" + p.id
+            }
+        }
+    }
+
+    private var alertTitle: String {
+        switch activeAlert {
+        case .delete: return "删除这套试卷？"
+        case .subject: return "设置科目"
+        case .clear: return "清除这套试卷的作答进度？"
+        case .none: return ""
+        }
+    }
+
+    private var alertMessage: String {
+        switch activeAlert {
+        case .delete:
+            return "将删除这套试卷及其保存的作答进度、拍照原图，并清理该卷题目的收藏、笔记、复习状态与知识点关联；历史答题记录与错题集保留，删除后不可恢复。"
+        case .subject:
+            return "科目用于试卷 / 错题 / 记录的分类筛选；留空表示清除科目。"
+        case .clear:
+            return "会同时清除该试卷的练习进度与考试进度（含已保存答案与手写记录）；历史答题记录、错题与笔记不受影响。"
+        case .none:
+            return ""
+        }
+    }
 
     @MainActor
     init(store: AppStore) {
@@ -79,13 +113,13 @@ private struct HomePage: View {
                             .glassListRow()
                             .contextMenu {
                                 Button {
-                                    subjectEdit = paper
                                     subjectText = paper.subject
+                                    activeAlert = .subject(paper)
                                 } label: {
                                     Label("设置科目", systemImage: "tag")
                                 }
                                 Button(role: .destructive) {
-                                    pendingDelete = paper
+                                    activeAlert = .delete(paper)
                                 } label: {
                                     Label("删除这套试卷", systemImage: "trash")
                                 }
@@ -94,7 +128,7 @@ private struct HomePage: View {
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 if vm.hasAttempt(paper) {
                                     Button(role: .destructive) {
-                                        vm.clearAttempts(paper)
+                                        activeAlert = .clear(paper)
                                     } label: {
                                         Label("清除作答", systemImage: "arrow.counterclockwise.circle")
                                     }
@@ -125,29 +159,39 @@ private struct HomePage: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     GlassIconButton(system: "square.and.arrow.down", inToolbar: true) { showImport = true }
+                        .accessibilityLabel("导入题库")
                 }
             }
             .sheet(isPresented: $showImport) {
                 ImportView().environment(\.flowBG, false)
             }
-            .alert("删除这套试卷？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
-                Button("删除", role: .destructive) {
-                    if let p = pendingDelete { vm.deletePaper(p) }
-                    pendingDelete = nil
+            .alert(alertTitle, isPresented: Binding(get: { activeAlert != nil },
+                                                    set: { if !$0 { activeAlert = nil } })) {
+                switch activeAlert {
+                case .delete(let p):
+                    Button("删除", role: .destructive) {
+                        vm.deletePaper(p)
+                        activeAlert = nil
+                    }
+                    Button("取消", role: .cancel) { activeAlert = nil }
+                case .subject(let p):
+                    TextField("如：数学 / 语文 / 物理", text: $subjectText)
+                    Button("保存") {
+                        vm.setSubject(subjectText, for: p)
+                        activeAlert = nil
+                    }
+                    Button("取消", role: .cancel) { activeAlert = nil }
+                case .clear(let p):
+                    Button("清除进度", role: .destructive) {
+                        vm.clearAttempts(p)
+                        activeAlert = nil
+                    }
+                    Button("取消", role: .cancel) { activeAlert = nil }
+                case .none:
+                    Button("取消", role: .cancel) { activeAlert = nil }
                 }
-                Button("取消", role: .cancel) { pendingDelete = nil }
             } message: {
-                Text("题库文件删除后不可恢复，错题集与记录不受影响。")
-            }
-            .alert("设置科目", isPresented: Binding(get: { subjectEdit != nil }, set: { if !$0 { subjectEdit = nil } })) {
-                TextField("如：数学 / 语文 / 物理", text: $subjectText)
-                Button("保存") {
-                    if let p = subjectEdit { vm.setSubject(subjectText, for: p) }
-                    subjectEdit = nil
-                }
-                Button("取消", role: .cancel) { subjectEdit = nil }
-            } message: {
-                Text("科目用于试卷 / 错题 / 记录的分类筛选；留空表示清除科目。")
+                Text(alertMessage)
             }
         }
     }
@@ -268,6 +312,9 @@ private struct PaperDetailPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if vm.isDeleted {
+                    GlassNote(text: "这套试卷已在其他窗口删除，无法继续练习或考试。", tone: pal.warn)
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     Text(vm.paper.title).font(.title3.bold())
                     if !vm.paper.summary.isEmpty {
@@ -282,26 +329,27 @@ private struct PaperDetailPage: View {
 
                 // 用 NavigationLink 而不是「按钮改状态 + navigationDestination」：
                 // 推入由链接自己驱动，不依赖任何绑定，链路最短。
-                NavigationLink {
-                    QuizView(paper: vm.paper, mode: "practice")
-                } label: {
-                    Label(vm.hasAttempt("practice") ? "继续练习（有已保存进度）" : "开始练习（即时判分 + 解析）",
-                          systemImage: "pencil.and.outline")
-                        .frame(maxWidth: .infinity)
-                        // 整行可点：只有文字那截响应的话，两端按了没反应。
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(GlassCTAStyle(prominent: true))
+                if !vm.isDeleted {
+                    NavigationLink {
+                        QuizView(paper: vm.paper, mode: "practice")
+                    } label: {
+                        Label(vm.hasAttempt("practice") ? "继续练习（有已保存进度）" : "开始练习（即时判分 + 解析）",
+                              systemImage: "pencil.and.outline")
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(GlassCTAStyle(prominent: true))
 
-                NavigationLink {
-                    QuizView(paper: vm.paper, mode: "exam")
-                } label: {
-                    Label(vm.hasAttempt("exam") ? "继续考试（有已保存进度）" : "开始考试（限时 + 交卷统一判分）",
-                          systemImage: "timer")
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
+                    NavigationLink {
+                        QuizView(paper: vm.paper, mode: "exam")
+                    } label: {
+                        Label(vm.hasAttempt("exam") ? "继续考试（有已保存进度）" : "开始考试（限时 + 交卷统一判分）",
+                              systemImage: "timer")
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(GlassCTAStyle(prominent: false))
                 }
-                .buttonStyle(GlassCTAStyle(prominent: false))
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("题目预览").font(.headline)

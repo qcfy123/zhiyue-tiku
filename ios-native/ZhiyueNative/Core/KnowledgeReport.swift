@@ -55,7 +55,8 @@ enum ReportEngine {
     static func build(period: String = "all", now: Date, papers: [Paper], wrong: [WrongItem],
                       records: [ExamRecord], study: StudyData, knowledge: KnowledgeData,
                       aiAnalyses: [WrongAnswerAnalysis] = [],
-                      merges: [String: QuestionMerge] = [:]) -> KnowledgeReportData {
+                      merges: [String: QuestionMerge] = [:],
+                      onlyKnowledgePointId: String? = nil) -> KnowledgeReportData {
         var out = KnowledgeReportData(period: period)
         let rng = range(period, now: now)
 
@@ -209,7 +210,7 @@ enum ReportEngine {
         // 知识点掌握度
         let ratingScore: [String: Double] = ["again": 0, "hard": 0.4, "good": 0.8, "easy": 1.0]
         var weakSet = Set<String>()
-        for kp in knowledge.activePoints {
+        for kp in knowledge.activePoints where onlyKnowledgePointId == nil || kp.id == onlyKnowledgePointId {
             let linked = existingRefs.filter { linkMap[$0]?.contains(kp.id) ?? false }.sorted()
             var attempts = 0
             var correct = 0

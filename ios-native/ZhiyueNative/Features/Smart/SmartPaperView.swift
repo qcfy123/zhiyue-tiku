@@ -31,6 +31,8 @@ final class SmartPaperViewModel {
     var seed = ""
     var run: BuiltPractice?
     var message = ""
+    var busy = false
+    @ObservationIgnored private var task: Task<Void, Never>?
 
     init(store: AppStore, preset: String, collectionId: String, forceSource: String) {
         self.store = store
@@ -77,15 +79,53 @@ final class SmartPaperViewModel {
                            seed: seed.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    func generate() {
-        guard let res = store.buildSmartPaper(strategy: strategy) else {
-            message = "当前条件下没有可用题目，请放宽来源或筛选"
-            return
+    private func sourceLabel(_ s: String) -> String {
+        switch s {
+        case "bank": return "题库"
+        case "wrong": return "错题"
+        case "favorite": return "收藏"
+        case "collection": return "专题"
+        case "review": return "复习"
+        default: return s
         }
-        seed = res.strategy.seed
-        run = res.practice
-        message = "已生成 " + String(res.snapshot.selectedCount) + " 题（候选 "
-            + String(res.snapshot.candidateCount) + " 题，种子 " + res.strategy.seed + "）"
+    }
+
+    func generate() {
+        guard !busy else { return }
+        // 专题来源空集给出明确反馈（015）。
+        if sources == ["collection"] {
+            if collectionId.isEmpty {
+                message = "请先选择一个专题，或同时勾选题库 / 其他来源"
+                return
+            }
+            if store.collectionRefs(collectionId).isEmpty {
+                message = "所选专题里还没有题目，请先加入题目或更换专题"
+                return
+            }
+        }
+        busy = true
+        message = ""
+        let strat = strategy
+        task?.cancel()
+        task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await store.buildSmartPaperAsync(strategy: strat)
+            guard !Task.isCancelled else { return }
+            busy = false
+            task = nil
+            guard let res else {
+                message = "当前条件下没有可用题目，请放宽来源或筛选"
+                return
+            }
+            seed = res.strategy.seed
+            run = res.practice
+            let hitText = res.snapshot.sourceCounts.sorted { $0.key < $1.key }
+                .map { sourceLabel($0.key) + " " + String($0.value) + " 题" }
+                .joined(separator: " / ")
+            message = "已生成 " + String(res.snapshot.selectedCount) + " 题（候选 "
+                + String(res.snapshot.candidateCount) + " 题，种子 " + res.strategy.seed + "）"
+                + (hitText.isEmpty ? "" : "\n各来源命中：" + hitText)
+        }
     }
 }
 
@@ -117,7 +157,8 @@ private struct SmartPaperPage: View {
                 HStack {
                     Text("将按策略从候选题中抽取，不重复、不修改原题库").font(.caption2).foregroundColor(.secondary)
                     Spacer()
-                    GlassSmallButton(title: "生成并开始", icon: "play.fill", prominent: true) { vm.generate() }
+                    GlassSmallButton(title: vm.busy ? "生成中…" : "生成并开始", icon: "play.fill",
+                                     prominent: true, disabled: vm.busy) { vm.generate() }
                 }
             }
             .padding(.horizontal, 16)

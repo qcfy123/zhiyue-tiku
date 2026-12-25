@@ -50,10 +50,17 @@ private enum BackupWorker {
         var payload = job.payload
         payload.assets = AssetIndex(assetSchemaVersion: payload.assets.assetSchemaVersion,
                                     items: pairs.map { $0.meta })
-        let zip = BackupArchive.makeZip(payload: payload, assets: pairs, appVersion: job.appVersion,
-                                        platform: job.platform, now: job.now)
+        let zip: Data
         do {
+            if Task.isCancelled {
+                return BackupZipResult(data: nil, assetCount: pairs.count, warnings: warnings, error: "已取消")
+            }
+            zip = try BackupArchive.makeZip(payload: payload, assets: pairs, appVersion: job.appVersion,
+                                            platform: job.platform, now: job.now)
+            try Task.checkCancellation()
             try zip.write(to: job.url, options: .atomic)
+        } catch is CancellationError {
+            return BackupZipResult(data: nil, assetCount: pairs.count, warnings: warnings, error: "已取消")
         } catch {
             return BackupZipResult(data: nil, assetCount: pairs.count, warnings: warnings,
                                    error: error.localizedDescription)
@@ -75,6 +82,7 @@ private enum BackupWorker {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
             let photosDir = staging.appendingPathComponent("photos", isDirectory: true)
             for meta in parsed.payload.assets.items {
+                if Task.isCancelled { throw CancellationError() }
                 guard AssetStore.isValidRelativePath(meta.path), let d = parsed.files[meta.path] else {
                     throw BackupError.invalid("资源数据缺失：" + meta.path)
                 }
@@ -110,20 +118,53 @@ extension AppStore {
 
     var backupHistoryURL: URL { backupsDir.appendingPathComponent("index.json") }
 
+    /// 备份文件名只允许单层普通文件名，拒绝路径分隔符与穿越（A71）。
+    func isSafeBackupFileName(_ name: String) -> Bool {
+        guard !name.isEmpty, !name.contains("/"), !name.contains("\\"), !name.contains(".."), name != "." else { return false }
+        return true
+    }
+
+    private func backupURL(for record: BackupRecord) -> URL? {
+        guard isSafeBackupFileName(record.fileName) else { return nil }
+        return backupsDir.appendingPathComponent(record.fileName)
+    }
+
     func loadBackupHistory() {
-        guard let d = try? Data(contentsOf: backupHistoryURL),
-              let list = try? JSONDecoder().decode([BackupRecord].self, from: d) else {
+        guard FileManager.default.fileExists(atPath: backupHistoryURL.path) else {
             backupHistory = []
             return
         }
-        backupHistory = list.sorted { $0.createdAt > $1.createdAt }
+        guard let d = try? Data(contentsOf: backupHistoryURL) else {
+            backupHistory = []
+            backupNotice = "备份历史读取失败，请稍后重试"
+            return
+        }
+        if let list = try? JSONDecoder().decode([BackupRecord].self, from: d) {
+            backupHistory = list.sorted { $0.createdAt > $1.createdAt }
+            return
+        }
+        // 历史索引损坏不能静默当成空历史：另存损坏文件并提示（A75）。
+        let stamp = Clock.string().replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: " ", with: "_")
+        let broken = backupsDir.appendingPathComponent("index.broken-" + stamp + ".json")
+        try? d.write(to: broken, options: .atomic)
+        backupHistory = []
+        backupNotice = "备份历史文件损坏，已另存为 " + broken.lastPathComponent + "；备份 ZIP 仍保留在备份目录"
     }
 
-    private func saveBackupHistory() {
+    @discardableResult
+    private func saveBackupHistory() -> Bool {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let d = try? e.encode(backupHistory) {
-            try? d.write(to: backupHistoryURL, options: .atomic)
+        guard let d = try? e.encode(backupHistory) else {
+            backupNotice = "备份历史索引编码失败"
+            return false
+        }
+        do {
+            try d.write(to: backupHistoryURL, options: .atomic)
+            return true
+        } catch {
+            backupNotice = "备份历史索引写入失败：" + error.localizedDescription
+            return false
         }
     }
 
@@ -266,11 +307,16 @@ extension AppStore {
         let now = Date()
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyyMMdd-HHmmss"
-        let fileName = "zhiyue-backup-" + df.string(from: now) + ".zip"
+        df.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        var fileName = "zhiyue-backup-" + df.string(from: now) + ".zip"
+        var suffix = 1
+        while FileManager.default.fileExists(atPath: backupsDir.appendingPathComponent(fileName).path) {
+            fileName = "zhiyue-backup-" + df.string(from: now) + "-" + String(suffix) + ".zip"
+            suffix += 1
+        }
         let url = backupsDir.appendingPathComponent(fileName)
         let job = BackupZipJob(payload: payload, metas: metas, fileName: fileName, url: url,
-                               appVersion: "1.6.0", platform: "ios", now: now)
+                               appVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.6.1", platform: "ios", now: now)
         return (job, warnings)
     }
 
@@ -295,25 +341,39 @@ extension AppStore {
                                                                knowledgePoints: job.payload.knowledge.points.count,
                                                                assets: result.assetCount))
         backupHistory.insert(record, at: 0)
-        // 历史列表上限，手动备份不删除文件，只裁剪自动备份
-        if backupHistory.count > 100 { backupHistory = Array(backupHistory.prefix(100)) }
+        // 历史超过 100 条时同步删除被裁剪的旧归档文件，避免磁盘无限增长（A73）。
+        if backupHistory.count > 100 {
+            let dropped = Array(backupHistory.dropFirst(100))
+            backupHistory = Array(backupHistory.prefix(100))
+            for old in dropped {
+                if let u = backupURL(for: old) { try? FileManager.default.removeItem(at: u) }
+            }
+        }
         if auto {
             let keep = max(1, min(20, settings.backup.keepCount))
             let autos = backupHistory.filter { $0.auto }.sorted { $0.createdAt > $1.createdAt }
             if autos.count > keep {
                 for old in autos.dropFirst(keep) {
-                    try? FileManager.default.removeItem(at: backupsDir.appendingPathComponent(old.fileName))
+                    if let u = backupURL(for: old) { try? FileManager.default.removeItem(at: u) }
                     backupHistory.removeAll { $0.id == old.id }
                 }
             }
         }
-        saveBackupHistory()
+        if !saveBackupHistory() {
+            // 索引保存失败时回滚内存列表与本次文件，避免文件与历史不一致（A72）。
+            backupHistory.removeAll { $0.id == record.id }
+            try? FileManager.default.removeItem(at: job.url)
+            return nil
+        }
         backupNotice = "已创建完整备份：" + job.fileName + "（" + String(zip.count / 1024) + " KB）"
         return BackupOutcome(data: zip, fileName: job.fileName, record: record,
                              warnings: warnings + result.warnings)
     }
 
     func createBackup(auto: Bool = false, note: String = "") -> BackupOutcome? {
+        guard !dataBusy else { backupNotice = "另一个备份 / 同步任务正在执行，请稍后再试"; return nil }
+        dataBusy = true
+        defer { dataBusy = false }
         let prep = prepareBackup()
         let res = BackupWorker.makeZip(prep.job)
         return finishBackup(auto: auto, note: note, job: prep.job, warnings: prep.warnings, result: res)
@@ -321,6 +381,9 @@ extension AppStore {
 
     /// 后台线程生成完整备份 ZIP，完成后回主线程更新备份历史与提示，避免阻塞界面。
     func createBackupAsync(auto: Bool = false, note: String = "") async -> BackupOutcome? {
+        guard !dataBusy else { backupNotice = "另一个备份 / 同步任务正在执行，请稍后再试"; return nil }
+        dataBusy = true
+        defer { dataBusy = false }
         let prep = prepareBackup()
         let job = prep.job
         let res = await Task.detached(priority: .userInitiated) { BackupWorker.makeZip(job) }.value
@@ -338,17 +401,37 @@ extension AppStore {
         return await createBackupAsync(auto: true, note: "自动备份") != nil
     }
 
-    func deleteBackupRecord(_ id: String) {
-        guard let i = backupHistory.firstIndex(where: { $0.id == id }) else { return }
+    /// 删除备份：文件删除失败时不删历史记录（A74）；返回是否成功。
+    @discardableResult
+    func deleteBackupRecord(_ id: String) -> Bool {
+        guard let i = backupHistory.firstIndex(where: { $0.id == id }) else { return false }
         let rec = backupHistory[i]
-        try? FileManager.default.removeItem(at: backupsDir.appendingPathComponent(rec.fileName))
+        guard let u = backupURL(for: rec) else {
+            backupNotice = "备份文件名不安全，已拒绝删除：" + rec.fileName
+            return false
+        }
+        if FileManager.default.fileExists(atPath: u.path) {
+            do { try FileManager.default.removeItem(at: u) }
+            catch {
+                backupNotice = "删除备份文件失败：" + error.localizedDescription
+                return false
+            }
+        }
         backupHistory.remove(at: i)
-        saveBackupHistory()
+        return saveBackupHistory()
     }
 
     func readBackupArchiveData(_ id: String) -> Data? {
         guard let rec = backupHistory.first(where: { $0.id == id }) else { return nil }
-        return try? Data(contentsOf: backupsDir.appendingPathComponent(rec.fileName))
+        guard let u = backupURL(for: rec) else { return nil }
+        return try? Data(contentsOf: u)
+    }
+
+    /// 后台读取备份归档，避免大文件阻塞主线程（074）。
+    func readBackupArchiveDataAsync(_ id: String) async -> Data? {
+        guard let rec = backupHistory.first(where: { $0.id == id }) else { return nil }
+        guard let u = backupURL(for: rec) else { return nil }
+        return await Task.detached(priority: .userInitiated) { try? Data(contentsOf: u) }.value
     }
 
     /// 从 ZIP 完整备份恢复：先校验、落盘到临时目录，再替换资源与应用数据。
@@ -358,7 +441,14 @@ extension AppStore {
 
     /// 后台线程解析校验 ZIP 并暂存资源，完成后回主线程替换资源与数据。
     func restoreBackupZipAsync(_ data: Data) async -> String {
-        let res = await Task.detached(priority: .userInitiated) { BackupWorker.parseAndStage(data) }.value
+        guard !dataBusy else { return "另一个备份 / 同步任务正在执行，请稍后再试" }
+        dataBusy = true
+        defer { dataBusy = false }
+        let res = await Task.detached(priority: .userInitiated) {
+            if Task.isCancelled { return RestoreParseResult(payload: nil, stagingURL: nil,
+                                                           validationError: "已取消", stagingError: nil) }
+            return BackupWorker.parseAndStage(data)
+        }.value
         return finishRestore(res)
     }
 
@@ -372,6 +462,15 @@ extension AppStore {
         let stagedAssets = staging.appendingPathComponent("assets")
         let oldAssets = staging.appendingPathComponent("old-assets", isDirectory: true)
         do {
+            // 错题拍照原文件回填 photos/：先写并检查失败，失败就中止恢复（A11）。
+            let stagedPhotos = staging.appendingPathComponent("photos", isDirectory: true)
+            if let names = try? fm.contentsOfDirectory(atPath: stagedPhotos.path) {
+                for name in names {
+                    guard let u = PhotoStore.url(name) else { throw BackupError.invalid("照片文件名不安全：" + name) }
+                    let d = try Data(contentsOf: stagedPhotos.appendingPathComponent(name))
+                    try d.write(to: u, options: .atomic)
+                }
+            }
             // 先把旧资源目录挪到暂存区，再把新资源移入；失败时回滚旧目录，避免失败路径丢失现有资源
             var backedUpOld = false
             if fm.fileExists(atPath: assetsDir.path) {
@@ -384,15 +483,6 @@ extension AppStore {
                 } catch {
                     if backedUpOld { try? fm.moveItem(at: oldAssets, to: assetsDir) }
                     throw error
-                }
-            }
-            // 错题拍照原文件回填 photos/
-            let stagedPhotos = staging.appendingPathComponent("photos", isDirectory: true)
-            if let names = try? fm.contentsOfDirectory(atPath: stagedPhotos.path) {
-                for name in names {
-                    guard let u = PhotoStore.url(name),
-                          let d = try? Data(contentsOf: stagedPhotos.appendingPathComponent(name)) else { continue }
-                    try? d.write(to: u, options: .atomic)
                 }
             }
         } catch {
@@ -423,6 +513,8 @@ extension AppStore {
             SecretStore.webdavPassword = settings.sync.davPass
             settings.sync.davPass = ""
         }
+        dataGeneration &+= 1
+        invalidateSearchCache()
         save()
         let summary = "已从完整备份恢复 " + String(papers.count) + " 套试卷 / " + String(wrong.count)
             + " 条错题 / " + String(records.count) + " 条记录 / " + String(assets.items.count) + " 个资源"
@@ -437,6 +529,22 @@ extension AppStore {
         return DedupCheck.check(papers: papers, wrong: wrong, records: records, study: study,
                                 knowledge: knowledge, merges: questionMerges, assets: assets,
                                 missingAssetFiles: missing)
+    }
+
+    /// 后台扫描数据问题（076）；检查对象先快照，扫描期间界面不卡顿。
+    func runDataCheckAsync() async -> DataCheckReport {
+        let ps = papers
+        let ws = wrong
+        let rs = records
+        let st = study
+        let kn = knowledge
+        let mg = questionMerges
+        let aset = assets
+        return await Task.detached(priority: .userInitiated) {
+            let missing = Set(aset.items.filter { !AssetStore.exists(relativePath: $0.path) }.map { $0.assetId })
+            return DedupCheck.check(papers: ps, wrong: ws, records: rs, study: st, knowledge: kn,
+                                    merges: mg, assets: aset, missingAssetFiles: missing)
+        }.value
     }
 
     /// 自动修复单条可修复问题；返回是否修复成功。
@@ -609,8 +717,15 @@ extension AppStore {
                     workingWrong[wi].question.id = keepParsed?.questionId ?? workingWrong[wi].question.id
                     if let kp = keepPaper { workingWrong[wi].paperTitle = kp.title }
                     if let kq = keepQuestion { workingWrong[wi].question = kq }
+                    // 去重键同步重算：旧 WrongItem.key 不更新会永远匹配不到规范题目（A06）。
+                    workingWrong[wi].key = wrongKey(workingWrong[wi].paperId, workingWrong[wi].question)
                     workingWrong[wi].updatedAt = now
                 }
+            }
+            // AI 分析里的旧引用一并迁移到规范题，避免历史分析失联（044）。
+            for ai in aiAnalyses.indices where aiAnalyses[ai].questionRef == old || aiAnalyses[ai].questionRef == oldRaw {
+                aiAnalyses[ai].questionRef = keep
+                aiAnalyses[ai].updatedAt = now
             }
             // 每日记录引用
             for date in Array(study.dailyRecords.keys) {

@@ -68,6 +68,29 @@ enum SmartPaperBuilder {
         return out
     }
 
+    /// 单个来源是否命中某一题。
+    static func matchesSource(_ it: QuestionSearchItem, source: String,
+                              strategy: SmartPaperStrategy) -> Bool {
+        switch source {
+        case "bank": return true
+        case "wrong": return it.hasWrong
+        case "favorite": return it.isFavorite
+        case "collection":
+            if strategy.collectionId.isEmpty { return !it.collectionIds.isEmpty }
+            return it.collectionIds.contains(strategy.collectionId)
+        case "review": return it.reviewState != nil
+        default: return false
+        }
+    }
+
+    static func sourceHitCounts(_ items: [QuestionSearchItem], strategy: SmartPaperStrategy) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for s in strategy.sources {
+            out[s] = items.filter { matchesSource($0, source: s, strategy: strategy) }.count
+        }
+        return out
+    }
+
     static func candidates(_ items: [QuestionSearchItem], strategy: SmartPaperStrategy,
                            merges: [String: QuestionMerge]) -> [QuestionSearchItem] {
         let sources = Set(strategy.sources)
@@ -223,6 +246,7 @@ enum SmartPaperBuilder {
         }
         let seedValue = UInt32(strategy.seed) ?? HashUtil.fnv1a32Value(strategy.seed)
         var rng = Mulberry32(seed: seedValue)
+        let hits = sourceHitCounts(items, strategy: strategy)
         let pool = candidates(items, strategy: strategy, merges: merges)
         guard !pool.isEmpty else { return nil }
 
@@ -359,7 +383,7 @@ enum SmartPaperBuilder {
         if f.subjects.isEmpty, subjects.count == 1, let s = subjects.first { f.subjects = [s] }
         let snapshot = SmartGenerationSnapshot(candidateCount: pool.count, selectedCount: qs.count,
                                                typeCounts: typeCounts, difficultyCounts: diffCounts,
-                                               createdAt: Clock.iso(now))
+                                               createdAt: Clock.iso(now), sourceCounts: hits)
         let source = PracticeSource(kind: "smart", filters: f, questionRefs: refs,
                                     collectionId: strategy.collectionId,
                                     smartStrategy: strategy, smartSnapshot: snapshot)

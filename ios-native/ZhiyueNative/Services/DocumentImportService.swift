@@ -7,7 +7,7 @@ struct PendingDraftImage: Sendable {
     var name: String
 }
 
-struct DocumentParseResult {
+struct DocumentParseResult: Sendable {
     var format: String = ""
     var drafts: [ImportQuestionDraft] = []
     var warnings: [String] = []
@@ -32,8 +32,16 @@ enum DocumentImporter {
     static func parse(data: Data, fileName: String) async -> DocumentParseResult {
         let fmt = format(fileName: fileName)
         if fmt == "pdf" { return await parsePDF(data: data, fileName: fileName) }
-        if fmt == "docx" { return parseDOCX(data: data, fileName: fileName) }
-        if fmt == "xlsx" { return parseXLSXDefault(data: data, fileName: fileName) }
+        if fmt == "docx" {
+            return await Task.detached(priority: .userInitiated) {
+                parseDOCX(data: data, fileName: fileName)
+            }.value
+        }
+        if fmt == "xlsx" {
+            return await Task.detached(priority: .userInitiated) {
+                parseXLSXDefault(data: data, fileName: fileName)
+            }.value
+        }
         return DocumentParseResult(format: fmt, error: "仅支持 .pdf / .docx / .xlsx 文档（JSON / CSV 请走普通导入）")
     }
 
@@ -48,19 +56,40 @@ enum DocumentImporter {
         var out = DocumentParseResult(format: "PDF")
         var ocrPages = 0
         var emptyPages = 0
+        // 跨页题目延续（A57）：把所有页文本拼成一份连续文本统一解析，再按行号回填每页页码。
+        var pageLineRanges: [(page: Int, start: Int, end: Int)] = []
+        var lineCursor = 1
         for p in pages {
-            let drafts = QuestionTextParser.parse(p.text, sourceFileId: fileName, sourcePage: p.pageIndex)
-            let start = out.drafts.count
-            out.drafts.append(contentsOf: drafts)
+            let lineCount = max(1, p.text.components(separatedBy: "\n").count)
+            pageLineRanges.append((p.pageIndex, lineCursor, lineCursor + lineCount - 1))
+            lineCursor += lineCount
+        }
+        let combined = pages.map(\.text).joined(separator: "\n")
+        var drafts = QuestionTextParser.parse(combined, sourceFileId: fileName)
+        for i in drafts.indices {
+            let sp = drafts[i].sourceParagraph ?? 0
+            if let hit = pageLineRanges.first(where: { sp >= $0.start && sp <= $0.end }) {
+                drafts[i].sourcePage = hit.page
+            }
+        }
+        out.drafts = drafts
+        for p in pages {
             if p.usedOCR { ocrPages += 1 }
-            if drafts.isEmpty {
-                if !p.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { emptyPages += 1 }
-                continue
+            if drafts.isEmpty && !p.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { emptyPages += 1 }
+            guard let img = p.imageData, !img.isEmpty else { continue }
+            // 页面图片绑定到本页第一道题；本页没有题目时绑定到下一道题，仍没有再退回上一道题。
+            let pageRange = pageLineRanges.first { $0.page == p.pageIndex }
+            let startLine = pageRange?.start ?? 0
+            let endLine = pageRange?.end ?? 0
+            var target = drafts.firstIndex { ($0.sourceParagraph ?? 0) >= startLine && ($0.sourceParagraph ?? 0) <= endLine }
+            if target == nil {
+                target = drafts.firstIndex { ($0.sourceParagraph ?? 0) >= startLine }
+                    ?? drafts.lastIndex { ($0.sourceParagraph ?? 0) <= endLine }
             }
-            if let img = p.imageData, !img.isEmpty {
-                out.pendingImages.append(PendingDraftImage(draftIndex: start, data: img,
-                                                           mimeType: "image/jpeg", name: "page-" + String(p.pageIndex) + ".jpg"))
-            }
+            guard let idx = target, drafts.indices.contains(idx) else { continue }
+            out.pendingImages.append(PendingDraftImage(draftIndex: idx, data: img,
+                                                       mimeType: "image/jpeg",
+                                                       name: "page-" + String(p.pageIndex) + ".jpg"))
         }
         if ocrPages > 0 { out.warnings.append("有 " + String(ocrPages) + " 页为扫描页，已用 OCR 识别，请重点校对") }
         if emptyPages > 0 { out.warnings.append("有 " + String(emptyPages) + " 页未识别到题目，可检查原文") }
@@ -94,6 +123,10 @@ enum DocumentImporter {
                                                        mimeType: img.mimeType, name: img.name))
         }
         if !parsed.images.isEmpty {
+            let unsupported = parsed.images.filter { $0.mimeType == "application/octet-stream" }.count
+            if unsupported > 0 {
+                out.warnings.append("有 " + String(unsupported) + " 张矢量图（SVG/EMF/WMF）无法直接渲染，已保留资源但可能无法显示")
+            }
             out.warnings.append("已提取 " + String(parsed.images.count) + " 张文档图片，关联到相邻题目，请在预览中确认")
         }
         if out.drafts.isEmpty {
@@ -138,8 +171,18 @@ enum DocumentImporter {
         let (drafts, warns) = XlsxParser.drafts(from: sheet, headerRow: headerRow, mapping: mapping, sourceFileId: fileName)
         out.drafts = drafts
         out.warnings = warns
+        if sheet.truncated { out.warnings.append("工作表超出安全行列上限（5000 行 / 200 列），已截断以防内存占用过大") }
         if drafts.isEmpty { out.error = "没有解析出题目，请调整表头行或字段映射" }
         return out
+    }
+
+    /// 后台解析 XLSX（A33 / #033：调整映射不在主线程重解析）。
+    static func parseXLSXAsync(data: Data, fileName: String, sheetIndex: Int, headerRow: Int,
+                               mapping: [String: String]) async -> DocumentParseResult {
+        await Task.detached(priority: .userInitiated) {
+            parseXLSX(data: data, fileName: fileName, sheetIndex: sheetIndex,
+                      headerRow: headerRow, mapping: mapping)
+        }.value
     }
 
     /// 把待附加图片登记为资源并写入草稿题干；返回更新后的草稿。
@@ -183,6 +226,35 @@ enum DocumentImporter {
         var msg = "已导入 " + String(added.added) + " 套试卷 / " + String(added.questions) + " 题"
         if skipped > 0 { msg += "；跳过 " + String(skipped) + " 道无效草稿" }
         let uniqWarn = Array(Set(warnings)).sorted()
+        if !uniqWarn.isEmpty { msg += "\n⚠️ " + uniqWarn.prefix(8).joined(separator: "\n⚠️ ") }
+        return (added.added, added.questions, msg)
+    }
+
+    /// 后台构建 Question 并写库（#062：导入应用不在主线程逐题转换）。
+    @MainActor
+    static func applyAsync(drafts: [ImportQuestionDraft], title: String, subject: String = "",
+                           duration: Int = 30, store: AppStore) async -> (added: Int, questions: Int, message: String) {
+        let built = await Task.detached(priority: .userInitiated) { () -> ([Question], [String], Int) in
+            var qs: [Question] = []
+            var warnings: [String] = []
+            var skipped = 0
+            for d in drafts {
+                let (qOpt, ws) = QuestionTextParser.makeQuestion(from: d)
+                warnings.append(contentsOf: ws)
+                guard let q = qOpt else { skipped += 1; continue }
+                qs.append(q)
+            }
+            return (qs, warnings, skipped)
+        }.value
+        let qs = built.0
+        guard !qs.isEmpty else { return (0, 0, "没有可导入的题目：请检查题干是否为空") }
+        let paperTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "文档导入的试卷" : title
+        let paper = Paper(title: paperTitle, subject: subject, duration: max(5, duration), summary: "由文档导入",
+                          questions: qs)
+        let added = store.addPapers([paper])
+        var msg = "已导入 " + String(added.added) + " 套试卷 / " + String(added.questions) + " 题"
+        if built.2 > 0 { msg += "；跳过 " + String(built.2) + " 道无效草稿" }
+        let uniqWarn = Array(Set(built.1)).sorted()
         if !uniqWarn.isEmpty { msg += "\n⚠️ " + uniqWarn.prefix(8).joined(separator: "\n⚠️ ") }
         return (added.added, added.questions, msg)
     }

@@ -161,27 +161,30 @@ static FILE *zycOutFile(ZycJob *job, char *pathBuf, size_t cap, const char *tag)
     return f;
 }
 
-static char *zycReadFile(const char *path) {
+/* 读取运行输出文件；*ok 为 0 表示读取失败（与真正的空输出区分，A77）。 */
+static char *zycReadFile(const char *path, int *ok) {
     FILE *f;
     long sz;
     char *buf;
     size_t rd;
 
+    if (ok) *ok = 0;
     f = fopen(path, "rb");
-    if (f == NULL)
-        return strdup("");
-    fseek(f, 0, SEEK_END);
+    if (f == NULL) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return strdup(""); }
+    if (sz < 0) { fclose(f); return NULL; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
     if (sz > ZYC_MAX_OUT) sz = ZYC_MAX_OUT;
     buf = (char *)malloc((size_t)sz + 64);
-    if (buf == NULL) { fclose(f); return strdup(""); }
+    if (buf == NULL) { fclose(f); return NULL; }
     rd = fread(buf, 1, (size_t)sz, f);
+    if (ferror(f)) { free(buf); fclose(f); return NULL; }
     buf[rd] = '\0';
     fclose(f);
     if (rd >= (size_t)ZYC_MAX_OUT)
         strcat(buf, "\n…（输出过长，已截断）");
+    if (ok) *ok = 1;
     return buf;
 }
 
@@ -300,8 +303,27 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
         r.output = strdup("无法创建临时输入输出文件");
         return r;
     }
-    if (stdinText != NULL && *stdinText != '\0')
-        fputs(stdinText, job->fin);
+    if (stdinText != NULL && *stdinText != '\0') {
+        // write 可能短写：循环写完 stdin，避免输入被截断（A76）。
+        size_t total = strlen(stdinText), off = 0;
+        while (off < total) {
+            size_t w = fwrite(stdinText + off, 1, total - off, job->fin);
+            if (w == 0) break;
+            off += w;
+        }
+        if (off < total || fflush(job->fin) != 0) {
+            fclose(job->fin); job->fin = NULL;
+            fclose(job->fout); job->fout = NULL;
+            fclose(job->ferr); job->ferr = NULL;
+            unlink(job->inPath); unlink(job->outPath); unlink(job->errPath);
+            free(job->src); free(job);
+            gLastJob = NULL;
+            pthread_mutex_unlock(&gRunLock);
+            r.exitCode = -2;
+            r.output = strdup("无法完整写入运行输入（标准输入），请检查设备存储后重试");
+            return r;
+        }
+    }
     rewind(job->fin);
     gLastJob = job;
 
@@ -354,8 +376,26 @@ ZycCResult zyc_run_c(const char *source, const char *stdinText, int timeoutMs) {
     r.exitCode = job->exitCode;
 
     /* worker 已 fclose 三个文件；按路径读出内容后再删除 */
-    outText = zycReadFile(job->outPath);
-    errText = zycReadFile(job->errPath);
+    {
+        int outOk = 0, errOk = 0;
+        outText = zycReadFile(job->outPath, &outOk);
+        errText = zycReadFile(job->errPath, &errOk);
+        if (!outOk || !errOk) {
+            free(outText);
+            free(errText);
+            unlink(job->inPath);
+            unlink(job->outPath);
+            unlink(job->errPath);
+            free(job->src);
+            free(job);
+            gLastJob = NULL;
+            pthread_mutex_unlock(&gRunLock);
+            r.exitCode = -2;
+            r.timedOut = 0;
+            r.output = strdup("读取程序运行结果失败：无法读取临时输出文件");
+            return r;
+        }
+    }
     unlink(job->inPath);
     unlink(job->outPath);
     unlink(job->errPath);

@@ -157,24 +157,27 @@ struct AIClient {
             throw AIError.http(code, String(text.prefix(240)))
         }
 
-        var emitted = false
+        var accumulated = ""
         var plain = ""
         for try await line in bytes.lines {
+            if Task.isCancelled { throw CancellationError() }
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("data:") {
                 let payload = String(t.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                if payload == "[DONE]" { return }
+                if payload == "[DONE]" { break }
                 if let d = AIClient.delta(payload, format: cfg.format) {
-                    emitted = true
+                    accumulated += d
                     onDelta(d)
                 }
             } else if !t.isEmpty {
                 plain += line
             }
         }
-        if emitted { return }
+        // 收到 [DONE] 不代表回答正文有效：累计正文必须非空才算成功（012）。
+        if !accumulated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         // 有的网关不按 SSE 走：整段 JSON 也认。
-        if let whole = AIClient.whole(plain, format: cfg.format) {
+        if let whole = AIClient.whole(plain, format: cfg.format),
+           !whole.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             onDelta(whole)
             return
         }

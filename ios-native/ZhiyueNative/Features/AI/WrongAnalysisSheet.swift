@@ -17,6 +17,7 @@ struct WrongAnalysisSheet: View {
     @State private var loading = false
     @State private var error = ""
     @State private var confirm = false
+    @State private var analysisTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -50,13 +51,19 @@ struct WrongAnalysisSheet: View {
             .navigationTitle("AI 错因分析")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("关闭") {
+                        analysisTask?.cancel()
+                        dismiss()
+                    }
+                }
             }
             .onAppear {
                 let current = store.question(for: request.ref)?.question ?? request.question
                 analysis = store.findAnalysis(questionRef: request.ref, question: current,
                                               userAnswer: request.userAnswer)
             }
+            .onDisappear { analysisTask?.cancel() }
             .confirmationDialog("开始 AI 分析？", isPresented: $confirm, titleVisibility: .visible) {
                 Button("开始分析") { analyze(false) }
                 Button("取消", role: .cancel) {}
@@ -92,7 +99,8 @@ struct WrongAnalysisSheet: View {
                     _ = store.addToReview(request.ref)
                     store.toast("已加入间隔复习")
                 }
-                GlassSmallButton(title: "重新分析", icon: "arrow.clockwise") { analyze(true) }
+                GlassSmallButton(title: loading ? "分析中…" : "重新分析", icon: "arrow.clockwise",
+                                 disabled: loading) { analyze(true) }
                 Spacer()
             }
             .padding(.top, 4)
@@ -111,9 +119,14 @@ struct WrongAnalysisSheet: View {
         guard !loading else { return }
         loading = true
         error = ""
-        Task { @MainActor in
-            let res = await store.analyzeWrong(questionRef: request.ref, userAnswer: request.userAnswer,
-                                               attemptId: request.attemptId, force: force)
+        analysisTask?.cancel()
+        let ref = request.ref
+        let ua = request.userAnswer
+        let aid = request.attemptId
+        analysisTask = Task { @MainActor in
+            let res = await store.analyzeWrong(questionRef: ref, userAnswer: ua,
+                                               attemptId: aid, force: force)
+            guard !Task.isCancelled else { return }
             loading = false
             switch res {
             case .success(let a): analysis = a

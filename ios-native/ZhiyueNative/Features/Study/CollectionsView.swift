@@ -28,20 +28,22 @@ struct CollectionsView: View {
     @State private var pendingDelete: StudyCollection?
 
     var body: some View {
+        let collections = store.activeCollections()
+        let byRef = Dictionary(uniqueKeysWithValues: store.searchItems().map { ($0.ref, $0) })
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 Text("把重点题、易错题分到不同专题里，一题可同时属于多个专题；删除专题不会删除题目与笔记。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .padding(.horizontal, 4)
-                if store.activeCollections().isEmpty {
+                if collections.isEmpty {
                     GlassEmptyState(icon: "folder.badge.plus",
                                     title: "还没有专题",
                                     hint: "新建一个专题，把搜索到或做错的题收进来，随时整组练习",
                                     actionTitle: "新建专题") { editor = CollectionEditorTarget() }
                 } else {
-                    ForEach(store.activeCollections()) { c in
-                        Button { openCollection = c } label: { collectionCard(c) }
+                    ForEach(collections) { c in
+                        Button { openCollection = c } label: { collectionCard(c, byRef: byRef) }
                             .buttonStyle(GlassPressStyle(scale: 0.985))
                             .contextMenu {
                                 Button { editor = CollectionEditorTarget(existing: c) } label: {
@@ -85,11 +87,9 @@ struct CollectionsView: View {
         }
     }
 
-    private func collectionCard(_ c: StudyCollection) -> some View {
-        let refs = Set(store.collectionRefs(c.id))
-        let items = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                              wrong: store.wrong, records: store.records)
-        let inside = items.filter { refs.contains($0.ref) }
+    private func collectionCard(_ c: StudyCollection, byRef: [String: QuestionSearchItem]) -> some View {
+        // 复用 AppStore 的全局索引缓存，不再为每张专题卡片重建整库索引（013）。
+        let inside = store.collectionRefs(c.id).compactMap { byRef[$0] }
         let done = inside.filter { $0.timesDone > 0 }
         let rate = done.isEmpty ? 0 : done.reduce(0.0) { $0 + $1.correctRate } / Double(done.count)
         return VStack(alignment: .leading, spacing: 8) {
@@ -124,6 +124,12 @@ struct CollectionEditorSheet: View {
     @State private var desc = ""
     @State private var color = "orange"
     @State private var loaded = false
+    @State private var base: StudyCollection?
+    @State private var errorMsg = ""
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var nameConflict: Bool { store.collectionNameExists(trimmedName, excluding: existing?.id) }
+    private var canSave: Bool { !trimmedName.isEmpty && !nameConflict }
 
     var body: some View {
         NavigationStack {
@@ -132,6 +138,9 @@ struct CollectionEditorSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("专题名称").font(.caption).foregroundColor(.secondary)
                         TextField("如：考试重点", text: $name).glassField(12)
+                        if nameConflict {
+                            Text("已存在同名专题，请换一个名称").font(.caption2).foregroundColor(.orange)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("说明（可选）").font(.caption).foregroundColor(.secondary)
@@ -159,6 +168,9 @@ struct CollectionEditorSheet: View {
                     }
                 }
                 .padding(16)
+                if !errorMsg.isEmpty {
+                    Text(errorMsg).font(.caption).foregroundColor(.orange).padding(.horizontal, 16)
+                }
             }
             .pageBG()
             .navigationTitle(existing == nil ? "新建专题" : "编辑专题")
@@ -169,16 +181,27 @@ struct CollectionEditorSheet: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("保存") {
-                        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !n.isEmpty else { return }
+                        guard canSave else { return }
                         if let existing {
-                            store.updateCollection(existing.id, name: n, description: desc, color: color)
+                            // 字段级合并：其他窗口修改过的字段保留（196）。
+                            let latest = store.activeCollections().first { $0.id == existing.id } ?? existing
+                            let b = base ?? existing
+                            let finalName = trimmedName != b.name ? trimmedName : latest.name
+                            let finalDesc = desc != b.description ? desc : latest.description
+                            let finalColor = color != b.color ? color : latest.color
+                            store.updateCollection(existing.id, name: finalName, description: finalDesc, color: finalColor)
+                            if store.activeCollections().first(where: { $0.id == existing.id })?.name == finalName {
+                                dismiss()
+                            } else {
+                                errorMsg = "保存失败：名称可能与其他窗口新建的专题重复"
+                            }
+                        } else if store.createCollection(name: trimmedName, description: desc, color: color) != nil {
+                            dismiss()
                         } else {
-                            store.createCollection(name: n, description: desc, color: color)
+                            errorMsg = "创建失败：名称可能已存在"
                         }
-                        dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSave)
                 }
             }
         }
@@ -186,6 +209,7 @@ struct CollectionEditorSheet: View {
             guard !loaded else { return }
             loaded = true
             if let existing {
+                base = existing
                 name = existing.name
                 desc = existing.description
                 color = existing.color
@@ -204,30 +228,33 @@ struct CollectionDetailView: View {
     @State private var editorTarget: CollectionEditorTarget?
     @State private var confirmDelete = false
     @State private var showSmart = false
+    @State private var visibleCount = 50
 
     private var collection: StudyCollection? {
         store.activeCollections().first { $0.id == collectionId }
     }
 
-    private var items: [QuestionSearchItem] {
-        let refs = Set(store.collectionRefs(collectionId))
-        guard !refs.isEmpty else { return [] }
-        let all = QuestionSearchEngine.build(papers: store.papers, study: store.study,
-                                             wrong: store.wrong, records: store.records)
-        return all.filter { refs.contains($0.ref) }
-    }
-
     var body: some View {
+        let byRef = Dictionary(uniqueKeysWithValues: store.searchItems().map { ($0.ref, $0) })
+        let items = store.collectionRefs(collectionId).compactMap { byRef[$0] }
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 if let c = collection {
-                    header(c)
+                    header(c, items: items)
                     if items.isEmpty {
                         GlassEmptyState(icon: "tray",
                                         title: "专题里还没有题目",
                                         hint: "在搜索页或题目详情里长按 / 点专题胶囊，把题目加入这个专题")
                     } else {
-                        ForEach(items) { item in row(item) }
+                        // 分页渐进加载，大专题不在首屏一次性构建全部行（109）。
+                        ForEach(items.prefix(visibleCount)) { item in row(item) }
+                        if items.count > visibleCount {
+                            GlassSmallButton(title: "加载更多（剩余 " + String(items.count - visibleCount) + " 题）",
+                                             icon: "chevron.down") {
+                                visibleCount = min(items.count, visibleCount + 50)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 } else {
                     GlassEmptyState(icon: "folder.badge.minus", title: "专题已删除", hint: "返回上一页查看其他专题")
@@ -281,7 +308,7 @@ struct CollectionDetailView: View {
         }
     }
 
-    private func header(_ c: StudyCollection) -> some View {
+    private func header(_ c: StudyCollection, items: [QuestionSearchItem]) -> some View {
         let done = items.filter { $0.timesDone > 0 }
         let rate = done.isEmpty ? 0 : done.reduce(0.0) { $0 + $1.correctRate } / Double(done.count)
         return VStack(alignment: .leading, spacing: 10) {

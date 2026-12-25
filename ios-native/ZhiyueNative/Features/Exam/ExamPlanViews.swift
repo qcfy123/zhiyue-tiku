@@ -10,12 +10,13 @@ struct ExamPlanListView: View {
     @Environment(AppStore.self) private var store
     @State private var editor: ExamEditorTarget?
     @State private var pendingDelete: ExamPlan?
+    @State private var pendingArchive: ExamPlan?
+    @State private var snapshot: DailyPlanSnapshot?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                let snap = store.dailySnapshot()
-                if !snap.examPlanId.isEmpty {
+                if let snap = snapshot, !snap.examPlanId.isEmpty {
                     activeCard(snap)
                 }
                 if store.examPlans.plans.isEmpty {
@@ -49,7 +50,31 @@ struct ExamPlanListView: View {
         } message: {
             Text("只删除备考计划，不影响题库、错题与历史记录。")
         }
-        .onAppear { store.refreshExamPlanStatuses() }
+        .confirmationDialog("归档这个考试计划？", isPresented: Binding(get: { pendingArchive != nil },
+                                                              set: { if !$0 { pendingArchive = nil } }),
+                            titleVisibility: .visible) {
+            Button("归档", role: .destructive) {
+                if let p = pendingArchive { store.setExamPlanStatus(p.id, status: "archived") }
+                pendingArchive = nil
+            }
+            Button("取消", role: .cancel) { pendingArchive = nil }
+        } message: {
+            Text("归档后计划不再参与每日任务安排，可在计划卡片里取消归档恢复。")
+        }
+        .onChange(of: store.studyRevision) { _, _ in
+            snapshot = store.dailySnapshot()
+        }
+        .task {
+            // 计划状态按时间自动推进；页面停留期间每分钟刷新一次，不再只在 onAppear 刷新（100）。
+            snapshot = store.dailySnapshot()
+            store.refreshExamPlanStatuses()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard !Task.isCancelled else { return }
+                store.refreshExamPlanStatuses()
+                snapshot = store.dailySnapshot()
+            }
+        }
     }
 
     private func activeCard(_ snap: DailyPlanSnapshot) -> some View {
@@ -114,12 +139,22 @@ struct ExamPlanListView: View {
                     GlassSmallButton(title: "恢复", icon: "play.circle") {
                         store.setExamPlanStatus(plan.id, status: "active")
                     }
+                } else if st == "completed" {
+                    GlassSmallButton(title: "重新激活", icon: "arrow.clockwise") {
+                        store.setExamPlanStatus(plan.id, status: "active")
+                    }
+                } else if st == "archived" {
+                    GlassSmallButton(title: "取消归档", icon: "arrow.uturn.backward") {
+                        store.setExamPlanStatus(plan.id, status: "active")
+                    }
                 }
                 GlassSmallButton(title: "编辑", icon: "pencil") { editor = ExamEditorTarget(existing: plan) }
                 Spacer()
                 Menu {
-                    Button { store.setExamPlanStatus(plan.id, status: "archived") } label: {
-                        Label("归档", systemImage: "archivebox")
+                    if st != "archived" {
+                        Button { pendingArchive = plan } label: {
+                            Label("归档", systemImage: "archivebox")
+                        }
                     }
                     Button(role: .destructive) { pendingDelete = plan } label: {
                         Label("删除", systemImage: "trash")
@@ -162,6 +197,7 @@ struct ExamPlanEditorSheet: View {
     @State private var weakPct = 40
     @State private var newPct = 20
     @State private var loaded = false
+    @State private var base: ExamPlan?
 
     var body: some View {
         NavigationStack {
@@ -222,6 +258,7 @@ struct ExamPlanEditorSheet: View {
             guard !loaded else { return }
             loaded = true
             if let e = existing {
+                base = e
                 name = e.name
                 if let d = e.examDate() { examDate = d }
                 targetScore = e.targetScore
@@ -239,13 +276,20 @@ struct ExamPlanEditorSheet: View {
         let s = ExamPlanStrategy(reviewRatio: Double(reviewPct) / 100, weakRatio: Double(weakPct) / 100, newRatio: Double(newPct) / 100)
         let kpIds = Array(selectedKps).sorted()
         if var e = existing {
-            e.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            e.examAt = Clock.iso(examDate)
-            e.targetScore = targetScore
-            e.dailyMinutes = dailyMinutes
-            e.note = note
-            e.knowledgePointIds = kpIds
-            e.strategy = s
+            // 字段级合并：其他窗口改过的字段保留，只提交本窗口实际修改的字段（195）。
+            let latest = store.examPlans.plans.first { $0.id == e.id } ?? e
+            let b = base ?? e
+            let newName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if newName != b.name { e.name = newName }
+            let newDate = Clock.iso(examDate)
+            if newDate != Clock.iso(b.examDate() ?? examDate) { e.examAt = newDate }
+            if targetScore != b.targetScore { e.targetScore = targetScore }
+            if dailyMinutes != b.dailyMinutes { e.dailyMinutes = dailyMinutes }
+            if note != b.note { e.note = note }
+            if kpIds != b.knowledgePointIds { e.knowledgePointIds = kpIds }
+            if s != b.strategy { e.strategy = s }
+            e.status = latest.status
+            e.createdAt = latest.createdAt
             store.updateExamPlan(e)
         } else {
             let p = ExamPlan(name: name.trimmingCharacters(in: .whitespacesAndNewlines),

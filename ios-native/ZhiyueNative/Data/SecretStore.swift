@@ -40,7 +40,7 @@ enum SecretStore {
         return s
     }
 
-    /// 写入（空串等于删除）。返回是否成功，调用方需要时再提示。
+    /// 写入（空串等于删除）。先尝试原地更新，失败时保留旧值不先删后写（043 / A12）。
     @discardableResult
     static func save(_ value: String, to slot: Slot) -> Bool {
         let base: [String: Any] = [
@@ -48,10 +48,25 @@ enum SecretStore {
             kSecAttrService as String: slot.service,
             kSecAttrAccount as String: slot.account
         ]
-        SecItemDelete(base as CFDictionary)
-        if value.isEmpty { return true }
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(value.utf8)
+        let lookup = base.merging([kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]) { _, new in new }
+        var item: CFTypeRef?
+        let exists = SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess
+        if exists {
+            let attrs: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            ]
+            let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+            if status == errSecSuccess { return true }
+            // 更新失败时再尝试新增（例如钥匙串条目损坏），但不先删除旧条目。
+        }
         var add = base
-        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }

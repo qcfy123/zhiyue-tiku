@@ -258,13 +258,18 @@ struct WebDAVClient {
     }
 
     /// 读一个文件。404 返回 nil 而不是抛错：首次同步时远端本来就没有这些文件。
+    /// 非 UTF-8 响应明确报错，不再和「文件不存在」混为一谈（A31）。
     func get(_ path: String) async throws -> String? {
         let (code, body) = try await send("GET", path, body: nil, contentType: nil, timeout: 60)
         if code == 404 { return nil }
         guard (200..<300).contains(code) else {
             throw DavError.http(code, WebDAVClient.text(body))
         }
-        return String(data: body, encoding: .utf8)
+        if body.isEmpty { return "" }
+        guard let s = String(data: body, encoding: .utf8) else {
+            throw DavError.network("云端文件不是 UTF-8 文本：" + path)
+        }
+        return s
     }
 
     /// 上传二进制资源（图片 / 附件）。
@@ -314,8 +319,9 @@ struct WebDAVClient {
     /// 207 是标准多状态响应，200 也算通；404 说明目录可达、只是还没有数据，同样算通。
     func probe() async throws -> String {
         guard let target = url(path: "meta.json") else { throw DavError.badURL }
-        let (code, _) = try await send("PROPFIND", "meta.json", body: nil, contentType: nil, timeout: 25)
+        let (code, body) = try await send("PROPFIND", "meta.json", body: nil, contentType: nil, timeout: 25)
         if code == 207 || code == 200 || code == 404 { return "可达：" + target.absoluteString }
-        return "响应 " + String(code) + "：" + target.absoluteString
+        // 非预期状态码必须作为失败抛出，不能再显示“连接成功”（A30）。
+        throw DavError.http(code, WebDAVClient.text(body))
     }
 }

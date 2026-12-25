@@ -24,6 +24,8 @@ private struct WrongBookContent: View {
     @State private var detail: WrongItem?
     /// 批量删除的二次确认弹窗。
     @State private var confirmBatchDelete = false
+    @State private var confirmClearMastered = false
+    @State private var pendingRemove: WrongItem?
     @State private var showSmart = false
 
     @MainActor
@@ -76,11 +78,13 @@ private struct WrongBookContent: View {
                                         Label(item.mastered ? "标为未掌握" : "标为已掌握",
                                               systemImage: item.mastered ? "arrow.uturn.backward" : "checkmark")
                                     }
+                                    .disabled(vm.batchBusy)
                                     Button(role: .destructive) {
-                                        vm.remove(item)
+                                        pendingRemove = item
                                     } label: {
                                         Label("从错题集移除", systemImage: "trash")
                                     }
+                                    .disabled(vm.batchBusy)
                                 }
                             }
                         }
@@ -100,12 +104,30 @@ private struct WrongBookContent: View {
             } message: {
                 Text("删除后无法恢复，这些错题保存的照片也会一并清理。")
             }
+            .confirmationDialog("从错题集移除这道题？", isPresented: Binding(get: { pendingRemove != nil },
+                                                                   set: { if !$0 { pendingRemove = nil } }),
+                                titleVisibility: .visible) {
+                Button("移除", role: .destructive) {
+                    if let item = pendingRemove { vm.remove(item) }
+                    pendingRemove = nil
+                }
+                Button("取消", role: .cancel) { pendingRemove = nil }
+            } message: {
+                Text("只从错题集移除，不删除原题与历史记录；该题保存的照片在无其他引用时会一并清理。")
+            }
+            .confirmationDialog("清理全部已掌握错题？", isPresented: $confirmClearMastered, titleVisibility: .visible) {
+                Button("清理", role: .destructive) { vm.clearMastered() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除所有已标记为掌握的错题记录，操作不可恢复。")
+            }
             .navigationTitle("错题集")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if vm.hasWrong {
                         Button(vm.selecting ? "取消" : "选择") { vm.toggleSelecting() }
                             .font(.footnote.weight(.semibold))
+                            .disabled(vm.batchBusy)
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -122,7 +144,7 @@ private struct WrongBookContent: View {
                         }
                         .disabled(!vm.canRedoFromMenu)
                         Button {
-                            vm.clearMastered()
+                            confirmClearMastered = true
                         } label: {
                             Label("清理已掌握", systemImage: "sparkles")
                         }
@@ -148,13 +170,22 @@ private struct WrongBookContent: View {
     private var selectBar: some View {
         VStack(spacing: 8) {
             if vm.genBusy {
-                GlassProgressBar(value: Double(vm.genDone), total: Double(vm.genTotal))
+                GlassProgressBar(value: Double(vm.genDone), total: Double(max(1, vm.genTotal)))
+                Text("正在生成同类题 " + String(vm.genDone) + "/" + String(vm.genTotal)
+                     + (vm.genFailed > 0 ? " · 失败 " + String(vm.genFailed) : ""))
+                    .font(.caption2).foregroundColor(.secondary)
             }
             if vm.analysisBusy {
-                GlassProgressBar(value: Double(vm.analysisDone), total: Double(vm.analysisTotal))
+                GlassProgressBar(value: Double(vm.analysisDone), total: Double(max(1, vm.analysisTotal)))
+                Text("正在 AI 分析 " + String(vm.analysisDone) + "/" + String(vm.analysisTotal)
+                     + (vm.analysisFailed > 0 ? " · 失败 " + String(vm.analysisFailed) : ""))
+                    .font(.caption2).foregroundColor(.secondary)
             }
             HStack(spacing: 10) {
-                GlassSmallButton(title: vm.selectAllTitle) { vm.toggleSelectAll() }
+                GlassSmallButton(title: vm.selectAllTitle, disabled: vm.batchBusy) { vm.toggleSelectAll() }
+                if vm.batchBusy {
+                    GlassSmallButton(title: "取消任务", icon: "stop.circle", destructive: true) { vm.cancelBatch() }
+                }
                 Spacer(minLength: 4)
                 Text("已选 " + String(vm.selected.count) + " 题")
                     .font(.caption)

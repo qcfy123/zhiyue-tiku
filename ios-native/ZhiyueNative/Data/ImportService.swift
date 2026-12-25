@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// 题库导入：JSON（试卷数组 / 单份试卷）与 CSV（表头自动识别）。
@@ -43,11 +44,29 @@ enum Importer {
         }
         var out: [Paper] = []
         var warnings: [String] = []
-        for item in buckets {
+        for (bi, item) in buckets.enumerated() {
             guard let d = try? JSONSerialization.data(withJSONObject: item),
-                  var p = try? JSONDecoder().decode(Paper.self, from: d),
-                  !p.questions.isEmpty else { continue }
+                  var p = try? JSONDecoder().decode(Paper.self, from: d) else {
+                warnings.append("第 " + String(bi + 1) + " 套试卷格式无效，未导入")
+                continue
+            }
+            guard !p.questions.isEmpty else {
+                warnings.append("《" + (p.title.isEmpty ? "第 " + String(bi + 1) + " 套" : p.title) + "》没有题目，未导入")
+                continue
+            }
             if p.title == "未命名试卷" { p.title = fallbackTitle }
+            // 同卷重复 question id：保留第一次，其余重新生成，避免引用冲突（A16）。
+            var seen = Set<String>()
+            var dup = 0
+            for qi in p.questions.indices {
+                let qid = p.questions[qi].id
+                if qid.isEmpty || seen.contains(qid) {
+                    p.questions[qi].id = "q-" + UUID().uuidString
+                    dup += 1
+                }
+                seen.insert(p.questions[qi].id)
+            }
+            if dup > 0 { warnings.append("《" + p.title + "》有 " + String(dup) + " 个重复题号，已重新生成") }
             // 未知题型等解码失败的题被逐题跳过：必须告知用户，不能静默丢题。
             if !p.skippedQuestions.isEmpty {
                 let stems = p.skippedQuestions.prefix(3).joined(separator: "、")
@@ -57,6 +76,7 @@ enum Importer {
             }
             out.append(p)
         }
+        if out.isEmpty { return Parsed(error: warnings.isEmpty ? "没有解析出有效试卷" : "没有解析出有效试卷：" + warnings.prefix(2).joined(separator: "；"), warnings: warnings) }
         return Parsed(papers: out, warnings: warnings)
     }
 
@@ -180,6 +200,21 @@ enum Importer {
     // MARK: - CSV 导入
 
     /// 导入 CSV：paper 列相同的行归为一套卷，标题优先取 paper_title。试卷顺序与 CSV 里的一致。
+    /// 文件字节解码：优先 UTF-8，失败后尝试 GB18030 / GBK / Big5 / Shift-JIS（A29）。
+    static func decodeText(_ data: Data) -> (text: String, encoding: String)? {
+        if let s = String(data: data, encoding: .utf8) { return (s, "UTF-8") }
+        let candidates: [(String, String.Encoding)] = [
+            ("GB18030", String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))),
+            ("GBK", String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))),
+            ("Big5", String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.big5.rawValue)))),
+            ("Shift-JIS", String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.shiftJIS.rawValue))))
+        ]
+        for (name, enc) in candidates {
+            if let s = String(data: data, encoding: enc), !s.isEmpty { return (s, name) }
+        }
+        return nil
+    }
+
     static func parseCSV(_ text: String, title: String) -> Parsed {
         let rows: [[String]]
         do { rows = try parseCSVRows(text) }
@@ -238,8 +273,15 @@ enum Importer {
                 }
                 return raw
             }.filter { !$0.isEmpty }
-            let scoreText = cellValue(cells, map, "score")
-            let score = Double(scoreText) ?? ((type == .shortAnswer || type == .programming) ? 10 : (type == .multi ? 6 : 5))
+            let scoreText = cellValue(cells, map, "score").trimmingCharacters(in: .whitespaces)
+            let parsedScore = Double(scoreText)
+            let fallbackScore: Double = (type == .shortAnswer || type == .programming) ? 10 : (type == .multi ? 6 : 5)
+            let score: Double
+            if let v = parsedScore, v.isFinite, v > 0, v <= 100_000 { score = v }
+            else { score = fallbackScore }
+            if !scoreText.isEmpty && (parsedScore == nil || !(parsedScore?.isFinite ?? false) || score == fallbackScore && parsedScore != fallbackScore) {
+                warnings.append("第 " + String(cells.first ?? "") + " 行分值无效，已回落默认分")
+            }
             let tags = splitCellList(cellValue(cells, map, "tags"))
             var qid = cellValue(cells, map, "id")
             if qid.isEmpty || g.ids.contains(qid) { qid = UUID().uuidString }
@@ -248,7 +290,7 @@ enum Importer {
                                         answer: cellValue(cells, map, "answer"), score: score,
                                         explanation: cellValue(cells, map, "explanation"), tags: tags))
             if g.subject.isEmpty { g.subject = cellValue(cells, map, "subject") }
-            if g.duration <= 0, let d = Double(cellValue(cells, map, "duration")), d > 0 {
+            if g.duration <= 0, let d = Double(cellValue(cells, map, "duration")), d.isFinite, d > 0, d <= 1440 {
                 g.duration = Int(d)
             }
             groups[gk] = g
