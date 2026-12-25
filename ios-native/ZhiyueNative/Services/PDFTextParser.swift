@@ -30,7 +30,7 @@ enum PDFTextParser {
 
     /// 页面资源里是否含嵌入图片（A55）：文字页里的插图不因只抽文字而丢失。
     private static func pageHasImages(_ page: PDFPage) -> Bool {
-        guard let ref = page.pageRef, let dict = CGPDFPageGetDictionary(ref) else { return false }
+        guard let ref = page.pageRef, let dict = ref.dictionary else { return false }
         var resources: CGPDFDictionaryRef?
         if !CGPDFDictionaryGetDictionary(dict, "Resources", &resources) {
             return false
