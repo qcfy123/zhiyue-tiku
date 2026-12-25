@@ -2,7 +2,8 @@
 /*
  * 智阅题库网站后端（Node.js 20，零依赖）：
  * 1. 托管 public/ 下的前端静态文件（index.html / styles.css / app.js）
- * 2. /api/webdav 同源转发：代浏览器向 WebDAV 服务器发起 MKCOL / PUT / GET / PROPFIND 等请求，
+ * 2. /api/store/* 网站后端存储：把题库 / 错题 / 学习数据等 JSON 文件保存在本站后端
+ * 3. /api/webdav 同源转发：代浏览器向 WebDAV 服务器发起 MKCOL / PUT / GET / PROPFIND 等请求，
  *    避免浏览器跨域（CORS）拦截，使网页版 WebDAV 云同步可以正常使用。
  */
 const http = require("node:http");
@@ -13,6 +14,8 @@ const { URL } = require("node:url");
 const PORT = Number(process.env.PORT) || 8000;
 const HOST = "0.0.0.0";
 const PUBLIC_DIR = path.join(__dirname, "public");
+// 网站后端数据目录：仅写入运行时临时目录（可用 ZHIYUE_DATA_DIR 指定持久化挂载点）
+const DATA_ROOT = path.resolve(process.env.ZHIYUE_DATA_DIR || path.join(process.env.TMPDIR || "/tmp", "zhiyue-tiku-store"));
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -202,6 +205,118 @@ async function handleWebdav(req, res, urlObj) {
   }
 }
 
+function resolveStorePath(rel) {
+  const segs = String(rel || "").split("/").map((s) => s.trim()).filter(Boolean);
+  if (segs.some((s) => s === "." || s === ".." || s.includes("\\") || s.includes("\0"))) return null;
+  const target = path.resolve(DATA_ROOT, ...segs);
+  if (target !== DATA_ROOT && !target.startsWith(DATA_ROOT + path.sep)) return null;
+  return { file: target, rel: segs.join("/"), segs };
+}
+
+async function handleStore(req, res, op, urlObj) {
+  const method = String(req.method || "GET").toUpperCase();
+  const parsed = resolveStorePath(urlObj.searchParams.get("path") || "");
+  if (!parsed) {
+    sendJson(res, 400, { error: "无效的数据路径" });
+    return;
+  }
+  const { file, rel, segs } = parsed;
+
+  if (op === "mkdir") {
+    if (method !== "POST") {
+      sendJson(res, 405, { error: "不支持的请求方法" });
+      return;
+    }
+    try {
+      await fs.promises.mkdir(file, { recursive: true });
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end('{"ok":true}');
+    } catch (e) {
+      sendJson(res, 500, { error: "创建目录失败：" + e.message });
+    }
+    return;
+  }
+
+  if (op === "read") {
+    if (method !== "GET" && method !== "HEAD") {
+      sendJson(res, 405, { error: "不支持的请求方法" });
+      return;
+    }
+    try {
+      const text = await fs.promises.readFile(file, "utf8");
+      const body = Buffer.from(text, "utf8");
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Length": body.length,
+        "Cache-Control": "no-store"
+      });
+      res.end(method === "HEAD" ? undefined : body);
+    } catch (e) {
+      if (e && e.code === "ENOENT") sendJson(res, 404, { error: "数据不存在" });
+      else sendJson(res, 500, { error: "读取数据失败：" + (e && e.message ? e.message : String(e)) });
+    }
+    return;
+  }
+
+  if (op === "write") {
+    if (method !== "PUT" && method !== "POST") {
+      sendJson(res, 405, { error: "不支持的请求方法" });
+      return;
+    }
+    if (!segs.length) {
+      sendJson(res, 400, { error: "缺少文件名" });
+      return;
+    }
+    let body = null;
+    try {
+      body = await readBody(req);
+    } catch (e) {
+      sendJson(res, e.code === "BODY_TOO_LARGE" ? 413 : 400, { error: e.message });
+      return;
+    }
+    const data = body || Buffer.alloc(0);
+    try {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      const tmp = file + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
+      try {
+        await fs.promises.writeFile(tmp, data);
+        await fs.promises.rename(tmp, file);
+      } catch (e) {
+        try { await fs.promises.rm(tmp, { force: true }); } catch (e2) { /* ignore */ }
+        throw e;
+      }
+      console.log("[store] write path=" + rel + " bytes=" + data.length);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end('{"ok":true}');
+    } catch (e) {
+      console.error("[store] write path=" + rel + " error=" + (e && e.message ? e.message : String(e)));
+      sendJson(res, 500, { error: "写入数据失败：" + (e && e.message ? e.message : String(e)) });
+    }
+    return;
+  }
+
+  if (op === "list") {
+    if (method !== "GET") {
+      sendJson(res, 405, { error: "不支持的请求方法" });
+      return;
+    }
+    try {
+      const entries = await fs.promises.readdir(file, { withFileTypes: true });
+      const items = entries
+        .filter((ent) => ent.isDirectory() || ent.isFile())
+        .map((ent) => ({ name: ent.name, kind: ent.isDirectory() ? "directory" : "file" }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      sendJson(res, 200, { items });
+    } catch (e) {
+      if (e && e.code === "ENOENT") sendJson(res, 200, { items: [] });
+      else sendJson(res, 500, { error: "列出目录失败：" + (e && e.message ? e.message : String(e)) });
+    }
+    return;
+  }
+
+  sendJson(res, 404, { error: "接口不存在" });
+}
+
 const server = http.createServer((req, res) => {
   let urlObj;
   try {
@@ -213,7 +328,14 @@ const server = http.createServer((req, res) => {
   const pathname = urlObj.pathname;
   if (pathname === "/api/health") {
     console.log("[api]", req.method, pathname);
-    sendJson(res, 200, { ok: true, service: "zhiyue-tiku-web", webdavProxy: true });
+    sendJson(res, 200, { ok: true, service: "zhiyue-tiku-web", webdavProxy: true, store: true });
+    return;
+  }
+  if (pathname.startsWith("/api/store/")) {
+    handleStore(req, res, pathname.slice("/api/store/".length), urlObj).catch((e) => {
+      if (!res.headersSent) sendJson(res, 500, { error: "后端存储异常：" + (e && e.message ? e.message : String(e)) });
+      else res.end();
+    });
     return;
   }
   if (pathname === "/api/webdav") {
