@@ -56,9 +56,6 @@ final class WrongBookViewModel {
     var items: [WrongItem] {
         let rev = store.wrongRevision
         if itemsRevision != rev || itemsFilter != filter || itemsSubject != subjectFilter {
-            // 错题被别的窗口 / 批量操作删除后，把已选集合里失效的 ID 清掉（029）。
-            let alive = Set(store.wrong.map(\.id))
-            if !selected.isSubset(of: alive) { selected.formIntersection(alive) }
             var list = store.wrong
             if !subjectFilter.isEmpty { list = list.filter { $0.subject == subjectFilter } }
             switch filter {
@@ -105,6 +102,12 @@ final class WrongBookViewModel {
 
     // MARK: - 多选
 
+    /// 错题被其他窗口删除后清理失效选中项（029）；由视图在数据变化时调用，避免渲染期间改状态。
+    func pruneSelection() {
+        let alive = Set(store.wrong.map(\.id))
+        if !selected.isSubset(of: alive) { selected.formIntersection(alive) }
+    }
+
     func isSelected(_ item: WrongItem) -> Bool { selected.contains(item.id) }
 
     var batchBusy: Bool { genBusy || analysisBusy }
@@ -146,7 +149,7 @@ final class WrongBookViewModel {
 
     /// 选中错题组成临时练习，练习模式重做（交卷照常计入记录，原始 paperId / questionId 不丢）。
     func startRedo(refs: [String]) {
-        let wanted = Set(refs)
+        let wanted = Set(refs.map { store.resolveRef($0) })
         guard !wanted.isEmpty else { return }
         let all = store.searchItems()
         let picked = all.filter { wanted.contains(store.resolveRef($0.ref)) || wanted.contains($0.ref) }

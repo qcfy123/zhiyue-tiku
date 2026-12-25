@@ -128,6 +128,7 @@ struct SecondaryWindowView: View {
     let session: WindowSession
     @Environment(AppStore.self) private var store
     @State private var windowID = "win-" + UUID().uuidString
+    @State private var isKeyWindow = true
 
     var body: some View {
         Group {
@@ -143,9 +144,25 @@ struct SecondaryWindowView: View {
         .environment(\.windowID, windowID)
         .background {
             WindowAccessor { _, key in
+                isKeyWindow = key
                 if key { KeyboardCommandCenter.shared.activateWindow(windowID) }
             }
             .frame(width: 1, height: 1)
+        }
+        .overlay(alignment: .bottom) {
+            // 副窗口也显示本窗口触发的 toast（120）：只让当前 key window 显示。
+            if isKeyWindow, let msg = store.toastMsg, !store.settings.performanceMode {
+                Text(msg)
+                    .font(.footnote.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .glassBar(18)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 36)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .allowsHitTesting(false)
+            }
         }
         .onAppear {
             KeyboardCommandCenter.shared.activateWindow(windowID)

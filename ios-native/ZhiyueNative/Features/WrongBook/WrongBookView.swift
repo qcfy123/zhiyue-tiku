@@ -19,6 +19,7 @@ struct WrongBookView: View {
 /// @State 只认首次的初始值，之后视图结构体重建也不会丢掉 ViewModel 里的筛选与多选。
 private struct WrongBookContent: View {
     @State private var vm: WrongBookViewModel
+    @Environment(AppStore.self) private var store
     @Environment(\.pal) private var pal
     /// 详情弹窗：纯呈现状态，留在视图里。
     @State private var detail: WrongItem?
@@ -164,6 +165,7 @@ private struct WrongBookContent: View {
             .navigationDestination(isPresented: $showSmart) {
                 SmartPaperView(preset: "weak")
             }
+            .onChange(of: store.wrongRevision) { _, _ in vm.pruneSelection() }
     }
 
     /// 多选底栏：第一行全选与已选计数，第二行批量删除 / 批量 AI 同类题 / 重做。
