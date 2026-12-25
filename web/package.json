@@ -1,0 +1,12 @@
+{
+  "name": "zhiyue-tiku-web",
+  "version": "1.6.0",
+  "private": true,
+  "description": "智阅题库网站：前端静态页 + WebDAV 同源转发后端",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
