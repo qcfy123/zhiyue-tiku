@@ -572,7 +572,7 @@ extension AppStore {
                     st.collections = StudyMerge.mergeCollections(st.collections, mergedStudy.collections).list
                     st.collectionItems = StudyMerge.mergeItems(st.collectionItems, Array(mergedStudy.collectionItems.values)).items
                     let rr = StudyMerge.mergeReview(localEvents: st.reviewEvents, remoteEvents: mergedStudy.reviewEvents,
-                                                    localStates: st.reviewStates, remoteStates: Array(mergedStudy.reviewStates.values))
+                                                    localStates: st.reviewStates, remoteStates: mergedStudy.reviewStates)
                     st.reviewEvents = rr.events
                     st.reviewStates = rr.states
                     st.dailyPlan = StudyMerge.mergePlan(st.dailyPlan, mergedStudy.dailyPlan)
