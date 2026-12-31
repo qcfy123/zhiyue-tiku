@@ -149,6 +149,12 @@ struct SecondaryWindowView: View {
             }
             .frame(width: 1, height: 1)
         }
+        .overlay {
+            // 副窗口同样在数据加载完成前阻断操作（F-001）
+            if store.isLoading {
+                LoadingGateView()
+            }
+        }
         .overlay(alignment: .bottom) {
             // 副窗口也显示本窗口触发的 toast（120）：只让当前 key window 显示。
             if isKeyWindow, let msg = store.toastMsg, !store.settings.performanceMode {

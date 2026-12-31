@@ -29,6 +29,7 @@ struct BackupView: View {
     @State private var pendingDelete: BackupRecord?
     @State private var backupTask: Task<Void, Never>?
     @State private var historyTask: Task<Void, Never>?
+    @State private var importTask: Task<Void, Never>?
     @State private var readingId = ""
 
     private var lastBackupText: String {
@@ -62,8 +63,9 @@ struct BackupView: View {
                                 GlassSmallButton(title: "取消当前任务", icon: "stop.circle", destructive: true) {
                                     backupTask?.cancel()
                                     historyTask?.cancel()
+                                    importTask?.cancel()
                                     busy = false
-                                    message = "已取消当前备份任务"
+                                    message = "已取消当前任务"
                                 }
                             }
                         }
@@ -179,6 +181,7 @@ struct BackupView: View {
         .onDisappear {
             backupTask?.cancel()
             historyTask?.cancel()
+            importTask?.cancel()
         }
         .confirmationDialog("删除这份备份？", isPresented: Binding(get: { pendingDelete != nil },
                                                             set: { if !$0 { pendingDelete = nil } }),
@@ -217,6 +220,10 @@ struct BackupView: View {
             let outcome = await store.createBackupAsync(auto: false, note: "手动备份")
             busy = false
             backupTask = nil
+            if Task.isCancelled {
+                message = store.backupNotice.isEmpty ? "已取消当前任务" : store.backupNotice
+                return
+            }
             guard let o = outcome else { message = store.backupNotice.isEmpty ? "备份失败" : store.backupNotice; return }
             exportDoc = BackupFileDoc(data: o.data)
             exportName = o.fileName
@@ -261,12 +268,25 @@ struct BackupView: View {
         switch result {
         case .failure(let e): message = "选择文件失败：" + e.localizedDescription
         case .success(let url):
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let d = try? Data(contentsOf: url) else { message = "读取文件失败"; return }
-            pendingImport = BackupFileDoc(data: d)
-            pendingImportName = url.lastPathComponent
-            confirmRestore = true
+            // 文件读取放到后台（F-015）：大 ZIP / iCloud 未下载文件不再阻塞文件选择回调
+            busy = true
+            message = "正在读取备份文件…"
+            let name = url.lastPathComponent
+            importTask = Task { @MainActor in
+                let scoped = url.startAccessingSecurityScopedResource()
+                let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
+                }.value
+                importTask = nil
+                busy = false
+                if Task.isCancelled { message = "已取消当前任务"; return }
+                guard let d = data else { message = "读取文件失败"; return }
+                message = ""
+                pendingImport = BackupFileDoc(data: d)
+                pendingImportName = name
+                confirmRestore = true
+            }
         }
     }
 
@@ -274,12 +294,14 @@ struct BackupView: View {
         guard let doc = pendingImport, !busy else { return }
         pendingImport = nil
         busy = true
+        message = "正在校验并恢复备份…"
         backupTask = Task { @MainActor in
             let msg = await store.restoreBackupZipAsync(doc.data)
             busy = false
             backupTask = nil
+            if Task.isCancelled { message = msg; return }
             message = msg
-            store.toast(msg.hasPrefix("已从") ? "完整备份恢复成功" : "备份恢复失败")
+            store.toast(msg.hasPrefix("已从") ? "完整备份恢复成功" : (msg.hasPrefix("已取消") ? "已取消恢复" : "备份恢复失败"))
         }
     }
 }

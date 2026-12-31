@@ -114,9 +114,26 @@ final class AppStore {
                                   chats: chats, attempts: attempts)
         let url = DataFile.dataURL
         saveQueue.async { [weak self] in
-            guard let data = try? JSONEncoder().encode(payload) else { return }
+            // F-031：编码失败不再静默 return，把错误回传主线程提示并保留 saveError
+            let encoded: Data?
+            let encodeFailed: Bool
             do {
-                try data.write(to: url, options: .atomic)
+                encoded = try JSONEncoder().encode(payload)
+                encodeFailed = false
+            } catch {
+                encoded = nil
+                encodeFailed = true
+            }
+            if encodeFailed || encoded == nil {
+                DispatchQueue.main.async {
+                    guard let me = self else { return }
+                    me.saveError = "保存失败：数据编码失败"
+                    me.toast("⚠️ 数据保存失败：数据编码失败")
+                }
+                return
+            }
+            do {
+                try encoded!.write(to: url, options: .atomic)
                 DispatchQueue.main.async {
                     guard let me = self else { return }
                     if me.saveError != nil { me.saveError = nil }
@@ -348,7 +365,7 @@ final class AppStore {
                              subject: paper.subject)
         attempts.removeValue(forKey: AppStore.attemptId(paper.id, mode))
         records.insert(rec, at: 0)
-        if records.count > 60 { records.removeLast(records.count - 60) }
+        // F-028：不再把历史记录静默截断到 60 条
         save()
         return rec
     }

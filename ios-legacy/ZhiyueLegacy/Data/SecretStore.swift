@@ -41,6 +41,7 @@ enum SecretStore {
     }
 
     /// 写入（空串等于删除）。返回是否成功，调用方需要时再提示。
+    /// F-032：优先 SecItemUpdate，不存在才 SecItemAdd；更新失败时旧密钥保持不动。
     @discardableResult
     static func save(_ value: String, to slot: Slot) -> Bool {
         let base: [String: Any] = [
@@ -48,12 +49,24 @@ enum SecretStore {
             kSecAttrService as String: slot.service,
             kSecAttrAccount as String: slot.account
         ]
-        SecItemDelete(base as CFDictionary)
-        if value.isEmpty { return true }
-        var add = base
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let changes: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let updateStatus = SecItemUpdate(base as CFDictionary, changes as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        if updateStatus == errSecItemNotFound {
+            var add = base
+            add[kSecValueData as String] = Data(value.utf8)
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        }
+        // 其它错误（设备锁定 / 权限 / 钥匙串异常）：旧值保持不变，向上报失败
+        return false
     }
 
     // MARK: - 便捷入口

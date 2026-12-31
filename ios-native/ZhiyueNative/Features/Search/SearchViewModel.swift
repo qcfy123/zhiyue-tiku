@@ -96,9 +96,8 @@ final class SearchViewModel {
 
     var allItems: [QuestionSearchItem] {
         let key = revisionsKey
-        if cachedItemsKey != key && cachedItems.isEmpty {
-            return []
-        }
+        // 缓存必须与 revision 成对使用：索引重建期间（key 已变）不再返回旧版缓存
+        if cachedItemsKey != key { return [] }
         return cachedItems
     }
 

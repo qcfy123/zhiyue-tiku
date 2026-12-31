@@ -21,6 +21,14 @@ extension KeyedDecodingContainer {
         return value
     }
 
+    /// 核心字段严格解码（F-002）：键不存在（旧版本缺字段）或值为 null 时用 fallback；
+    /// 键存在但类型/结构损坏时抛出错误，让整文件走损坏留档而不是用默认值悄悄覆盖。
+    func strict<T: Decodable>(_ name: String, _ fallback: T) throws -> T {
+        guard let key = anyKey(name) else { return fallback }
+        guard let value = try decodeIfPresent(T.self, forKey: key) else { return fallback }
+        return value
+    }
+
     /// 数字容错：JSON 数字 / 整数字符串都收；NaN / 无穷 / 溢出值一律回落 fallback，
     /// 避免坏数据被静默转换成看似有效的极端值（或转 Int 时崩溃）。
     func lenientNumber(_ name: String, _ fallback: Double) -> Double {

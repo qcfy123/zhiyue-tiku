@@ -172,6 +172,8 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
     var questions: [Question]
     /// 导入时被跳过的题（题型无法识别等）的题干摘要：仅供导入报告，不参与编解码。
     var skippedQuestions: [String] = []
+    /// 解码失败题目的原始 JSON（F-003）：持久化保留在恢复区，导出/备份不丢原题内容。
+    var quarantinedQuestions: [String] = []
 
     /// 试卷 ID 会拼进 WebDAV 云端路径（papers/<id>.json）：只允许 ASCII 字母数字与 -_，
     /// 拒绝 / \ . % 等一切路径特殊内容，杜绝 ../ 路径穿越。空串也视为非法。
@@ -203,6 +205,7 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
         case subject
         case subjectCN = "科目"
         case summary = "description"
+        case quarantinedQuestions
     }
 
     init(from decoder: Decoder) throws {
@@ -221,6 +224,10 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
         let lossy = c.lenient("questions", [LossyQuestion]())
         questions = lossy.compactMap { $0.q }
         skippedQuestions = lossy.filter { $0.q == nil }.map { $0.desc }
+        // 合并上次已隔离的原始题目与本次新跳过题目的原始 JSON，保存时随试卷一起写回（F-003）
+        var quarantined = c.lenient("quarantinedQuestions", [String]())
+        quarantined.append(contentsOf: lossy.filter { $0.q == nil }.compactMap { $0.raw })
+        quarantinedQuestions = quarantined
         var subj = c.lenient("subject", "")
         if subj.isEmpty { subj = c.lenient("科目", "") }
         subject = subj
@@ -236,29 +243,67 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(questions, forKey: .questions)
+        if !quarantinedQuestions.isEmpty { try c.encode(quarantinedQuestions, forKey: .quarantinedQuestions) }
     }
 
     /// 满分：题目没写分值的按 5 分计（与判分口径一致）。
     var totalScore: Double {
         questions.reduce(0) { $0 + ($1.score > 0 ? $1.score : 5) }
     }
+
+    /// 题目内容版本哈希（F-004）：题目顺序、ID、题型、题干、选项、答案、分值、解析任一变化都会改变。
+    /// 作答进度用它判断存档是否仍对应当前题目内容，避免同 ID 改题后把旧答案套到新题上。
+    var contentHash: String {
+        let parts = questions.map { q -> String in
+            [q.id, q.type.rawValue, q.question, q.options.joined(separator: "\u{1F}"),
+             q.answer, String(q.score), q.explanation].joined(separator: "\u{1E}")
+        }
+        return HashUtil.sha256Hex(parts.joined(separator: "\u{1D}"))
+    }
 }
 
-/// 导入逐题容错包装：单题解码失败时记一条题干摘要，而不是让整卷失败。
+/// 导入逐题容错包装：单题解码失败时记一条题干摘要，并保留原始 JSON 供恢复（F-003）。
 private struct LossyQuestion: Decodable {
     let q: Question?
     let desc: String
+    let raw: String?
 
     init(from decoder: Decoder) throws {
-        do {
-            q = try Question(from: decoder)
+        // 先把这一题当作任意 JSON 取出，再用独立解码器尝试按 Question 严格解码；
+        // 失败时不吞掉内容，把原始 JSON 序列化后随 quarantinedQuestions 一起保留。
+        let any = try AnyJSONValue(from: decoder)
+        let data = try? JSONSerialization.data(withJSONObject: any.value, options: [.sortedKeys, .fragmentsAllowed])
+        if let data, let decoded = try? JSONDecoder().decode(Question.self, from: data) {
+            q = decoded
             desc = ""
-        } catch {
-            q = nil
-            let c = try? decoder.container(keyedBy: Question.CodingKeys.self)
-            let stem = c?.lenient("question", "") ?? ""
-            desc = stem.isEmpty ? "（题干无法读取）" : String(stem.prefix(30))
+            raw = nil
+            return
         }
+        q = nil
+        let stem = (any.value as? [String: Any])?["question"] as? String ?? ""
+        desc = stem.isEmpty ? "（题干无法读取）" : String(stem.prefix(30))
+        raw = data.flatMap { String(data: $0, encoding: .utf8) }
+    }
+}
+
+/// 任意 JSON 值：用于隔离无法按当前模型解码的题目原始内容。
+private struct AnyJSONValue: Decodable {
+    let value: Any
+
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.singleValueContainer() {
+            if c.decodeNil() { value = NSNull(); return }
+            if let b = try? c.decode(Bool.self) { value = b; return }
+            if let i = try? c.decode(Int.self) { value = i; return }
+            if let d = try? c.decode(Double.self) { value = d; return }
+            if let s = try? c.decode(String.self) { value = s; return }
+            if let arr = try? c.decode([AnyJSONValue].self) { value = arr.map { $0.value }; return }
+            if let dict = try? c.decode([String: AnyJSONValue].self) {
+                value = dict.mapValues { $0.value }
+                return
+            }
+        }
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "无法解析的 JSON 值"))
     }
 }
 
@@ -539,6 +584,8 @@ struct Attempt: Codable, Identifiable, Sendable {
     var photos: [String: [String]]
     /// 编程题「运行输入」：题目 id → 用户填写的标准输入。
     var runInputs: [String: String] = [:]
+    /// 保存进度时的题目内容版本哈希（F-004）：题目内容被改过则存档失效，需重新开始。
+    var paperRevision: String = ""
     var savedAt: Date
 
     init(id: String, paperId: String, paperTitle: String, mode: String,
@@ -546,7 +593,8 @@ struct Attempt: Codable, Identifiable, Sendable {
          revealed: Set<String> = [], elapsed: Int = 0, total: Int = 0,
          startAt: Date = Date(), aiOverrides: [String: GradeResult] = [:],
          order: [String] = [], draft: Data? = nil, answerSheet: Data? = nil,
-         photos: [String: [String]] = [:], runInputs: [String: String] = [:], savedAt: Date = Date()) {
+         photos: [String: [String]] = [:], runInputs: [String: String] = [:],
+         paperRevision: String = "", savedAt: Date = Date()) {
         self.id = id
         self.paperId = paperId
         self.paperTitle = paperTitle
@@ -564,6 +612,7 @@ struct Attempt: Codable, Identifiable, Sendable {
         self.answerSheet = answerSheet
         self.photos = photos
         self.runInputs = runInputs
+        self.paperRevision = paperRevision
         self.savedAt = savedAt
     }
 }
@@ -571,7 +620,7 @@ struct Attempt: Codable, Identifiable, Sendable {
 extension Attempt {
     enum CodingKeys: String, CodingKey {
         case id, paperId, paperTitle, mode, index, answers, flagged, revealed
-        case elapsed, total, startAt, aiOverrides, order, draft, answerSheet, photos, runInputs, savedAt
+        case elapsed, total, startAt, aiOverrides, order, draft, answerSheet, photos, runInputs, paperRevision, savedAt
     }
 
     /// 逐键宽容解码：老存档没有 photos 键，缺哪个补哪个。
@@ -600,6 +649,7 @@ extension Attempt {
         answerSheet = (try? c.decodeIfPresent(Data.self, forKey: .answerSheet)) ?? nil
         photos = c.lenient("photos", [String: [String]]())
         runInputs = c.lenient("runInputs", [String: String]())
+        paperRevision = c.lenient("paperRevision", "")
         savedAt = c.lenient("savedAt", Date())
     }
 }
@@ -614,15 +664,18 @@ struct AIChatMessage: Codable, Equatable, Hashable, Sendable {
     var failed: Bool = false
     /// 流式中断时已接收的部分回答：保留可读内容，不当作完整回答。
     var partial: Bool = false
+    /// 同一轮问答（user + 其 assistant 回复）共用 turnID：重试/删除按它精确定位，不再误删最后一条失败消息。
+    var turnId: String? = nil
 
-    init(_ role: String, _ content: String, failed: Bool = false, partial: Bool = false) {
+    init(_ role: String, _ content: String, failed: Bool = false, partial: Bool = false, turnId: String? = nil) {
         self.role = role
         self.content = content
         self.failed = failed
         self.partial = partial
+        self.turnId = turnId
     }
 
-    enum CodingKeys: String, CodingKey { case role, content, failed, partial }
+    enum CodingKeys: String, CodingKey { case role, content, failed, partial, turnId }
 
     /// 缺字段的老数据按空串补齐，别让一条坏消息把整份会话弄丢。
     init(from decoder: Decoder) throws {
@@ -631,6 +684,8 @@ struct AIChatMessage: Codable, Equatable, Hashable, Sendable {
         content = c.lenient("content", "")
         failed = c.lenient("failed", false)
         partial = c.lenient("partial", false)
+        let tid: String = c.lenient("turnId", "")
+        turnId = tid.isEmpty ? nil : tid
     }
 
     func encode(to encoder: Encoder) throws {
@@ -639,6 +694,7 @@ struct AIChatMessage: Codable, Equatable, Hashable, Sendable {
         try c.encode(content, forKey: .content)
         if failed { try c.encode(true, forKey: .failed) }
         if partial { try c.encode(true, forKey: .partial) }
+        if let turnId, !turnId.isEmpty { try c.encode(turnId, forKey: .turnId) }
     }
 }
 

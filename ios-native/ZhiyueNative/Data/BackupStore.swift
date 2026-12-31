@@ -69,6 +69,10 @@ private enum BackupWorker {
     }
 
     static func parseAndStage(_ data: Data) -> RestoreParseResult {
+        if Task.isCancelled {
+            return RestoreParseResult(payload: nil, stagingURL: nil,
+                                      validationError: "已取消恢复，原数据未修改", stagingError: nil)
+        }
         let parsed: (payload: DataPayload, manifest: BackupManifest, files: [String: Data])
         do {
             parsed = try BackupArchive.parseAndValidate(data)
@@ -94,8 +98,13 @@ private enum BackupWorker {
                     try d.write(to: photosDir.appendingPathComponent(meta.originalName), options: .atomic)
                 }
             }
+            try Task.checkCancellation()
             return RestoreParseResult(payload: parsed.payload, stagingURL: staging,
                                       validationError: nil, stagingError: nil)
+        } catch is CancellationError {
+            try? fm.removeItem(at: staging)
+            return RestoreParseResult(payload: nil, stagingURL: nil,
+                                      validationError: "已取消恢复，原数据未修改", stagingError: nil)
         } catch {
             try? fm.removeItem(at: staging)
             return RestoreParseResult(payload: nil, stagingURL: nil,
@@ -262,15 +271,33 @@ extension AppStore {
         }
         if papersChanged { papers = workingPapers }
         var photosChanged = false
+        // 统一登记三类照片引用到资源层：错题照片、答题记录照片、未交卷进度照片（F-013）
+        func ensurePhotoAsset(_ name: String, ownerType: String, ownerRef: String) {
+            guard !name.isEmpty else { return }
+            // 同一张照片文件（同名 + answerPhoto）已在资源层登记过就跳过，避免每次备份重复扫描
+            if assets.items.contains(where: { $0.originalName == name && $0.role == "answerPhoto" }) { return }
+            guard let u = PhotoStore.url(name), let d = try? Data(contentsOf: u), !d.isEmpty else { return }
+            let meta = registerAsset(data: d, mimeType: "image/jpeg", ownerType: ownerType,
+                                     ownerRef: ownerRef, role: "answerPhoto", category: "answers",
+                                     originalName: name, persist: false)
+            if meta != nil { assetsChanged = true; photosChanged = true }
+        }
         for w in wrong {
             let ref = QuestionRef.make(w.paperId, w.question.id)
-            for name in w.photos {
-                if assets.items.contains(where: { $0.ownerType == "wrong_photo" && $0.originalName == name }) { continue }
-                guard let u = PhotoStore.url(name), let d = try? Data(contentsOf: u), !d.isEmpty else { continue }
-                let meta = registerAsset(data: d, mimeType: "image/jpeg", ownerType: "wrong_photo",
-                                         ownerRef: ref, role: "answerPhoto", category: "answers",
-                                         originalName: name, persist: false)
-                if meta != nil { assetsChanged = true; photosChanged = true }
+            for name in w.photos { ensurePhotoAsset(name, ownerType: "wrong_photo", ownerRef: ref) }
+        }
+        for r in records {
+            for item in r.items {
+                for name in item.photos {
+                    ensurePhotoAsset(name, ownerType: "record_photo", ownerRef: r.id + "|" + item.id)
+                }
+            }
+        }
+        for a in attempts.values {
+            for (qid, names) in a.photos {
+                for name in names {
+                    ensurePhotoAsset(name, ownerType: "attempt_photo", ownerRef: a.paperId + "|" + qid)
+                }
             }
         }
         _ = photosChanged
@@ -386,7 +413,18 @@ extension AppStore {
         defer { dataBusy = false }
         let prep = prepareBackup()
         let job = prep.job
-        let res = await Task.detached(priority: .userInitiated) { BackupWorker.makeZip(job) }.value
+        // 取消必须真正传递给后台 worker，并在写历史前再次检查取消状态（F-016）
+        let worker = Task.detached(priority: .userInitiated) { BackupWorker.makeZip(job) }
+        let res = await withTaskCancellationHandler(operation: {
+            await worker.value
+        }, onCancel: {
+            worker.cancel()
+        })
+        if Task.isCancelled || res.error == "已取消" {
+            try? FileManager.default.removeItem(at: job.url)
+            backupNotice = "已取消当前备份任务"
+            return nil
+        }
         return finishBackup(auto: auto, note: note, job: job, warnings: prep.warnings, result: res)
     }
 
@@ -444,11 +482,24 @@ extension AppStore {
         guard !dataBusy else { return "另一个备份 / 同步任务正在执行，请稍后再试" }
         dataBusy = true
         defer { dataBusy = false }
-        let res = await Task.detached(priority: .userInitiated) {
-            if Task.isCancelled { return RestoreParseResult(payload: nil, stagingURL: nil,
-                                                           validationError: "已取消", stagingError: nil) }
+        let worker = Task.detached(priority: .userInitiated) {
+            if Task.isCancelled {
+                return RestoreParseResult(payload: nil, stagingURL: nil,
+                                          validationError: "已取消恢复，原数据未修改", stagingError: nil)
+            }
             return BackupWorker.parseAndStage(data)
-        }.value
+        }
+        let res = await withTaskCancellationHandler(operation: {
+            await worker.value
+        }, onCancel: {
+            worker.cancel()
+        })
+        // 取消后不再应用恢复结果，已暂存的临时资源立即清理（F-016）
+        if Task.isCancelled || res.validationError == "已取消恢复，原数据未修改" {
+            if let s = res.stagingURL { try? FileManager.default.removeItem(at: s) }
+            backupNotice = "已取消恢复，原数据未修改"
+            return "已取消恢复，原数据未修改"
+        }
         return finishRestore(res)
     }
 

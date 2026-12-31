@@ -6,6 +6,7 @@ enum AIError: LocalizedError {
     case badURL
     case http(Int, String)
     case empty
+    case insecure(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum AIError: LocalizedError {
             return "接口返回 HTTP " + String(code) + "：" + body
         case .empty:
             return "模型没有返回内容"
+        case .insecure(let why):
+            return why
         }
     }
 }
@@ -66,6 +69,8 @@ struct AIClient {
 
     private func request(_ path: String, timeout: TimeInterval) throws -> URLRequest {
         guard let u = url(path) else { throw AIError.badURL }
+        // F-033：公网 http 明文会泄露 Bearer API Key，与原生版一致直接阻止（局域网 http 放行）
+        if let why = NetSafety.plaintextBlockReason(u, label: "AI 接口地址") { throw AIError.insecure(why) }
         var req = URLRequest(url: u)
         req.timeoutInterval = timeout
         req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")

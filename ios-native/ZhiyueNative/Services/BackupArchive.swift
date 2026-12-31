@@ -71,6 +71,20 @@ enum BackupArchive {
         var entries: [(name: String, data: Data)] = [("manifest.json", manifestData), ("checksums.json", checksumData)]
         entries.append(contentsOf: dataEntries)
         entries.append(contentsOf: assetEntries)
+        // 写出前按 ZIP 读取端同一套安全上限预检（F-017）：避免导出成功但恢复时被自己的 reader 拒绝
+        guard entries.count <= ZipArchive.maxEntries else {
+            throw BackupError.invalid("备份条目数超过上限（" + String(entries.count) + " / " + String(ZipArchive.maxEntries) + "）")
+        }
+        var totalBytes = 0
+        for e in entries {
+            guard e.data.count <= ZipArchive.maxEntryBytes else {
+                throw BackupError.invalid("单个文件超过 64 MiB 上限：" + e.name)
+            }
+            totalBytes += e.data.count
+            guard totalBytes <= ZipArchive.maxTotalBytes else {
+                throw BackupError.invalid("备份总体积超过 512 MiB 上限")
+            }
+        }
         return ZipArchive.write(entries)
     }
 

@@ -43,7 +43,7 @@ function extractFunction(src, name) {
 }
 
 function makeContext(names, extra = "") {
-  const sandbox = { console };
+  const sandbox = { console, URL, TextDecoder, TextEncoder, crypto };
   const src = names.map(n => extractFunction(code, n)).join("\n\n") + "\n" + extra;
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: "verify-web-functions.js" });
@@ -96,6 +96,34 @@ console.log("4. 编程题型与合并/同步关键修复静态检查");
   check("损坏库另存备份", /broken\.\s*\+ Date\.now|KEY\.db \+ "\.broken\."/.test(code));
   check("AI 会话不再静默裁剪", !/slice\(-AI_CHAT_MAX_MSGS\)/.test(code));
   check("记录不再只保留 60 条", !/records\.length > 60/.test(code));
+}
+
+console.log("5. 数据合并 / 明文网络 / ZIP 解压安全");
+{
+  const ctx = makeContext(["mergeDeep"], 'const MERGE_BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);');
+  const polluted = JSON.parse('{"a":1,"__proto__":{"polluted":1},"constructor":{"prototype":{"x":2}}}');
+  const merged = ctx.mergeDeep({}, polluted);
+  check("mergeDeep 拒绝危险键", !Object.prototype.hasOwnProperty.call(merged, "__proto__") && !Object.prototype.hasOwnProperty.call(merged, "constructor") && !({}).polluted && !({}).x && merged.a === 1);
+  const nested = ctx.mergeDeep({ s: { a: 1 } }, { s: { b: 2 } });
+  check("mergeDeep 正常对象仍递归合并", nested.s.a === 1 && nested.s.b === 2);
+}
+{
+  const ctx = makeContext(["isLocalNetworkHostWeb", "httpUrlBlockReasonWeb"], 'const location = { href: "http://localhost:8000/", protocol: "http:" };');
+  check("局域网 IPv4 放行 http", ctx.httpUrlBlockReasonWeb("http://192.168.1.10/dav", "WebDAV 地址") === null);
+  check("localhost 放行 http", ctx.httpUrlBlockReasonWeb("http://localhost:8080/v1", "AI 接口地址") === null);
+  check("公网 http 被阻止", /已阻止请求/.test(ctx.httpUrlBlockReasonWeb("http://api.example.com/v1", "AI 接口地址") || ""));
+  check("公网 https 放行", ctx.httpUrlBlockReasonWeb("https://api.example.com/v1", "AI 接口地址") === null);
+  check("非 http(s) 协议被阻止", /只支持 http\/https/.test(ctx.httpUrlBlockReasonWeb("ftp://example.com/a", "地址") || ""));
+}
+{
+  const ctx = makeContext(["zipReadWeb"], 'const ZIP_MAX_ENTRIES_WEB = 5000; const ZIP_MAX_ENTRY_BYTES_WEB = 64*1024*1024; const ZIP_MAX_TOTAL_BYTES_WEB = 512*1024*1024; const ZIP_MAX_RATIO_WEB = 1000;');
+  const b = new Uint8Array(22);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, 0x06054b50, true);
+  dv.setUint16(10, 5001, true);
+  let err = "";
+  try { await ctx.zipReadWeb(b); } catch (e) { err = e.message; }
+  check("ZIP 条目数超限被拒绝", /条目过多/.test(err));
 }
 
 console.log("\n全部通过（" + passed + " 项断言）");

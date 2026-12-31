@@ -1,5 +1,23 @@
 import SwiftUI
 
+/// 启动读盘期间的全屏加载态：阻断一切输入，直到数据加载完成（F-001）。
+struct LoadingGateView: View {
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground).ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在读取本地数据…")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("正在读取本地数据")
+    }
+}
+
 /// 主界面：五个常驻标签页 + 玻璃标签栏 + Toast。
 struct RootView: View {
     @Environment(AppStore.self) private var store
@@ -51,6 +69,12 @@ struct RootView: View {
             }
 
             tabContent
+
+            // 数据加载完成前全屏阻断操作（F-001）：避免加载期间的编辑随后被 applyLoaded 覆盖
+            if store.isLoading {
+                LoadingGateView()
+                    .zIndex(10)
+            }
 
             if !tabBarHidden {
                 GlassTabBar(tabs: tabs,

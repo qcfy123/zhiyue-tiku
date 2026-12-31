@@ -21,7 +21,15 @@ struct ZhiyueNativeApp: App {
             .background { WindowBackground(color: UIColor(store.pal.bg)) }
             .animation(.easeOut(duration: 0.45), value: showSplash)
             .task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                // 启动页至少展示约 2 秒，但数据未读完前不消失（F-001）：避免用户在加载期间操作被覆盖
+                let t0 = Date()
+                while store.isLoading {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                let elapsed = Date().timeIntervalSince(t0)
+                if elapsed < 2.0 {
+                    try? await Task.sleep(nanoseconds: UInt64((2.0 - elapsed) * 1_000_000_000))
+                }
                 showSplash = false
             }
             .onOpenURL { url in

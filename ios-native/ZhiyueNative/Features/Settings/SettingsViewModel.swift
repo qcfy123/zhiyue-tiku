@@ -338,10 +338,10 @@ final class SettingsViewModel {
 
     func applyDraft() {
         guard commit() else { return }
-        // 写盘在后台串行队列：等一轮后核对 saveError，失败不再误报成功（183）。
+        // 等真实写盘结果再提示，不再用固定 200ms 猜测是否完成（F-053）
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            if let err = store.saveError {
+            let err = await store.saveAndWait()
+            if let err {
                 store.toast("设置保存失败：" + err)
             } else {
                 store.toast("设置已保存")

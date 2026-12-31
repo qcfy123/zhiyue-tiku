@@ -414,12 +414,19 @@ final class QuizViewModel {
     /// 看解析后这个选项的批改态：0 中性 / 1 是正确答案 / 2 选错了。
     func optionState(_ q: Question, letter: Character, chosen: Bool) -> Int {
         guard revealed.contains(q.id) else { return 0 }
-        let ans = q.answer.uppercased()
         let isRight: Bool
         if q.type == .judge {
-            isRight = ans == (letter == "A" ? "TRUE" : "FALSE")
+            // 与 Grader 判分共用同一套归一：对/错、正确/错误、√/×、T/F、A/B 等别名保持一致
+            let g = Grader(settings.grading)
+            let truth = g.normJudge(q.answer, true)
+            let picked: Bool? = letter == "A" ? true : (letter == "B" ? false : nil)
+            if let truth, let picked {
+                isRight = truth == picked
+            } else {
+                isRight = q.answer.uppercased() == (letter == "A" ? "TRUE" : "FALSE")
+            }
         } else {
-            isRight = ans.contains(letter)
+            isRight = q.answer.uppercased().contains(letter)
         }
         if isRight { return 1 }
         return chosen ? 2 : 0
@@ -597,7 +604,7 @@ final class QuizViewModel {
                         elapsed: elapsed, total: total, startAt: startAt, aiOverrides: aiOverrides,
                         order: session.map { $0.id },
                         draft: hand.draftData, answerSheet: hand.answerData,
-                        photos: photos, runInputs: runInputs, savedAt: Date())
+                        photos: photos, runInputs: runInputs, paperRevision: paper.contentHash, savedAt: Date())
         store.saveAttempt(a)
         if !quiet { store.toast("进度已保存，可从试卷列表继续作答") }
     }
@@ -613,9 +620,12 @@ final class QuizViewModel {
         prepareFresh()
     }
 
-    /// 进度与当前卷题目是否对得上（题目增删过则视为失效）。
+    /// 进度与当前卷题目是否对得上（题目增删或内容被修改则视为失效，F-004）。
     private func attemptIsValid(_ a: Attempt) -> Bool {
-        !paper.questions.isEmpty && restoredOrder(a).count == paper.questions.count
+        guard !paper.questions.isEmpty, restoredOrder(a).count == paper.questions.count else { return false }
+        // 旧存档没有内容哈希：保持旧的数量/ID 规则兼容；新存档必须与当前题目内容完全一致
+        if !a.paperRevision.isEmpty, a.paperRevision != paper.contentHash { return false }
+        return true
     }
 
     /// 按保存时的题目顺序还原（乱序卷保持同一顺序）。

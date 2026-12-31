@@ -60,6 +60,9 @@ enum XlsxParser {
     }
 
     private final class SheetDelegate: NSObject, XMLParserDelegate {
+        static let maxRows = 5000
+        static let maxCols = 200
+        static let maxCells = 200_000
         var cells: [Int: [Int: String]] = [:]
         var merges: [String] = []
         var currentRow = -1
@@ -71,6 +74,11 @@ enum XlsxParser {
         var inT = false
         var valueText = ""
         var inlineText = ""
+        /// 解析阶段就实施行列与单元格总数上限（F-052）：超出范围/总量的单元格不再收集，防内存峰值。
+        var truncated = false
+        var abortedByLimit = false
+        var storedCells = 0
+        var skipCell = false
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -85,6 +93,14 @@ enum XlsxParser {
                 valueText = ""
                 inlineText = ""
                 if !cellRef.isEmpty, let rn = Int(cellRef.filter { $0.isNumber }) { currentRow = rn - 1 }
+                let col = XlsxParser.columnIndex(of: cellRef)
+                skipCell = currentRow < 0 || currentRow >= SheetDelegate.maxRows || col < 0 || col >= SheetDelegate.maxCols
+                if skipCell { truncated = true }
+                if !skipCell && storedCells >= SheetDelegate.maxCells {
+                    truncated = true
+                    abortedByLimit = true
+                    parser.abortParsing()
+                }
             case "v":
                 inValue = true
             case "is":
@@ -99,6 +115,7 @@ enum XlsxParser {
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if skipCell || abortedByLimit { return }
             if inValue { valueText += string }
             if inInline && inT { inlineText += string }
         }
@@ -114,8 +131,16 @@ enum XlsxParser {
             case "is":
                 inInline = false
             case "c":
-                guard currentRow >= 0 else { return }
+                if skipCell || abortedByLimit {
+                    skipCell = false
+                    cellRef = ""
+                    valueText = ""
+                    inlineText = ""
+                    return
+                }
+                guard currentRow >= 0, currentRow < SheetDelegate.maxRows else { cellRef = ""; return }
                 let col = XlsxParser.columnIndex(of: cellRef)
+                guard col >= 0, col < SheetDelegate.maxCols else { cellRef = ""; return }
                 var val = cellType == "inlineStr" ? inlineText : valueText
                 if cellType == "s", let idx = Int(valueText.trimmingCharacters(in: .whitespaces)), idx >= 0,
                    !pendingShared.isEmpty {
@@ -123,6 +148,7 @@ enum XlsxParser {
                 }
                 if cellType == "b" { val = valueText == "1" ? "TRUE" : "FALSE" }
                 cells[currentRow, default: [:]][col] = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                storedCells += 1
                 cellRef = ""
             default:
                 break
@@ -176,7 +202,10 @@ enum XlsxParser {
             let d = SharedStringsDelegate()
             let p = XMLParser(data: ssData)
             p.delegate = d
-            _ = p.parse()
+            // F-051：子部件 XML 解析失败必须拒绝导入并指出具体文件，不能带着不完整的共享字符串继续
+            guard p.parse() else {
+                return ([], "XLSX 的 xl/sharedStrings.xml 解析失败，文件可能已损坏")
+            }
             shared = d.items
         }
         var rels: [String: String] = [:]
@@ -184,7 +213,9 @@ enum XlsxParser {
             let d = RelDelegate()
             let p = XMLParser(data: relData)
             p.delegate = d
-            _ = p.parse()
+            guard p.parse() else {
+                return ([], "XLSX 的 xl/_rels/workbook.xml.rels 解析失败，文件可能已损坏")
+            }
             rels = d.map
         }
         var out: [XlsxSheet] = []
@@ -203,14 +234,18 @@ enum XlsxParser {
             sd.pendingShared = shared
             let sp = XMLParser(data: sheetData)
             sp.delegate = sd
-            _ = sp.parse()
+            let sheetOK = sp.parse()
+            if !sheetOK && !sd.abortedByLimit {
+                // F-051：工作表 XML 损坏直接拒绝，不生成半张表
+                return ([], "XLSX 工作表「" + s.name + "」XML 解析失败，文件可能已损坏")
+            }
             let rawMaxRow = (sd.cells.keys.max() ?? -1) + 1
             var rawMaxCol = 0
             for (_, row) in sd.cells { rawMaxCol = max(rawMaxCol, (row.keys.max() ?? -1) + 1) }
             // 稀疏表格防御：限制最大行列数与单元格总数，避免异常表格把内存撑爆（A15）。
-            let maxRow = min(rawMaxRow, 5000)
-            let maxCol = min(rawMaxCol, 200)
-            let truncated = maxRow != rawMaxRow || maxCol != rawMaxCol
+            let maxRow = min(rawMaxRow, SheetDelegate.maxRows)
+            let maxCol = min(rawMaxCol, SheetDelegate.maxCols)
+            let truncated = sd.truncated || maxRow != rawMaxRow || maxCol != rawMaxCol
             var rows: [[String]] = []
             for r in 0..<maxRow {
                 var row = [String](repeating: "", count: maxCol)

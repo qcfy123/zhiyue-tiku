@@ -168,19 +168,27 @@ enum DedupCheck {
         var groupRoot = [Int](repeating: 0, count: entries.count)
         for i in 0..<entries.count { groupRoot[i] = find(i) }
 
-        // 相似候选：bigram 倒排 + 频次阈值
+        // 相似候选：bigram 倒排 + 稀有词优先 + 每题目候选上限。
+        // F-055：不再直接丢弃高频 bigram（超过 200 题的常见组合），改为按 posting 频率从稀有到常见检索，
+        // 保证相似题（共享稀有 bigram）一定进入候选；候选达到上限即止，避免 O(n²) 失控。
         var postings: [String: [Int]] = [:]
         for (i, e) in entries.enumerated() {
             for bg in e.stemBigrams { postings[bg, default: []].append(i) }
         }
+        let maxCandidatesPerEntry = 512
         var pairSet = Set<String>()
         var pairs: [(Int, Int)] = []
         for i in 0..<entries.count {
             var cand = Set<Int>()
-            for bg in entries[i].stemBigrams {
-                guard let list = postings[bg], list.count <= 200 else { continue }
+            let ordered = entries[i].stemBigrams.sorted { a, b in
+                let ca = postings[a]?.count ?? 0, cb = postings[b]?.count ?? 0
+                return ca != cb ? ca < cb : a < b
+            }
+            search: for bg in ordered {
+                guard let list = postings[bg], !list.isEmpty else { continue }
                 for j in list where j != i && groupRoot[j] != groupRoot[i] {
                     cand.insert(j)
+                    if cand.count >= maxCandidatesPerEntry { break search }
                 }
             }
             for j in cand.sorted() {

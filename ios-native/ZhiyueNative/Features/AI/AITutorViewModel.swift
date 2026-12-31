@@ -21,6 +21,15 @@ final class AITutorViewModel {
         var partial = false
         var queued = false
         var retryText: String? = nil
+        /// 同一轮问答（user + assistant）共用的 turnID：排队占位、失败重试按它精确定位。
+        var turnId: String? = nil
+    }
+
+    /// 待发送的一轮：发送时就预占助手气泡位置，保证界面顺序始终是 问→答→问→答。
+    private struct PendingTurn {
+        let turnId: String
+        let text: String
+        let bubbleId: UUID
     }
 
     var bubbles: [Bubble] = []
@@ -64,10 +73,11 @@ final class AITutorViewModel {
     private let wasExisting: Bool
     /// 发给模型的完整上下文：system + 成功的每一轮。
     @ObservationIgnored private var history: [AIChatMessage] = []
+    @ObservationIgnored private var hydrated = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var requestToken = 0
-    @ObservationIgnored private var pendingQueue: [String] = []
+    @ObservationIgnored private var pendingQueue: [PendingTurn] = []
     @ObservationIgnored private var lastPersistedTurns: [AIChatMessage] = []
 
     init(store: AppStore, ctx: AIContext?, freeSessionId: String?, settings: Settings,
@@ -174,20 +184,39 @@ final class AITutorViewModel {
 
     // MARK: - 生命周期
 
-    /// 上次聊过的内容回填：只补一次，且不触发自动讲解。
+    /// 上次聊过的内容回填：只补一次；只有真正恢复到历史会话才跳过首次启动（F-007）。
     func hydrate() {
-        guard !started else { return }
+        guard !hydrated else { return }
+        hydrated = true
         let saved = store.chatTurns(chatKey)
-        if !saved.isEmpty {
-            for m in saved where m.role == "user" || m.role == "assistant" {
-                bubbles.append(Bubble(mine: m.role == "user", text: m.content,
-                                      failed: m.failed, partial: m.partial))
-                transcript.append(m)
+        guard !saved.isEmpty else { return }   // 新会话：保持 started = false，交给 start() 执行首次启动
+        var normalized: [AIChatMessage] = []
+        var currentTurn: String? = nil
+        var currentUserText: String? = nil
+        for m in saved where m.role == "user" || m.role == "assistant" {
+            var msg = m
+            if msg.turnId == nil {
+                if msg.role == "user" {
+                    msg.turnId = UUID().uuidString
+                } else {
+                    msg.turnId = currentTurn ?? UUID().uuidString
+                }
             }
-            rebuildHistory()
-            rounds = transcript.filter { $0.role == "assistant" && !$0.failed }.count
-            lastPersistedTurns = saved
+            if msg.role == "user" {
+                currentTurn = msg.turnId
+                currentUserText = msg.content
+            }
+            normalized.append(msg)
+            // 失败气泡重进会话后仍可点重试：从同轮的用户提问恢复重试文本（F-008）
+            let retry = (msg.role == "assistant" && msg.failed) ? (currentUserText ?? "") : nil
+            bubbles.append(Bubble(mine: msg.role == "user", text: msg.content,
+                                  failed: msg.failed, partial: msg.partial,
+                                  retryText: retry, turnId: msg.turnId))
         }
+        transcript = normalized
+        rebuildHistory()
+        rounds = transcript.filter { $0.role == "assistant" && !$0.failed }.count
+        lastPersistedTurns = saved
         started = true
     }
 
@@ -220,7 +249,7 @@ final class AITutorViewModel {
 
     // MARK: - 动作
 
-    /// 发一句提问：请求进行中时进入待发送队列，不丢输入（001）。
+    /// 发一句提问：请求进行中时进入待发送队列，并为这一轮预占助手气泡位置（F-010）。
     func send(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
@@ -229,31 +258,34 @@ final class AITutorViewModel {
             return
         }
         input = ""
-        bubbles.append(Bubble(mine: true, text: t))
-        if busy {
-            pendingQueue.append(t)
-            if let i = bubbles.indices.last { bubbles[i].queued = true }
-            return
-        }
-        startRequest(t)
+        sendTurn(t, turnId: UUID().uuidString)
     }
 
-    private func startRequest(_ t: String) {
+    private func sendTurn(_ t: String, turnId: String) {
+        bubbles.append(Bubble(mine: true, text: t, turnId: turnId))
+        let placeholder = Bubble(mine: false, text: "", queued: busy, turnId: turnId)
+        bubbles.append(placeholder)
+        if busy {
+            pendingQueue.append(PendingTurn(turnId: turnId, text: t, bubbleId: placeholder.id))
+            return
+        }
+        startRequest(t, turnId: turnId, placeholderId: placeholder.id)
+    }
+
+    private func startRequest(_ t: String, turnId: String, placeholderId: UUID) {
         guard !sessionDeleted else { return }
+        guard let slot = bubbles.firstIndex(where: { $0.id == placeholderId }) else { return }
         if wasExisting && store.chats[chatKey] == nil {
             markDeleted()
             return
         }
-        if let i = bubbles.firstIndex(where: { $0.mine && $0.queued }) {
-            bubbles[i].queued = false
-        }
+        bubbles[slot].queued = false
+        bubbles[slot].text = ""
         syncSystemMessage()
-        let userMsg = AIChatMessage("user", t)
+        let userMsg = AIChatMessage("user", t, turnId: turnId)
         history.append(userMsg)
         transcript.append(userMsg)
         persist()
-        bubbles.append(Bubble(mine: false, text: ""))
-        let slot = bubbles.count - 1
         busy = true
         requestToken &+= 1
         let token = requestToken
@@ -271,8 +303,8 @@ final class AITutorViewModel {
                 guard token == self.requestToken else { return }
                 let final = acc.trimmingCharacters(in: .whitespacesAndNewlines)
                 if final.isEmpty { throw AIError.empty }
-                self.history.append(AIChatMessage("assistant", final))
-                self.transcript.append(AIChatMessage("assistant", final))
+                self.history.append(AIChatMessage("assistant", final, turnId: turnId))
+                self.transcript.append(AIChatMessage("assistant", final, turnId: turnId))
                 if slot < self.bubbles.count {
                     self.bubbles[slot].text = final
                     self.bubbles[slot].failed = false
@@ -283,7 +315,7 @@ final class AITutorViewModel {
                 self.persist()
             } catch {
                 guard token == self.requestToken else { return }
-                self.handleFailure(error: error, partial: acc, slot: slot, userText: t)
+                self.handleFailure(error: error, partial: acc, slot: slot, userText: t, turnId: turnId)
             }
             guard token == self.requestToken else { return }
             self.busy = false
@@ -292,10 +324,10 @@ final class AITutorViewModel {
         }
     }
 
-    private func handleFailure(error: Error, partial: String, slot: Int, userText: String) {
+    private func handleFailure(error: Error, partial: String, slot: Int, userText: String, turnId: String) {
         // 失败的用户问题不留在模型上下文里，避免连续 user 消息 / 污染后续回答（004 / 011）。
         if let last = history.last, last.role == "user" { history.removeLast() }
-        if let ui = transcript.lastIndex(where: { $0.role == "user" }) {
+        if let ui = transcript.lastIndex(where: { $0.role == "user" && $0.turnId == turnId }) {
             transcript[ui].failed = true
         }
         let partialText = partial.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,15 +345,16 @@ final class AITutorViewModel {
             bubbles[slot].failed = true
             bubbles[slot].partial = isPartial
             bubbles[slot].retryText = userText
+            bubbles[slot].turnId = turnId
         }
-        transcript.append(AIChatMessage("assistant", reason, failed: true, partial: isPartial))
+        transcript.append(AIChatMessage("assistant", reason, failed: true, partial: isPartial, turnId: turnId))
         persist()
     }
 
     private func startNextQueued() {
         guard !sessionDeleted, !pendingQueue.isEmpty else { return }
         let next = pendingQueue.removeFirst()
-        startRequest(next)
+        startRequest(next.text, turnId: next.turnId, placeholderId: next.bubbleId)
     }
 
     /// 停止当前生成（002）：保留已接收的部分回答，任务取消后不会再写回。
@@ -330,20 +363,30 @@ final class AITutorViewModel {
         task?.cancel()
     }
 
-    /// 单条失败重试（005）：移除失败的用户/助手对，重新发送同一问题。
+    /// 单条失败重试（005 / F-009）：按 turnID 精确移除被点击那一轮的问答对，再重新发送同一问题。
     func retryFailed(_ bubbleID: UUID) {
         guard !busy, let idx = bubbles.firstIndex(where: { $0.id == bubbleID }),
-              bubbles[idx].failed, let text = bubbles[idx].retryText else { return }
-        bubbles.remove(at: idx)
-        if idx > 0, bubbles[idx - 1].mine { bubbles.remove(at: idx - 1) }
-        if let ai = transcript.lastIndex(where: { $0.role == "assistant" && $0.failed }) {
-            transcript.remove(at: ai)
-            if ai > 0, transcript[ai - 1].role == "user" { transcript.remove(at: ai - 1) }
+              bubbles[idx].failed else { return }
+        let turnId = bubbles[idx].turnId
+        let text = bubbles[idx].retryText
+            ?? bubbles.prefix(idx).reversed().first(where: { $0.mine })?.text
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let turnId {
+            bubbles.removeAll { $0.turnId == turnId }
+            transcript.removeAll { $0.turnId == turnId }
+        } else {
+            // 极旧数据兜底：无 turnID 时按相邻的失败助手/用户消息配对
+            bubbles.remove(at: idx)
+            if idx > 0, bubbles[idx - 1].mine { bubbles.remove(at: idx - 1) }
+            if let ai = transcript.lastIndex(where: { $0.role == "assistant" && $0.failed }) {
+                transcript.remove(at: ai)
+                if ai > 0, transcript[ai - 1].role == "user" { transcript.remove(at: ai - 1) }
+            }
         }
         rebuildHistory()
         rounds = transcript.filter { $0.role == "assistant" && !$0.failed }.count
         persist()
-        send(text)
+        sendTurn(text, turnId: turnId ?? UUID().uuidString)
     }
 
     /// 清空本对话：取消在途任务与队列，气泡、transcript、AppStore 会话一起清（003）。

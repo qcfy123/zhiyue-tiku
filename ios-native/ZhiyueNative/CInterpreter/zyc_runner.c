@@ -16,11 +16,13 @@
  *  - gLastJob 只在单次运行的等待窗口内有效，用于防重入。 */
 #define _GNU_SOURCE
 #include "zyc_runner.h"
+#include "zyc_sandbox.h"
 #include "picoc/picoc.h"
 #include "picoc/interpreter.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +34,110 @@
 #define ZYC_MAX_OUT    (512 * 1024)
 /* 每任务输出落盘硬上限（stdout+stderr 合计）：死循环 printf 也撑不爆磁盘 */
 #define ZYC_MAX_OUT_FILE (8 * 1024 * 1024)
+/* 单次运行程序可见堆的累计上限（F-036）：防止无限 malloc 触发系统 jetsam */
+#define ZYC_MAX_HEAP (32u * 1024u * 1024u)
+
+/* ---------- F-035：解释程序可见的宿主文件 / 环境 API 一律禁用 ---------- */
+FILE *zyc_sandbox_fopen(const char *path, const char *mode) { (void)path; (void)mode; errno = EACCES; return NULL; }
+FILE *zyc_sandbox_freopen(const char *path, const char *mode, FILE *stream) { (void)path; (void)mode; (void)stream; errno = EACCES; return NULL; }
+int zyc_sandbox_remove(const char *path) { (void)path; errno = EACCES; return -1; }
+int zyc_sandbox_rename(const char *oldpath, const char *newpath) { (void)oldpath; (void)newpath; errno = EACCES; return -1; }
+FILE *zyc_sandbox_tmpfile(void) { errno = EACCES; return NULL; }
+char *zyc_sandbox_getenv(const char *name) { (void)name; return NULL; }
+
+/* ---------- F-036：程序可见堆的累计预算分配器 ---------- */
+#define ZYC_HEAP_MAGIC 0x5A594348u
+typedef struct ZycHeapHeadStruct {
+    uint32_t magic;
+    uint32_t reserved;
+    size_t total;
+} ZycHeapHead;
+
+static _Thread_local size_t tlHeapUsed = 0;
+static _Thread_local int tlHeapArmed = 0;
+static _Thread_local int tlHeapExceeded = 0;
+
+void zyc_heap_begin(void) {
+    tlHeapUsed = 0;
+    tlHeapArmed = 1;
+    tlHeapExceeded = 0;
+}
+
+int zyc_heap_exceeded(void) { return tlHeapExceeded; }
+
+static int zyc_heap_charge(size_t n) {
+    if (!tlHeapArmed) return 0;
+    if (n > ZYC_MAX_HEAP - tlHeapUsed) { tlHeapExceeded = 1; return -1; }
+    tlHeapUsed += n;
+    return 0;
+}
+
+void *zyc_heap_malloc(size_t n) {
+    size_t total;
+    ZycHeapHead *h;
+    if (n == 0) n = 1;
+    if (n > SIZE_MAX - sizeof(ZycHeapHead)) { tlHeapExceeded = 1; return NULL; }
+    total = n + sizeof(ZycHeapHead);
+    if (zyc_heap_charge(total) != 0) return NULL;
+    h = (ZycHeapHead *)malloc(total);
+    if (h == NULL) {
+        if (tlHeapArmed && tlHeapUsed >= total) tlHeapUsed -= total;
+        return NULL;
+    }
+    h->magic = ZYC_HEAP_MAGIC;
+    h->reserved = 0;
+    h->total = total;
+    return (void *)(h + 1);
+}
+
+void zyc_heap_free(void *ptr) {
+    ZycHeapHead *h;
+    if (ptr == NULL) return;
+    h = ((ZycHeapHead *)ptr) - 1;
+    if (h->magic != ZYC_HEAP_MAGIC) return;   /* 非本分配器指针：忽略，不释放未知内存 */
+    if (tlHeapArmed) {
+        if (tlHeapUsed >= h->total) tlHeapUsed -= h->total;
+        else tlHeapUsed = 0;
+    }
+    h->magic = 0;
+    free(h);
+}
+
+void *zyc_heap_calloc(size_t nmemb, size_t size) {
+    size_t n;
+    void *p;
+    if (nmemb != 0 && size > SIZE_MAX / nmemb) { tlHeapExceeded = 1; return NULL; }
+    n = nmemb * size;
+    p = zyc_heap_malloc(n);
+    if (p != NULL) memset(p, 0, n);
+    return p;
+}
+
+void *zyc_heap_realloc(void *ptr, size_t n) {
+    ZycHeapHead *h, *nh;
+    size_t oldTotal, total;
+    if (ptr == NULL) return zyc_heap_malloc(n);
+    if (n == 0) { zyc_heap_free(ptr); return NULL; }
+    h = ((ZycHeapHead *)ptr) - 1;
+    if (h->magic != ZYC_HEAP_MAGIC) return NULL;
+    if (n > SIZE_MAX - sizeof(ZycHeapHead)) { tlHeapExceeded = 1; return NULL; }
+    oldTotal = h->total;
+    total = n + sizeof(ZycHeapHead);
+    if (total > oldTotal && zyc_heap_charge(total - oldTotal) != 0) return NULL;
+    nh = (ZycHeapHead *)realloc(h, total);
+    if (nh == NULL) {
+        if (total > oldTotal && tlHeapArmed) tlHeapUsed -= (total - oldTotal);
+        return NULL;
+    }
+    nh->magic = ZYC_HEAP_MAGIC;
+    nh->reserved = 0;
+    nh->total = total;
+    if (total < oldTotal && tlHeapArmed) {
+        if (tlHeapUsed >= oldTotal - total) tlHeapUsed -= (oldTotal - total);
+        else tlHeapUsed = 0;
+    }
+    return (void *)(nh + 1);
+}
 
 typedef struct ZycJobStruct {
     char *src;            /* strdup 的源码副本（放弃时随 Job 保留，worker 仍在读） */
@@ -192,6 +298,7 @@ static void *zycWorker(void *arg) {
     ZycJob *job = (ZycJob *)arg;
     Picoc pc;
 
+    zyc_heap_begin();   /* F-036：每次运行独立的堆预算 */
     PicocInitialize(&pc, ZYC_STACK_SIZE);
     /* 把本实例的全部标准流指到本任务私有文件（含解释程序可见的 stdin/stdout/stderr）。
        必须在 PicocParse 之前完成：库定义与用户代码的输出一律落入 job 文件。 */
@@ -215,6 +322,10 @@ static void *zycWorker(void *arg) {
             PicocCallMain(&pc, 1, argv);
         }
         job->exitCode = pc.PicocExitValue;
+    }
+    if (zyc_heap_exceeded()) {
+        fprintf(job->ferr, "\n[runtime] 程序动态内存申请超过 32 MB 安全上限，超出部分的分配已失败。\n");
+        fflush(job->ferr);
     }
     fflush(job->fout);
     fflush(job->ferr);

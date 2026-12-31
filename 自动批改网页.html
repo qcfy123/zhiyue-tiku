@@ -853,13 +853,16 @@ function defaultV16(){
 function defaultDB(){
   return Object.assign({ version:2, papers:[], wrong:[], records:[], chats:{}, settings:clone(DEFAULT_SETTINGS), stats:{ totalAttempts:0, totalAnswered:0 }, study:defaultStudy() }, defaultV16());
 }
+const MERGE_BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function mergeDeep(base, over){
   if(over === null || over === undefined) return base;
   if(Array.isArray(base) || typeof base !== "object") return over;
   const out = Object.assign({}, base);
-  for(const k in over){
-    if(over[k] && typeof over[k] === "object" && !Array.isArray(over[k]) && base[k] && typeof base[k] === "object") out[k] = mergeDeep(base[k], over[k]);
-    else if(over[k] !== undefined) out[k] = over[k];
+  for(const k of Object.keys(over)){
+    if(MERGE_BLOCKED_KEYS.has(k)) continue; // 防原型链污染：备份/同步 JSON 里的危险键一律丢弃
+    const v = over[k];
+    if(v && typeof v === "object" && !Array.isArray(v) && base[k] && typeof base[k] === "object" && !Array.isArray(base[k])) out[k] = mergeDeep(base[k], v);
+    else if(v !== undefined) out[k] = v;
   }
   return out;
 }
@@ -1489,7 +1492,10 @@ function modal(opts){
       (o.footer ? '<div class="modal-f">' + o.footer + '</div>' : "") +
     '</div>';
   $modalRoot.classList.add("on");
-  const close = () => { $modalRoot.classList.remove("on"); $modalRoot.innerHTML = ""; document.removeEventListener("keydown", onKey) };
+  const close = () => {
+    $modalRoot.classList.remove("on"); $modalRoot.innerHTML = ""; document.removeEventListener("keydown", onKey);
+    if(o.onClose){ try{ o.onClose() }catch(e){} }
+  };
   const onKey = e => { if(e.key === "Escape" && o.closeOnBg) close() };
   document.addEventListener("keydown", onKey);
   $modalRoot.querySelector(".modal-bg").onclick = () => { if(o.closeOnBg) close() };
@@ -3263,10 +3269,42 @@ function restoreBackup(){
       const ok = await confirmBox({ title:"恢复备份", text:"将用备份文件覆盖当前的试卷、错题集与历史记录，确定继续？", okText:"覆盖恢复", danger:true });
       if(!ok) return;
       const backup = clone(DB);
-      DB = mergeDeep(defaultDB(), data);
-      DB.settings = mergeDeep(clone(DEFAULT_SETTINGS), data.settings || {});
-      saveDB(true); applyTheme();
-      toast("备份恢复完成", "ok");
+      const oldMem = Object.assign({}, ASSET_MEM);
+      const blobs = (data.assetBlobs && typeof data.assetBlobs === "object" && !Array.isArray(data.assetBlobs)) ? data.assetBlobs : null;
+      // 若有资源二进制（assetBlobs），先写入 IndexedDB 资源层，全部成功后再提交主库
+      const writtenBlobIds = [];
+      if(blobs){
+        try{
+          for(const k of Object.keys(blobs)){
+            const v = blobs[k];
+            if(typeof v !== "string" || !/^data:[^,]+,/.test(v)) continue;
+            await idbPutWeb("assets", { assetId:k, dataUrl:v });
+            writtenBlobIds.push(k);
+          }
+        }catch(e){
+          for(const k of writtenBlobIds){
+            try{ if(oldMem[k] !== undefined) await idbPutWeb("assets", { assetId:k, dataUrl:oldMem[k] }); else await idbDeleteWeb("assets", k); }catch(_){}
+          }
+          toast("恢复失败：图片资源写入本地存储失败（" + (e && e.message ? e.message : e) + "），原有数据未改动", "bad", 5200);
+          return;
+        }
+      }
+      const next = mergeDeep(defaultDB(), data);
+      delete next.assetBlobs;
+      next.settings = mergeDeep(clone(DEFAULT_SETTINGS), data.settings || {});
+      DB = next;
+      if(blobs){ for(const k of writtenBlobIds) ASSET_MEM[k] = blobs[k]; }
+      if(saveDB(true) === false){
+        DB = backup;
+        for(const k of writtenBlobIds){
+          try{ if(oldMem[k] !== undefined) { await idbPutWeb("assets", { assetId:k, dataUrl:oldMem[k] }); ASSET_MEM[k] = oldMem[k]; } else { await idbDeleteWeb("assets", k); delete ASSET_MEM[k]; } }catch(_){}
+        }
+        saveDB(true);
+        toast("恢复失败：本地存储空间不足，已回滚到恢复前状态", "bad", 5200);
+        return;
+      }
+      applyTheme();
+      toast("备份恢复完成" + (blobs ? "（已恢复 " + writtenBlobIds.length + " 个图片资源）" : ""), "ok");
       go("home");
       if(confirm("恢复完成。若数据异常可点确定回滚到恢复前的状态。") === false){ DB = backup; saveDB(true); applyTheme(); go("home") }
     }catch(e){ toast("恢复失败：" + e.message, "bad", 3200) }
@@ -5403,17 +5441,28 @@ function vaultHas(){ return !!store.get(KEY.vault); }
 function vaultMeta(){ try{ return JSON.parse(store.get(KEY.vault) || "{}"); }catch(e){ return {} } }
 async function vaultCreate(pw){
   if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  VAULT.key = await vaultDerive(pw, salt, 120000);
-  store.set(KEY.vault, JSON.stringify({ v:1, iter:120000, salt:b64buf(salt), ct:null, iv:null }));
-  await vaultPersist({});
-  VAULT.fails = 0; VAULT.lockedUntil = 0;
-  return true;
+  let wrote = false;
+  try{
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await vaultDerive(pw, salt, 120000);
+    const ok = store.set(KEY.vault, JSON.stringify({ v:1, iter:120000, salt:b64buf(salt), ct:null, iv:null }));
+    if(!ok) throw new Error("本地存储不可用或空间不足");
+    wrote = true;
+    VAULT.key = key;
+    await vaultPersist({});
+    VAULT.fails = 0; VAULT.lockedUntil = 0;
+    return true;
+  }catch(e){
+    VAULT.key = null;
+    if(wrote){ try{ store.del(KEY.vault); }catch(_){} }
+    toast("创建保险库失败：" + (e && e.message ? e.message : e), "bad", 5200);
+    return false;
+  }
 }
 async function vaultUnlock(pw){
   if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
   if(Date.now() < VAULT.lockedUntil){
-    toast("错误次数过多，请 " + Math.ceil((VAULT.lockedUntil - Date.now())/1000) + " 秒后再试","warn");
+    toast("本页错误次数过多，请 " + Math.ceil((VAULT.lockedUntil - Date.now())/1000) + " 秒后再试（会话级延时，刷新页面可重置）","warn");
     return false;
   }
   const meta = vaultMeta(); if(!meta.salt) return false;
@@ -5428,7 +5477,7 @@ async function vaultUnlock(pw){
     try{ await crypto.subtle.decrypt({ name:"AES-GCM", iv:unb64(meta.iv) }, key, unb64(meta.ct)); }
     catch(e){
       VAULT.fails++;
-      if(VAULT.fails >= 5){ VAULT.lockedUntil = Date.now() + 30000; VAULT.fails = 0; toast("连续输错 5 次，保险库锁定 30 秒","warn",4200); }
+      if(VAULT.fails >= 5){ VAULT.lockedUntil = Date.now() + 30000; VAULT.fails = 0; toast("连续输错 5 次，本页保险库锁定 30 秒（会话级延时，刷新页面可重置）","warn",4200); }
       return false;
     }
   }
@@ -5441,8 +5490,9 @@ async function vaultPersist(secrets){
   if(!VAULT.key) throw new Error("保险库未解锁");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name:"AES-GCM", iv:iv }, VAULT.key, new TextEncoder().encode(JSON.stringify(secrets)));
-  meta.iv = b64buf(iv); meta.ct = b64buf(ct);
-  store.set(KEY.vault, JSON.stringify(meta));
+  const next = Object.assign({}, meta, { iv:b64buf(iv), ct:b64buf(ct) });
+  const ok = store.set(KEY.vault, JSON.stringify(next));
+  if(!ok) throw new Error("本地存储写入失败（空间不足或被浏览器禁止），密钥未保存");
 }
 async function vaultSecrets(){
   if(!VAULT.key) return null;
@@ -5459,17 +5509,27 @@ async function vaultGetSecret(name){
 }
 async function vaultRekey(pw, secrets){
   if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  VAULT.key = await vaultDerive(pw, salt, 120000);
-  store.set(KEY.vault, JSON.stringify({ v:1, iter:120000, salt:b64buf(salt), ct:null, iv:null }));
-  await vaultPersist(secrets);
-  return true;
+  const oldRaw = store.get(KEY.vault); const oldKey = VAULT.key;
+  try{
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await vaultDerive(pw, salt, 120000);
+    const ok = store.set(KEY.vault, JSON.stringify({ v:1, iter:120000, salt:b64buf(salt), ct:null, iv:null }));
+    if(!ok) throw new Error("本地存储写入失败（空间不足或被浏览器禁止）");
+    VAULT.key = key;
+    await vaultPersist(secrets);
+    return true;
+  }catch(e){
+    VAULT.key = oldKey;
+    try{ if(oldRaw != null) store.set(KEY.vault, oldRaw); }catch(_){}
+    toast("修改主密码失败，原保险库未改动：" + (e && e.message ? e.message : e), "bad", 5200);
+    return false;
+  }
 }
 async function ensureUnlocked(){
   if(VAULT.key) return true;
   if(!VAULT.hasSubtle){ vaultWarnOnce(); return false; }
   if(Date.now() < VAULT.lockedUntil){
-    toast("错误次数过多，请 " + Math.ceil((VAULT.lockedUntil - Date.now())/1000) + " 秒后再试","warn");
+    toast("本页错误次数过多，请 " + Math.ceil((VAULT.lockedUntil - Date.now())/1000) + " 秒后再试（会话级延时，刷新页面可重置）","warn");
     return false;
   }
   if(!vaultHas()){
@@ -5499,9 +5559,67 @@ async function ensureUnlocked(){
    方法：MKCOL 建目录 / PUT 写 / GET 读 / PROPFIND 列目录，Basic 鉴权，密码存本机保险库。 */
 function syncProvider(){ return String(cfg("sync.provider") || "icloud") === "webdav" ? "webdav" : "icloud"; }
 function cloudLabel(){ return syncProvider() === "webdav" ? "WebDAV" : "iCloud"; }
+/* ---------- 明文网络与路径安全（与原生 NetSafety 同规则） ---------- */
+function isLocalNetworkHostWeb(hostRaw){
+  let h = String(hostRaw || "").trim().toLowerCase();
+  if(h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  const pct = h.indexOf("%"); if(pct >= 0) h = h.slice(0, pct);
+  while(h.endsWith(".")) h = h.slice(0, -1);
+  if(!h) return false;
+  if(h === "localhost" || h.endsWith(".local")) return true;
+  if(h.indexOf(".") < 0 && h.indexOf(":") < 0) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if(v4){
+    const p = v4.slice(1).map(Number);
+    if(p.some(n => n > 255)) return false;
+    if(p[0] === 10 || p[0] === 127) return true;
+    if(p[0] === 169 && p[1] === 254) return true;
+    if(p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+    if(p[0] === 192 && p[1] === 168) return true;
+    return false;
+  }
+  if(h.indexOf(":") >= 0){
+    if(h === "::1") return true;
+    if(h.startsWith("::ffff:")) return isLocalNetworkHostWeb(h.slice(7));
+    if(/^f[cd][0-9a-f]{0,2}:/.test(h)) return true;
+    if(/^fe[89ab][0-9a-f]?:/.test(h)) return true;
+  }
+  return false;
+}
+/* http 且非局域网 → 返回阻止原因；https 与局域网 http 放行 */
+function httpUrlBlockReasonWeb(urlStr, label){
+  let u;
+  try{ u = new URL(urlStr, location.href); }catch(e){ return (label || "地址") + "不合法"; }
+  if(u.protocol !== "http:" && u.protocol !== "https:") return (label || "地址") + "只支持 http/https";
+  if(u.protocol === "http:" && !isLocalNetworkHostWeb(u.hostname)){
+    return (label || "地址") + "是公网 http 明文地址，账号密码 / API Key 会不加密传输，已阻止请求。请改用 https；局域网 IP 或 .local 地址可继续用 http。";
+  }
+  if(location.protocol === "https:" && u.protocol === "http:") return "当前页面为 HTTPS，浏览器会阻止混合内容 http 请求，请改用 https";
+  return null;
+}
+function assertSafeHttpUrlWeb(urlStr, label){
+  const why = httpUrlBlockReasonWeb(urlStr, label);
+  if(why) throw new Error(why);
+  return urlStr;
+}
+function assertSafeResponseUrlWeb(res, label){
+  if(res && res.url && /^https?:/i.test(res.url)) assertSafeHttpUrlWeb(res.url, label || "请求地址");
+}
 function davRootName(){
   const r = String(cfg("sync.davRoot") || "zhiyue-tiku").trim().replace(/^\/+|\/+$/g, "");
   return r || "zhiyue-tiku";
+}
+function davSafeSegmentWeb(seg){
+  const s = String(seg == null ? "" : seg);
+  if(!s || s === "." || s === ".." || s.length > 128) return false;
+  if(/[\\%\u0000-\u001f\u007f]/.test(s)) return false;
+  return true;
+}
+function davRootSegments(){
+  const segs = davRootName().split("/").map(s => s.trim()).filter(Boolean);
+  if(!segs.length) throw new Error("WebDAV 根目录不能为空");
+  for(const s of segs){ if(!davSafeSegmentWeb(s)) throw new Error("WebDAV 根目录包含非法路径段：" + s); }
+  return segs;
 }
 function davBase(){
   let b = String(cfg("sync.davBase") || "").trim();
@@ -5511,15 +5629,19 @@ function davBase(){
 }
 function davEncodePath(rel){
   const segs = String(rel || "").split("/").map(s => s.trim()).filter(Boolean);
-  return "/" + [davRootName()].concat(segs).map(encodeURIComponent).join("/");
+  for(const s of segs){ if(!davSafeSegmentWeb(s)) throw new Error("WebDAV 路径包含非法路径段：" + s); }
+  return "/" + davRootSegments().concat(segs).map(encodeURIComponent).join("/");
 }
 function davTarget(rel){
   const base = davBase();
   if(!base) throw new Error("还没填 WebDAV 地址（设置 → 云同步 → WebDAV 地址）");
   const full = base + davEncodePath(rel);
+  assertSafeHttpUrlWeb(full, "WebDAV 地址");
   const px = String(cfg("sync.davProxy") || "").trim();
   if(!px) return full;
-  return px.indexOf("{url}") >= 0 ? px.replace(/\{url\}/g, encodeURIComponent(full)) : px + encodeURIComponent(full);
+  const proxied = px.indexOf("{url}") >= 0 ? px.replace(/\{url\}/g, encodeURIComponent(full)) : px + encodeURIComponent(full);
+  assertSafeHttpUrlWeb(proxied, "代理地址");
+  return proxied;
 }
 async function davPassword(){
   let p = await vaultGetSecret("davPass");
@@ -5537,8 +5659,11 @@ async function davReq(method, rel, body, headers){
   const url = davTarget(rel);
   const h = Object.assign({ "Authorization": await davAuth() }, headers || {});
   try{
-    return await fetch(url, { method:method, headers:h, body:body, mode:"cors", credentials:"omit", redirect:"follow" });
+    const res = await fetch(url, { method:method, headers:h, body:body, mode:"cors", credentials:"omit", redirect:"follow" });
+    assertSafeResponseUrlWeb(res, "WebDAV 地址");
+    return res;
   }catch(e){
+    if(e && /已阻止请求/.test(String(e.message || ""))) throw e;
     throw new Error("网络请求被拦截或地址不可达（" + (e && e.message ? e.message : e) + "）；双击打开本页时请填「CORS 中转地址」，或改用本地 http 服务打开");
   }
 }
@@ -5806,36 +5931,37 @@ async function syncUpload(manual){
   if(m === "file"){ if(manual){ cloudExportBundle(); return true; } return false; }
   try{
     await Cloud.ensure();
+    // 上传前先校验所有资源：缺失/解析失败/SHA 不符一律中止，绝不发布指向缺失资源的 meta 与索引
+    const missingRes = [];
+    const items = (DB.assets && DB.assets.items) || [];
+    for(const meta of items){
+      if(!meta || !meta.assetId) continue;
+      const dUrl = ASSET_MEM[meta.assetId];
+      if(!dUrl){ missingRes.push("本地资源缺失：" + meta.assetId); continue; }
+      let bytes;
+      try{ bytes = dataUrlToBytesWeb(dUrl); }catch(e){ missingRes.push("本地资源解析失败：" + meta.assetId); continue; }
+      if(!bytes.length){ missingRes.push("本地资源为空：" + meta.assetId); continue; }
+      if(meta.sha256 && sha256HexBytesWeb(bytes) !== meta.sha256) missingRes.push("本地资源校验失败：" + meta.assetId);
+    }
+    if(missingRes.length){
+      throw new Error("资源不完整，已中止上传（未写入 meta 与资源索引）：" + missingRes.slice(0, 3).join("；") + (missingRes.length > 3 ? " 等共 " + missingRes.length + " 项" : ""));
+    }
     let puts;
     try{ puts = cloudTree(); }
     catch(e){ throw new Error("数据编码失败，已中止上传：" + e.message); }
-    const warnings = [];
     // 校验每个待上传内容非空，避免编码异常时写空覆盖云端（A32）。
     for(const pr of puts){
       if(typeof pr[1] !== "string" || !pr[1].length) throw new Error("检测到空内容，已中止上传：" + pr[0]);
     }
     // meta.json 最后写入：前面的文件任一失败都不会先更新 meta。
     for(const pr of puts){ if(pr[0] !== "meta.json") await Cloud.write(pr[0], pr[1]); }
-    const items = (DB.assets && DB.assets.items) || [];
-    for(const meta of items){
-      if(!meta || !meta.assetId) continue;
-      const dUrl = ASSET_MEM[meta.assetId];
-      if(!dUrl){ warnings.push("本地资源缺失，未上传：" + meta.assetId); continue; }
-      let bytes;
-      try{ bytes = dataUrlToBytesWeb(dUrl); }catch(e){ warnings.push("本地资源解析失败，未上传：" + meta.assetId); continue; }
-      if(meta.sha256 && sha256HexBytesWeb(bytes) !== meta.sha256){
-        warnings.push("本地资源校验失败，未上传：" + meta.assetId); continue;
-      }
-      await Cloud.write("assets/files/" + meta.assetId + ".json", JSON.stringify({ assetId:meta.assetId, mimeType:meta.mimeType, dataUrl:dUrl }));
-    }
     const metaPut = puts.find(pr => pr[0] === "meta.json");
     if(metaPut) await Cloud.write(metaPut[0], metaPut[1]);
     DB.settings.sync.lastUpload = new Date().toISOString();
     saveDB();
     if(manual){
-      let msg = "已写入 " + cloudLabel() + "：" + DB.papers.length + " 套试卷 / " + DB.wrong.length + " 条错题（含解析）";
-      if(warnings.length) msg += "；⚠️ " + warnings.slice(0, 3).join("；");
-      toast(msg, warnings.length ? "warn" : "ok", 5200);
+      const msg = "已写入 " + cloudLabel() + "：" + DB.papers.length + " 套试卷 / " + DB.wrong.length + " 条错题（含解析）";
+      toast(msg, "ok", 5200);
     }
     return true;
   }catch(e){ if(manual) toast(cloudLabel() + " 上传失败：" + e.message, "bad", 5200); return false; }
@@ -5865,22 +5991,32 @@ async function syncDownload(manual){
     const warnings = [];
     // 失败回滚快照：中途异常时恢复内存状态，避免留下半合并数据（A04）。
     const rollback = JSON.parse(JSON.stringify(DB));
-    const readCloud = async (path) => {
+    // 关键数据文件严格读取：读取失败或 JSON 损坏直接抛错，由外层回滚整次合并，绝不保存部分结果
+    const readCloudStrict = async (path) => {
       let raw = null;
       try{ raw = await Cloud.read(path); }
-      catch(e){ warnings.push(path + " 读取失败：" + e.message); return { missing:false, error:true, value:null }; }
+      catch(e){ throw new Error(path + " 读取失败：" + (e && e.message ? e.message : e)); }
+      if(raw === null || raw === undefined) return { missing:true, value:null };
+      try{ return { missing:false, value:JSON.parse(raw) }; }
+      catch(e){ throw new Error(path + " JSON 解析失败，已中止本次合并"); }
+    };
+    const readJSONStrict = async (path) => (await readCloudStrict(path)).value;
+    // 资源文件单独读取：网络/权限错误中止合并；404 或 JSON 损坏转为资源级警告
+    const readCloudAsset = async (path) => {
+      let raw = null;
+      try{ raw = await Cloud.read(path); }
+      catch(e){ throw new Error(path + " 读取失败：" + (e && e.message ? e.message : e)); }
       if(raw === null || raw === undefined) return { missing:true, error:false, value:null };
       try{ return { missing:false, error:false, value:JSON.parse(raw) }; }
-      catch(e){ warnings.push(path + " JSON 解析失败，已跳过"); return { missing:false, error:true, value:null }; }
+      catch(e){ return { missing:false, error:true, value:null }; }
     };
-    const readJSONStrict = async (path) => (await readCloud(path)).value;
 
-    const idxRes = await readCloud("papers/index.json");
+    const idxRes = await readCloudStrict("papers/index.json");
     if(Array.isArray(idxRes.value)){
       for(const it of idxRes.value){
         if(!it || !it.id) continue;
-        const pr = await readCloud("papers/" + it.id + ".json");
-        if(pr.missing || pr.error || !pr.value) continue;
+        const pr = await readCloudStrict("papers/" + it.id + ".json");
+        if(pr.missing || !pr.value) continue;
         const rp = pr.value;
         if(rp.id !== it.id) continue;
         const loc = DB.papers.find(p => p && p.id === rp.id);
@@ -5978,8 +6114,9 @@ async function syncDownload(manual){
       if(r.changed){ DB.assets = r.index; v16Changed = true }
       for(const meta of (DB.assets.items || [])){
         if(!meta || !meta.assetId || ASSET_MEM[meta.assetId]) continue;
-        const fr = await readCloud("assets/files/" + meta.assetId + ".json");
-        if(fr.error || fr.missing || !fr.value) continue;
+        const fr = await readCloudAsset("assets/files/" + meta.assetId + ".json");
+        if(fr.missing){ warnings.push("远端资源缺失（404），已跳过：" + meta.assetId); continue; }
+        if(fr.error || !fr.value){ warnings.push("远端资源文件损坏，已跳过：" + meta.assetId); continue; }
         const f = fr.value;
         if(f && f.dataUrl){
           try{
@@ -5988,10 +6125,10 @@ async function syncDownload(manual){
               warnings.push("远端资源校验失败，已跳过：" + meta.assetId); continue;
             }
             ASSET_MEM[meta.assetId] = f.dataUrl;
-            try{ await idbPut("assets", { assetId:meta.assetId, dataUrl:f.dataUrl }) }catch(e){}
+            try{ await idbPutWeb("assets", { assetId:meta.assetId, dataUrl:f.dataUrl }) }catch(e){ warnings.push("远端资源写入本地缓存失败：" + meta.assetId); }
             v16Changed = true;
           }catch(e){ warnings.push("远端资源解码失败，已跳过：" + meta.assetId); }
-        }
+        } else warnings.push("远端资源缺少数据，已跳过：" + meta.assetId);
       }
     }
     if(v16Changed) try{ refreshActivePlanStatusesWeb() }catch(e){}
@@ -6093,7 +6230,9 @@ async function aiFetchModels(){
   let lastErr = "";
   for(const u of urls){
     try{
+      assertSafeHttpUrlWeb(u, "AI 接口地址");
       const r = await fetch(u, { headers:{ "Authorization":"Bearer " + key } });
+      assertSafeResponseUrlWeb(r, "AI 接口地址");
       if(!r.ok){ lastErr = "HTTP " + r.status; continue; }
       const j = await r.json();
       const arr = j.data || j.models || [];
@@ -6128,32 +6267,43 @@ function aiQuestionBlock(q, ctx){
   if(ctx && ctx.userAnswer != null && ctx.userAnswer !== "") L.push("【我的作答】" + (Array.isArray(ctx.userAnswer) ? aiPromptText(ctx.userAnswer.join("、")) : aiPromptText(ctx.userAnswer)));
   return L.join("\n");
 }
-async function readSSE(res, onData){
+async function readSSE(res, onData, signal){
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
-  for(;;){ const st = await reader.read(); if(st.done) break; buf += dec.decode(st.value, { stream:true });
-    let idx; while((idx = buf.indexOf("\n")) >= 0){ const line = buf.slice(0, idx).trim(); buf = buf.slice(idx+1);
-      if(line.indexOf("data:") !== 0) continue; const data = line.slice(5).trim(); if(data === "[DONE]") return; onData(data); } }
-  const tail = buf.trim(); if(tail.indexOf("data:") === 0){ const d = tail.slice(5).trim(); if(d && d !== "[DONE]") onData(d); }
+  try{
+    for(;;){
+      if(signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const st = await reader.read(); if(st.done) break; buf += dec.decode(st.value, { stream:true });
+      let idx; while((idx = buf.indexOf("\n")) >= 0){ const line = buf.slice(0, idx).trim(); buf = buf.slice(idx+1);
+        if(line.indexOf("data:") !== 0) continue; const data = line.slice(5).trim(); if(data === "[DONE]") return; onData(data); }
+    }
+    const tail = buf.trim(); if(tail.indexOf("data:") === 0){ const d = tail.slice(5).trim(); if(d && d !== "[DONE]") onData(d); }
+  }finally{
+    try{ reader.releaseLock(); }catch(e){}
+    if(signal && signal.aborted){ try{ res.body && res.body.cancel && res.body.cancel(); }catch(e){} }
+  }
 }
-async function aiStream(messages, onDelta){
+async function aiStream(messages, onDelta, signal){
   const key = await vaultGetSecret("aiKey"); if(!key) throw new Error("未保存 API Key（设置 → 密钥与保险库）");
   const f = cfg("ai.format") || "openai"; const base = aiBase(); const model = String(cfg("ai.model") || "").trim();
   if(!model) throw new Error("未选择模型：请先在设置「抓取模型列表」");
+  assertSafeHttpUrlWeb(base, "AI 接口地址");
   const temp = Number(cfg("ai.temperature")) || 0;
   let res;
   if(f === "qwen"){
-    res = await fetch(base + "/services/aigc/text-generation/generation", { method:"POST",
+    res = await fetch(base + "/services/aigc/text-generation/generation", { method:"POST", signal:signal,
       headers:{ "Authorization":"Bearer " + key, "Content-Type":"application/json", "X-DashScope-SSE":"enable" },
       body: JSON.stringify({ model:model, input:{ messages:messages }, parameters:{ result_format:"message", incremental_output:true, temperature:temp } }) });
+    assertSafeResponseUrlWeb(res, "AI 接口地址");
     if(!res.ok) throw new Error("qwen API HTTP " + res.status + " " + (await res.text()).slice(0,180));
-    await readSSE(res, data => { try{ const j = JSON.parse(data); const c = j.output && j.output.choices && j.output.choices[0]; const d = (c && c.message && c.message.content) || (j.output && j.output.text); if(d) onDelta(d); }catch(e){} });
+    await readSSE(res, data => { try{ const j = JSON.parse(data); const c = j.output && j.output.choices && j.output.choices[0]; const d = (c && c.message && c.message.content) || (j.output && j.output.text); if(d) onDelta(d); }catch(e){} }, signal);
     return;
   }
-  res = await fetch(base + "/chat/completions", { method:"POST",
+  res = await fetch(base + "/chat/completions", { method:"POST", signal:signal,
     headers:{ "Authorization":"Bearer " + key, "Content-Type":"application/json" },
     body: JSON.stringify({ model:model, messages:messages, stream:true, temperature:temp }) });
+  assertSafeResponseUrlWeb(res, "AI 接口地址");
   if(!res.ok) throw new Error("API HTTP " + res.status + " " + (await res.text()).slice(0,180));
-  await readSSE(res, data => { try{ const j = JSON.parse(data); const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if(d) onDelta(d); }catch(e){} });
+  await readSSE(res, data => { try{ const j = JSON.parse(data); const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if(d) onDelta(d); }catch(e){} }, signal);
 }
 /* ===== AI 对话持久化：同一道题再次打开可接着聊 ===== */
 /* 1.6.1：不在静默裁剪会话 / 消息；会话 key 带 paperId 避免跨卷同题号串线（A49 / A50 / #020 / #021） */
@@ -6165,10 +6315,18 @@ function aiChatStore(){
   if(!DB.chats || typeof DB.chats !== "object" || Array.isArray(DB.chats)) DB.chats = {};
   return DB.chats;
 }
-function aiChatSave(key, msgs){
+function aiChatSave(key, list){
   const st = aiChatStore();
-  const clean = (msgs || []).filter(m => m && (m.role === "user" || m.role === "assistant") && m.content)
-    .map(m => ({ role:m.role, content:String(m.content) }));
+  const clean = [];
+  for(const m of (list || [])){
+    if(!m || (m.role !== "user" && m.role !== "assistant")) continue;
+    const item = { role:m.role, content:String(m.content == null ? "" : m.content) };
+    if(m.turnId) item.turnId = String(m.turnId);
+    if(m.failed) item.failed = true;
+    if(m.stopped) item.stopped = true;
+    if(!item.content && !item.failed) continue;
+    clean.push(item);
+  }
   if(!clean.length){ delete st[key]; saveDB(); return }
   st[key] = { at: Date.now(), msgs: clean };
   saveDB();
@@ -6181,40 +6339,93 @@ function openAIChat(q, ctx){
   // 兼容旧 key（无 paperId）
   if(!saved){ const legacyKey = aiChatKey(q); if(aiChatStore()[legacyKey]) { saved = aiChatStore()[legacyKey]; } }
   const saveKey = ckey;
-  const history = (saved && Array.isArray(saved.msgs)) ? saved.msgs.filter(m => m && (m.role === "user" || m.role === "assistant") && m.content) : [];
+  const history = ((saved && Array.isArray(saved.msgs)) ? saved.msgs : [])
+    .filter(m => m && (m.role === "user" || m.role === "assistant") && (m.content || m.failed))
+    .map(m => Object.assign({}, m, { content:String(m.content == null ? "" : m.content) }));
+  // 旧记录可能没有 turnId：相邻 user/assistant 配对同一 turnId，保证重试能精确定位到点击的那一轮
+  (function assignTurnIds(){ let cur = null; history.forEach(m => { if(m.role === "user"){ if(!m.turnId) m.turnId = uid("turn"); cur = m.turnId; } else if(!m.turnId){ m.turnId = cur || uid("turn"); } }); })();
   const rounds = history.filter(m => m.role === "user").length;
   const sys = (cfg("ai.system") || "你是一位耐心的老师。") + "\n\n当前题目：\n" + aiQuestionBlock(q, ctx);
-  const msgs = [ { role:"system", content:sys} ].concat(history.map(m => ({ role:m.role, content:String(m.content) })));
-  modal({ title:"🤖 AI 讲解 · " + (ctx && ctx.label ? ctx.label : typeName(q.type)) + (rounds ? "（上次聊过 " + rounds + " 轮）" : ""), wide:true,
+  const buildReqMsgs = () => [ { role:"system", content:sys } ].concat(history.filter(m => !m.failed).map(m => ({ role:m.role, content:String(m.content || "") })));
+  let chatEpoch = 0; let busy = false; let ctrl = null;
+  const closeModal = modal({ title:"🤖 AI 讲解 · " + (ctx && ctx.label ? ctx.label : typeName(q.type)) + (rounds ? "（上次聊过 " + rounds + " 轮）" : ""), wide:true,
+    onClose(){ chatEpoch++; if(ctrl) ctrl.abort(); },
     body:'<div class="chat-box"><div class="chat-log" id="ai-log"></div>' +
       '<div class="chat-input"><textarea id="ai-in" placeholder="就这道题提问，例如：为什么选 B？Enter 发送，Shift+Enter 换行"></textarea>' +
       '<button class="btn p" id="ai-send">发送</button></div></div>',
-    footer:'<span class="small muted" style="margin-right:auto">对话自动保存，下次打开同一道题可接着聊</span>' +
+    footer:'<span class="small muted" style="margin-right:auto">对话自动保存，下次打开同一道题可接着聊；生成中发送键变为「停止」</span>' +
       '<button class="btn s" id="ai-clear">🧹 清空本对话</button>' });
   const log = document.getElementById("ai-log"), inp = document.getElementById("ai-in"), send = document.getElementById("ai-send");
   const bubble = (cls, text) => { const d = document.createElement("div"); d.className = "chat-msg " + cls; d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
-  if(history.length){
-    history.forEach(m => bubble(m.role === "user" ? "me" : "ai", m.content));
-    bubble("sys", "已恢复上次的 " + rounds + " 轮对话，可继续追问，也可点右下角清空重来。");
-  }else{
-    bubble("sys", "已把题目、选项、参考答案与解析发给 AI，可直接追问。");
+  const saveHist = () => aiChatSave(saveKey, history);
+  let welcomeShown = false;
+  function renderChat(){
+    log.innerHTML = "";
+    if(!history.length){
+      bubble("sys", "已把题目、选项、参考答案与解析发给 AI，可直接追问。");
+      return;
+    }
+    history.forEach(m => {
+      if(m.role === "user"){ bubble("me", m.content); return; }
+      if(m.failed){
+        const row = document.createElement("div"); row.className = "chat-msg ai";
+        const txt = (m.stopped ? "⏹ 已停止生成" : "⚠️ 生成失败") + (m.content ? "：" + m.content : "（点右侧重试）");
+        const span = document.createElement("span"); span.textContent = txt; row.appendChild(span);
+        const btn = document.createElement("button"); btn.className = "btn s"; btn.textContent = "重试"; btn.style.marginLeft = "8px";
+        btn.disabled = busy; btn.onclick = () => retryTurn(m.turnId); row.appendChild(btn);
+        log.appendChild(row); log.scrollTop = log.scrollHeight;
+      } else bubble("ai", m.content);
+    });
+    if(!welcomeShown && rounds){ welcomeShown = true; bubble("sys", "已恢复上次的 " + rounds + " 轮对话，可继续追问，也可点右下角清空重来。"); }
   }
-  let busy = false;
-  const ask = async (text) => {
-    if(busy) return; busy = true; send.disabled = true;
-    msgs.push({ role:"user", content:text }); bubble("me", text); aiChatSave(saveKey, msgs);
+  const ask = async (text, turnId) => {
+    if(busy) return;
+    turnId = turnId || uid("turn");
+    const myEpoch = chatEpoch;
+    busy = true; send.disabled = false; send.textContent = "■ 停止";
+    if(!history.some(m => m.role === "user" && m.turnId === turnId)) history.push({ role:"user", content:text, turnId });
+    saveHist(); renderChat();
+    log.scrollTop = log.scrollHeight;
     const ab = bubble("ai", "…"); let acc = "";
+    const myCtrl = new AbortController(); ctrl = myCtrl;
     try{
-      await aiStream(msgs, d => { acc += d; ab.textContent = acc; log.scrollTop = log.scrollHeight; });
-      if(!acc) ab.textContent = "（模型没有返回内容）";
-      else { msgs.push({ role:"assistant", content:acc }); aiChatSave(saveKey, msgs); }
-    }catch(e){ ab.textContent = "⚠️ " + e.message; }
-    busy = false; send.disabled = false; inp.focus();
+      await aiStream(buildReqMsgs(), d => { if(myCtrl.signal.aborted || myEpoch !== chatEpoch) return; acc += d; ab.textContent = acc; log.scrollTop = log.scrollHeight; }, myCtrl.signal);
+      if(myEpoch !== chatEpoch) return;
+      if(!acc) throw new Error("模型没有返回内容");
+      for(let i=history.length-1;i>=0;i--){ if(history[i].role === "assistant" && history[i].turnId === turnId) history.splice(i,1); }
+      history.push({ role:"assistant", content:acc, turnId });
+      saveHist();
+    }catch(e){
+      if(myEpoch !== chatEpoch) return;
+      const stopped = myCtrl.signal.aborted || (e && e.name === "AbortError");
+      for(let i=history.length-1;i>=0;i--){ if(history[i].role === "assistant" && history[i].turnId === turnId) history.splice(i,1); }
+      history.push({ role:"assistant", content:acc || "", turnId, failed:true, stopped:stopped ? true : undefined });
+      saveHist();
+    }finally{
+      if(ctrl === myCtrl) ctrl = null;
+      if(myEpoch === chatEpoch){
+        busy = false; send.disabled = false; send.textContent = "发送";
+        renderChat();
+        try{ inp.focus(); }catch(e){}
+      }
+    }
   };
-  send.onclick = () => { const t = inp.value.trim(); if(!t) return; inp.value = ""; ask(t); };
-  inp.onkeydown = e => { if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send.onclick(); } };
+  const retryTurn = (turnId) => {
+    if(busy) return;
+    const u = history.find(m => m.role === "user" && m.turnId === turnId);
+    if(!u) return;
+    for(let i=history.length-1;i>=0;i--){ if(history[i].role === "assistant" && history[i].turnId === turnId) history.splice(i,1); }
+    saveHist();
+    ask(u.content, turnId);
+  };
+  renderChat();
+  send.onclick = () => {
+    if(busy){ if(ctrl) ctrl.abort(); return; }
+    const t = inp.value.trim(); if(!t) return; inp.value = ""; ask(t);
+  };
+  inp.onkeydown = e => { if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); if(!busy) send.onclick(); } };
   const clr = document.getElementById("ai-clear");
-  if(clr) clr.onclick = () => { aiChatClear(saveKey); log.innerHTML = ""; msgs.length = 1; bubble("sys", "已清空这道题的对话记录。"); };
+  if(clr) clr.onclick = () => { chatEpoch++; if(ctrl) ctrl.abort(); busy = false; send.disabled = false; send.textContent = "发送"; history.length = 0; aiChatClear(saveKey); renderChat(); bubble("sys", "已清空这道题的对话记录。"); };
   setTimeout(() => inp.focus(), 60);
 }
 
@@ -6234,11 +6445,13 @@ async function aiChatOnce(messages){
   const key = await vaultGetSecret("aiKey"); if(!key) throw new Error("未保存 API Key（设置 → 密钥与保险库）");
   const f = cfg("ai.format") || "openai"; const base = aiBase(); const model = String(cfg("ai.model") || "").trim();
   if(!model) throw new Error("未选择模型：请先在设置「抓取模型列表」");
+  assertSafeHttpUrlWeb(base, "AI 接口地址");
   const temp = Number(cfg("ai.temperature")) || 0;
   if(f === "qwen"){
     const res = await fetch(base + "/services/aigc/text-generation/generation", { method:"POST",
       headers:{ "Authorization":"Bearer " + key, "Content-Type":"application/json" },
       body: JSON.stringify({ model:model, input:{ messages:messages }, parameters:{ result_format:"message", temperature:temp } }) });
+    assertSafeResponseUrlWeb(res, "AI 接口地址");
     if(!res.ok) throw new Error("qwen API HTTP " + res.status + " " + (await res.text()).slice(0,160));
     const j = await res.json();
     const c = j.output && j.output.choices && j.output.choices[0];
@@ -6247,6 +6460,7 @@ async function aiChatOnce(messages){
   const res = await fetch(base + "/chat/completions", { method:"POST",
     headers:{ "Authorization":"Bearer " + key, "Content-Type":"application/json" },
     body: JSON.stringify({ model:model, messages:messages, stream:false, temperature:temp }) });
+  assertSafeResponseUrlWeb(res, "AI 接口地址");
   if(!res.ok) throw new Error("API HTTP " + res.status + " " + (await res.text()).slice(0,160));
   const j = await res.json();
   const m = j.choices && j.choices[0] && (j.choices[0].message || j.choices[0].delta);
@@ -6401,7 +6615,12 @@ function bindSyncCard(){
     const v = gid("sv-pass").value.trim();
     if(!v){ toast("请先粘贴 WebDAV 密码", "warn"); return; }
     if(!await ensureUnlocked()) return;
-    await vaultPutSecret("davPass", v);
+    try{
+      await vaultPutSecret("davPass", v);
+    }catch(e){
+      toast("保存 WebDAV 密码失败：" + (e && e.message ? e.message : e), "bad", 5200);
+      return;
+    }
     gid("sv-pass").value = "";
     const st = gid("sv-pass-st"); if(st) st.textContent = "已加密保存 ✓";
     toast("WebDAV 密码已保存到本机保险库", "ok");
@@ -6470,7 +6689,13 @@ function bindVaultCard(){
   const kas = gid("v-aikey-save"); if(kas) kas.onclick = async () => {
     const v = gid("v-aikey").value.trim(); if(!v){ toast("请先粘贴 API Key","warn"); return; }
     if(!await ensureUnlocked()) return;
-    await vaultPutSecret("aiKey", v); gid("v-aikey").value = ""; gid("v-aikey-st").textContent = "已加密保存 ✓"; toast("API Key 已加密保存","ok");
+    try{
+      await vaultPutSecret("aiKey", v);
+    }catch(e){
+      toast("保存 API Key 失败：" + (e && e.message ? e.message : e), "bad", 5200);
+      return;
+    }
+    gid("v-aikey").value = ""; gid("v-aikey-st").textContent = "已加密保存 ✓"; toast("API Key 已加密保存","ok");
   };
   const mb = gid("v-models"); if(mb) mb.onclick = async () => {
     mb.disabled = true; mb.textContent = "抓取中…";
@@ -6608,6 +6833,10 @@ function zipSafePathWeb(name){
   if(!name || name.startsWith("/") || name.includes("\\") || name.indexOf("\0") >= 0) return false;
   return !name.split("/").some(p => p === ".." || p === "." || p === "");
 }
+const ZIP_MAX_ENTRIES_WEB = 5000;
+const ZIP_MAX_ENTRY_BYTES_WEB = 64 * 1024 * 1024;
+const ZIP_MAX_TOTAL_BYTES_WEB = 512 * 1024 * 1024;
+const ZIP_MAX_RATIO_WEB = 1000;
 async function zipReadWeb(bytes){
   if(bytes.length < 22) throw new Error("ZIP 文件过短");
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -6620,10 +6849,12 @@ async function zipReadWeb(bytes){
   const total = dv.getUint16(eocd + 10, true);
   const cdSize = dv.getUint32(eocd + 12, true);
   const cdOffset = dv.getUint32(eocd + 16, true);
+  if(total > ZIP_MAX_ENTRIES_WEB) throw new Error("ZIP 条目过多（" + total + " 项，上限 " + ZIP_MAX_ENTRIES_WEB + "）");
   if(cdOffset + cdSize > bytes.length) throw new Error("ZIP 目录越界");
-  const dec = new TextDecoder(); let pos = cdOffset; const out = {};
+  const cdEnd = cdOffset + cdSize;
+  const dec = new TextDecoder(); let pos = cdOffset; const out = {}; let totalUncompressed = 0;
   for(let n=0;n<total;n++){
-    if(dv.getUint32(pos, true) !== 0x02014b50) throw new Error("ZIP 目录项损坏");
+    if(pos + 46 > cdEnd || dv.getUint32(pos, true) !== 0x02014b50) throw new Error("ZIP 目录项损坏");
     const method = dv.getUint16(pos + 10, true);
     const crc = dv.getUint32(pos + 16, true);
     const compSize = dv.getUint32(pos + 20, true);
@@ -6632,19 +6863,30 @@ async function zipReadWeb(bytes){
     const extraLen = dv.getUint16(pos + 30, true);
     const commentLen = dv.getUint16(pos + 32, true);
     const localOff = dv.getUint32(pos + 42, true);
+    if(pos + 46 + nameLen + extraLen + commentLen > cdEnd) throw new Error("ZIP 目录项越界");
     const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
     pos += 46 + nameLen + extraLen + commentLen;
     if(name.endsWith("/")) continue;
     if(!zipSafePathWeb(name)) throw new Error("ZIP 非法路径：" + name);
-    if(dv.getUint32(localOff, true) !== 0x04034b50) throw new Error("ZIP 本地头损坏：" + name);
+    if(uncompSize > ZIP_MAX_ENTRY_BYTES_WEB) throw new Error("ZIP 单个文件过大（" + name + "，" + uncompSize + " 字节，上限 64 MiB）");
+    if(compSize > 0 && uncompSize > compSize * ZIP_MAX_RATIO_WEB + 1024 * 1024) throw new Error("ZIP 压缩比异常，已拒绝解压：" + name);
+    if(localOff + 30 > bytes.length || dv.getUint32(localOff, true) !== 0x04034b50) throw new Error("ZIP 本地头损坏：" + name);
     const lNameLen = dv.getUint16(localOff + 26, true);
     const lExtraLen = dv.getUint16(localOff + 28, true);
     const start = localOff + 30 + lNameLen + lExtraLen;
+    if(start + compSize > bytes.length) throw new Error("ZIP 数据越界：" + name);
     const comp = bytes.subarray(start, start + compSize);
     let raw;
-    if(method === 0) raw = comp.slice();
-    else if(method === 8) raw = await inflateBytesWeb(comp, "deflate-raw");
-    else throw new Error("ZIP 压缩方式不支持：" + method);
+    try{
+      if(method === 0) raw = comp.slice();
+      else if(method === 8) raw = await inflateBytesWeb(comp, "deflate-raw");
+      else throw new Error("ZIP 压缩方式不支持：" + method);
+    }catch(e){
+      throw new Error("ZIP 解压失败：" + name + "（" + (e && e.message ? e.message : e) + "）");
+    }
+    if(raw.length !== uncompSize) throw new Error("ZIP 解压大小与声明不符：" + name);
+    totalUncompressed += raw.length;
+    if(totalUncompressed > ZIP_MAX_TOTAL_BYTES_WEB) throw new Error("ZIP 解压总量超过上限（512 MiB）");
     if(crc32Web(raw) !== crc) throw new Error("ZIP CRC 校验失败：" + name);
     out[name] = raw;
   }
@@ -6696,7 +6938,7 @@ function assetExtWeb(mime){
   }
 }
 function assetCategoryWeb(ownerType, role){ return (ownerType === "wrong_photo" || role === "answerPhoto") ? "answers" : ((ownerType === "question" || role === "questionImage" || role === "explanationImage") ? "questions" : "attachments"); }
-function registerAssetWeb(opts){
+async function registerAssetWeb(opts){
   if(!DB.assets) DB.assets = { assetSchemaVersion:1, items:[] };
   if(!DB.assets.items) DB.assets.items = [];
   let bytes, dataUrl, mime = opts.mimeType || "image/jpeg";
@@ -6707,14 +6949,32 @@ function registerAssetWeb(opts){
   const sha = sha256HexBytesWeb(bytes);
   const originalName = opts.originalName || "";
   const existing = DB.assets.items.find(m => m && m.sha256 === sha && m.role === opts.role && (m.originalName || "") === originalName && (opts.ownerType !== "wrong_photo" || m.ownerRef === (opts.ownerRef || "")));
-  if(existing){ ASSET_MEM[existing.assetId] = dataUrl; return existing; }
+  if(existing){
+    // 已登记过同一资源：确保二进制也落盘后才复用（可能上次写入失败或已被清理）
+    try{
+      await idbPutWeb("assets", { assetId:existing.assetId, dataUrl });
+    }catch(e){
+      toast("图片资源写入本地存储失败（空间不足或 IndexedDB 不可用）：" + (e && e.message ? e.message : e), "bad", 5200);
+      return null;
+    }
+    ASSET_MEM[existing.assetId] = dataUrl;
+    return existing;
+  }
   const assetId = "asset-" + uid("a");
   const cat = opts.category || assetCategoryWeb(opts.ownerType || "attachment", opts.role || "attachment");
   const path = "assets/" + cat + "/" + assetId + "." + assetExtWeb(mime);
   const meta = { assetId, path, ownerType:opts.ownerType || "attachment", ownerRef:opts.ownerRef || "", role:opts.role || "attachment", mimeType:mime, size:bytes.length, sha256:sha, createdAt:isoNow(), originalName, width:0, height:0 };
   DB.assets.items.push(meta);
   ASSET_MEM[assetId] = dataUrl;
-  idbPutWeb("assets", { assetId, dataUrl }).catch(()=>{});
+  try{
+    await idbPutWeb("assets", { assetId, dataUrl });
+  }catch(e){
+    // 先落盘成功再保留 metadata：失败时回滚索引与内存，避免刷新后「有索引无图片」
+    const idx = DB.assets.items.indexOf(meta); if(idx >= 0) DB.assets.items.splice(idx, 1);
+    delete ASSET_MEM[assetId];
+    toast("图片资源写入本地存储失败（空间不足或 IndexedDB 不可用），已撤销登记", "bad", 5200);
+    return null;
+  }
   if(opts.persist !== false) saveDB();
   return meta;
 }
@@ -6727,27 +6987,33 @@ function deleteAssetWeb(assetId){
   idbDeleteWeb("assets", assetId).catch(()=>{});
   saveDB();
 }
-function migrateLegacyAssetsWeb(){
+async function migrateLegacyAssetsWeb(){
   let changed = 0; const re = /data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)/g;
-  DB.papers.forEach(p => {
-    (p.questions || []).forEach(q => {
-      [q.question, q.explanation].forEach(field => {
-        if(!q[field] || String(q[field]).indexOf("data:image/") < 0) return;
-        const before = q[field];
-        q[field] = String(q[field]).replace(re, (m, fmt, b64) => {
+  for(const p of DB.papers){
+    for(const q of (p.questions || [])){
+      for(const field of ["question", "explanation"]){
+        if(!q[field] || String(q[field]).indexOf("data:image/") < 0) continue;
+        const before = String(q[field]); const re2 = new RegExp(re.source, "g");
+        let out = "", last = 0, m; let qChanged = false;
+        while((m = re2.exec(before)) !== null){
+          out += before.slice(last, m.index); last = re2.lastIndex;
+          let replacement = m[0];
           try{
-            const bytes = base64ToBytesWeb(b64);
-            if(!bytes.length) return m;
-            const f = String(fmt).toLowerCase();
-            const mime = f === "png" ? "image/png" : (f === "gif" ? "image/gif" : (f === "webp" ? "image/webp" : "image/jpeg"));
-            const meta = registerAssetWeb({ bytes, mimeType:mime, ownerType:"question", ownerRef:qref(p.id, q.id || ""), role: field === "question" ? "questionImage" : "explanationImage", category:"questions", persist:false });
-            return meta ? ("asset://" + meta.assetId) : m;
-          }catch(e){ return m; }
-        });
-        if(q[field] !== before){ changed++; p.updatedAt = new Date().toISOString(); }
-      });
-    });
-  });
+            const bytes = base64ToBytesWeb(m[2]);
+            if(bytes.length){
+              const f = String(m[1]).toLowerCase();
+              const mime = f === "png" ? "image/png" : (f === "gif" ? "image/gif" : (f === "webp" ? "image/webp" : "image/jpeg"));
+              const meta = await registerAssetWeb({ bytes, mimeType:mime, ownerType:"question", ownerRef:qref(p.id, q.id || ""), role: field === "question" ? "questionImage" : "explanationImage", category:"questions", persist:false });
+              if(meta){ replacement = "asset://" + meta.assetId; qChanged = true; }
+            }
+          }catch(e){ replacement = m[0]; }
+          out += replacement;
+        }
+        out += before.slice(last);
+        if(qChanged && out !== before){ q[field] = out; changed++; p.updatedAt = new Date().toISOString(); }
+      }
+    }
+  }
   if(changed > 0){ saveDB(); toast("已把 " + changed + " 处内嵌图片转为本地资源","ok"); }
   return changed;
 }
@@ -6968,8 +7234,8 @@ function backupDataFilesWeb(assetIndex){
     "data/import-templates.json": DB.importTemplates || {}
   };
 }
-function buildBackupZipWeb(){
-  try{ migrateLegacyAssetsWeb(); }catch(e){}
+async function buildBackupZipWeb(){
+  try{ await migrateLegacyAssetsWeb(); }catch(e){}
   const warnings = [];
   const manifestAssets = []; const assetEntries = []; const filteredItems = [];
   (DB.assets && DB.assets.items || []).slice().sort((a,b) => String(a.path).localeCompare(String(b.path))).forEach(meta => {
@@ -7028,7 +7294,7 @@ async function pruneAutoBackupsWeb(){
   }catch(e){}
 }
 async function createBackupWeb(auto, note){
-  const built = buildBackupZipWeb();
+  const built = await buildBackupZipWeb();
   const fileName = backupFileNameWeb();
   const id = "backup-" + uid("b");
   const record = { id, fileName, createdAt:isoNow(), size:built.bytes.length, appVersion:APP_VERSION_WEB, platform:"html",
@@ -7110,32 +7376,61 @@ async function restoreBackupBytesWeb(bytes){
   try{ parsed = await parseBackupZipWeb(bytes); }
   catch(e){ return { ok:false, message:"备份校验失败：" + e.message }; }
   const p = parsed.payload;
+  const oldDb = clone(DB);
+  const oldMem = Object.assign({}, ASSET_MEM);
+  const newMem = {}; const newAssets = [];
+  for(const meta of (p.assets && p.assets.items) || []){
+    const b = parsed.files[meta.path]; if(!b) continue;
+    const dataUrl = bytesToDataUrlWeb(b, meta.mimeType || "application/octet-stream");
+    newMem[meta.assetId] = dataUrl;
+    newAssets.push({ assetId:meta.assetId, dataUrl });
+  }
+  // 第一步：写入新资源（逐个 await）。失败时恢复被覆盖的旧资源并保留原有数据库与索引
+  const written = [];
   try{
-    await idbClearWeb("assets").catch(()=>{});
-    ASSET_MEM = {};
-    for(const meta of (p.assets && p.assets.items) || []){
-      const b = parsed.files[meta.path]; if(!b) continue;
-      const dataUrl = bytesToDataUrlWeb(b, meta.mimeType || "application/octet-stream");
-      ASSET_MEM[meta.assetId] = dataUrl;
-      await idbPutWeb("assets", { assetId:meta.assetId, dataUrl }).catch(()=>{});
+    for(const a of newAssets){
+      await idbPutWeb("assets", a);
+      written.push(a.assetId);
     }
-    const fresh = defaultDB();
-    fresh.papers = p.papers || []; fresh.wrong = p.wrong || []; fresh.records = p.records || [];
-    fresh.chats = p.chats || {}; fresh.settings = Object.assign(clone(DEFAULT_SETTINGS), p.settings || {});
-    fresh.stats = (DB && DB.stats) || fresh.stats;
-    fresh.study = normalizeStudy(p.study || {});
-    fresh.aiAnalyses = p.aiAnalyses || []; fresh.assets = p.assets || { assetSchemaVersion:1, items:[] };
-    fresh.knowledge = p.knowledge || { knowledgeSchemaVersion:1, points:[], links:{} };
-    fresh.examPlans = p.examPlans || { examPlanSchemaVersion:1, plans:[], activePlanId:"" };
-    fresh.notifications = p.notifications || defaultNotificationsWeb();
-    fresh.questionMerges = p.questionMerges || {}; fresh.importTemplates = p.importTemplates || {};
+  }catch(e){
+    for(const id of written){
+      try{ if(oldMem[id] !== undefined) await idbPutWeb("assets", { assetId:id, dataUrl:oldMem[id] }); else await idbDeleteWeb("assets", id); }catch(_){}
+    }
+    return { ok:false, message:"恢复失败：图片资源写入本地存储失败（" + (e && e.message ? e.message : e) + "），原有数据未改动" };
+  }
+  // 第二步：删除旧索引中不再存在的资源（失败不致命，仅为残留）
+  for(const id of Object.keys(oldMem)){ if(newMem[id] === undefined){ try{ await idbDeleteWeb("assets", id); }catch(e){} } }
+
+  const fresh = defaultDB();
+  fresh.papers = p.papers || []; fresh.wrong = p.wrong || []; fresh.records = p.records || [];
+  fresh.chats = p.chats || {}; fresh.settings = Object.assign(clone(DEFAULT_SETTINGS), p.settings || {});
+  fresh.stats = (DB && DB.stats) || fresh.stats;
+  fresh.study = normalizeStudy(p.study || {});
+  fresh.aiAnalyses = p.aiAnalyses || []; fresh.assets = p.assets || { assetSchemaVersion:1, items:[] };
+  fresh.knowledge = p.knowledge || { knowledgeSchemaVersion:1, points:[], links:{} };
+  fresh.examPlans = p.examPlans || { examPlanSchemaVersion:1, plans:[], activePlanId:"" };
+  fresh.notifications = p.notifications || defaultNotificationsWeb();
+  fresh.questionMerges = p.questionMerges || {}; fresh.importTemplates = p.importTemplates || {};
+  ASSET_MEM = newMem;
+  for(const k of Object.keys(DB)) delete DB[k];
+  Object.assign(DB, fresh);
+  normalizeV16Web();
+  if(saveDB(true) === false){
+    // 主库写盘失败：回滚内存与资源层
     for(const k of Object.keys(DB)) delete DB[k];
-    Object.assign(DB, fresh);
-    normalizeV16Web();
-    saveDB(true);
-    try{ scheduleNotificationsWeb(); }catch(e){}
-    return { ok:true, message:"已从完整备份恢复 " + fresh.papers.length + " 套试卷 / " + fresh.wrong.length + " 条错题 / " + fresh.records.length + " 条记录 / " + ((fresh.assets && fresh.assets.items || []).length) + " 个资源" };
-  }catch(e){ return { ok:false, message:"恢复失败：" + e.message }; }
+    Object.assign(DB, oldDb);
+    ASSET_MEM = oldMem;
+    for(const id of written){
+      try{
+        if(oldMem[id] !== undefined) await idbPutWeb("assets", { assetId:id, dataUrl:oldMem[id] });
+        else await idbDeleteWeb("assets", id);
+      }catch(_){}
+    }
+    for(const id of Object.keys(newMem)){ if(oldMem[id] === undefined){ try{ await idbDeleteWeb("assets", id); }catch(_){} } }
+    return { ok:false, message:"恢复失败：本地存储空间不足，已回滚到恢复前状态" };
+  }
+  try{ scheduleNotificationsWeb(); }catch(e){}
+  return { ok:true, message:"已从完整备份恢复 " + fresh.papers.length + " 套试卷 / " + fresh.wrong.length + " 条错题 / " + fresh.records.length + " 条记录 / " + ((fresh.assets && fresh.assets.items || []).length) + " 个资源" };
 }
 /* ---------- 题目去重与数据检查（与 Swift 端同规则） ---------- */
 const DEDUP_PUNCT = ".,;:!?，。；：！？、（）()【】[]《》<>{}「」『』“”‘’\"'";
@@ -7929,18 +8224,20 @@ async function parsePdfBytesWeb(bytes, fileName){
   if(!drafts.length) return { format:"PDF", drafts, warnings, error:"没有从 PDF 中识别出题目，请检查题号格式或改用粘贴文本导入" };
   return { format:"PDF", drafts, warnings, pendingImages:[], error:null };
 }
-function finalizeDraftImagesWeb(result){
+async function finalizeDraftImagesWeb(result){
   const drafts = result.drafts || [];
-  (result.pendingImages || []).forEach((img, i) => {
-    if(img.draftIndex < 0 || img.draftIndex >= drafts.length) return;
-    const meta = registerAssetWeb({ bytes:img.bytes, mimeType:img.mimeType, ownerType:"import", ownerRef:(result.format || "doc") + ":" + i, role:"questionImage", category:"questions" });
-    if(!meta) return;
+  const imgs = result.pendingImages || [];
+  for(let i=0;i<imgs.length;i++){
+    const img = imgs[i];
+    if(img.draftIndex < 0 || img.draftIndex >= drafts.length) continue;
+    const meta = await registerAssetWeb({ bytes:img.bytes, mimeType:img.mimeType, ownerType:"import", ownerRef:(result.format || "doc") + ":" + i, role:"questionImage", category:"questions" });
+    if(!meta) continue;
     const d = drafts[img.draftIndex];
     if(!d.assetIds) d.assetIds = [];
     if(!d.assetIds.includes(meta.assetId)) d.assetIds.push(meta.assetId);
     const tag = '<img src="asset://' + meta.assetId + '">';
     if(!String(d.question || "").includes("asset://" + meta.assetId)) d.question = String(d.question || "") + "\n" + tag;
-  });
+  }
   return drafts;
 }
 function applyDraftsWeb(drafts, title, subject, duration){
@@ -8770,7 +9067,7 @@ function setupShortcutsWeb(){
 async function initV16(){
   try{ await loadAssetsToMemWeb(); }catch(e){}
   try{ normalizeV16Web(); }catch(e){}
-  try{ migrateLegacyAssetsWeb(); }catch(e){}
+  try{ await migrateLegacyAssetsWeb(); }catch(e){}
   try{ setupMultiTabWeb(); }catch(e){}
   try{ setupShortcutsWeb(); }catch(e){}
   try{ scheduleNotificationsWeb(); }catch(e){}
@@ -8896,7 +9193,7 @@ async function docParseFileWeb(){
       }
     } else result = { format:"", drafts:[], warnings:[], error:"仅支持 .pdf / .docx / .xlsx 文档" };
     st.format = result.format || ""; st.warnings = result.warnings || []; st.pendingImages = result.pendingImages || [];
-    st.drafts = finalizeDraftImagesWeb(result);
+    st.drafts = await finalizeDraftImagesWeb(result);
     st.error = result.error || ""; if(st.error) st.message = st.error;
   }catch(e){ st.error = "解析失败：" + (e && e.message ? e.message : e); }
   st.busy = false;
@@ -9062,7 +9359,7 @@ ROUTES.backup = function(){
   };
   $("#bk-auto").onchange = () => { DB.settings.backup.autoEnabled = $("#bk-auto").checked; saveDB(true); toast(DB.settings.backup.autoEnabled ? "已开启自动备份" : "已关闭自动备份","ok"); };
   $("#bk-keep").onchange = () => { DB.settings.backup.keepCount = Math.max(1, Math.min(20, +$("#bk-keep").value || 3)); saveDB(true); };
-  $("#bk-migrate").onclick = () => { const n = migrateLegacyAssetsWeb(); if(!n) toast("没有需要迁移的内嵌图片","ok"); ROUTES.backup(); };
+  $("#bk-migrate").onclick = async () => { const n = await migrateLegacyAssetsWeb(); if(!n) toast("没有需要迁移的内嵌图片","ok"); ROUTES.backup(); };
 };
 
 /* ---------- 路由：数据检查与去重 ---------- */

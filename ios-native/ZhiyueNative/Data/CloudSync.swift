@@ -188,25 +188,37 @@ extension AppStore {
         do {
             let client = dav
             try await client.ensureDirs()
+            // 上传前先校验全部资源（F-018）：缺失/不可读/SHA 不符直接中止，绝不发布指向缺失资源的 meta 与索引
+            var assetPayloads: [(meta: AssetMeta, data: Data)] = []
+            var assetProblems: [String] = []
+            for meta in assets.items.sorted(by: { $0.path < $1.path }) {
+                guard AssetStore.isValidRelativePath(meta.path) else {
+                    assetProblems.append("非法资源路径：" + meta.assetId)
+                    continue
+                }
+                guard let d = AssetStore.read(relativePath: meta.path), !d.isEmpty else {
+                    assetProblems.append("本地资源读取失败：" + meta.assetId)
+                    continue
+                }
+                if !meta.sha256.isEmpty && HashUtil.sha256Hex(d) != meta.sha256 {
+                    assetProblems.append("本地资源校验失败：" + meta.assetId)
+                    continue
+                }
+                assetPayloads.append((meta, d))
+            }
+            if !assetProblems.isEmpty {
+                throw CloudError.encodeFailed("资源不完整，未写入 meta 与资源索引：" + assetProblems.prefix(5).joined(separator: "；")
+                    + (assetProblems.count > 5 ? " 等共 " + String(assetProblems.count) + " 项" : ""))
+            }
             let tree = try cloudTree()
             var uploadedAssets = 0
-            var warnings: [String] = []
             for (path, text) in tree {
                 // meta.json 最后写入
                 if path == "meta.json" { continue }
                 try await client.put(path, text)
             }
-            for meta in assets.items.sorted(by: { $0.path < $1.path }) where AssetStore.isValidRelativePath(meta.path) {
-                guard let d = AssetStore.read(relativePath: meta.path) else {
-                    warnings.append("本地资源读取失败，未上传：" + meta.assetId)
-                    continue
-                }
-                // 上传前校验本地资源 SHA，发现损坏 / 错配不上传（A34）。
-                if !meta.sha256.isEmpty && HashUtil.sha256Hex(d) != meta.sha256 {
-                    warnings.append("本地资源校验失败，未上传：" + meta.assetId)
-                    continue
-                }
-                try await client.putData(meta.path, d, contentType: meta.mimeType)
+            for pair in assetPayloads {
+                try await client.putData(pair.meta.path, pair.data, contentType: pair.meta.mimeType)
                 uploadedAssets += 1
             }
             if let metaIdx = tree.firstIndex(where: { $0.0 == "meta.json" }) {
@@ -220,7 +232,6 @@ extension AppStore {
             msg += " / " + String(attempts.count) + " 份进度 / " + String(study.userQuestionStates.count) + " 条学习状态"
             msg += " / " + String(study.activeCollections.count) + " 个专题 / " + String(study.reviewStates.count) + " 条复习状态"
             msg += " / " + String(uploadedAssets) + " 个资源"
-            if !warnings.isEmpty { msg += "\n⚠️ " + warnings.prefix(5).joined(separator: "\n⚠️ ") }
             return msg
         } catch {
             return "上传失败（meta.json 未更新，重试可补齐）：" + error.localizedDescription
@@ -242,21 +253,19 @@ extension AppStore {
             func readText(_ path: String) async throws -> String? {
                 try await client.get(path)
             }
-            func decode<T: Decodable>(_ type: T.Type, _ path: String, _ text: String?) -> T? {
+            // 关键数据文件严格解码（F-022）：解析失败/非 UTF-8 直接抛错中止整次合并，绝不留下半合并结果
+            func decode<T: Decodable>(_ type: T.Type, _ path: String, _ text: String?) throws -> T? {
                 guard let text, !text.isEmpty else { return nil }
                 guard let d = text.data(using: .utf8) else {
-                    warnings.append(path + " 不是 UTF-8，已跳过")
-                    return nil
+                    throw NSError(domain: "CloudSync", code: 1, userInfo: [NSLocalizedDescriptionKey: path + " 不是 UTF-8，已中止本次合并"])
                 }
                 do { return try JSONDecoder().decode(T.self, from: d) }
                 catch {
-                    warnings.append(path + " 解析失败，已跳过")
-                    return nil
+                    throw NSError(domain: "CloudSync", code: 2, userInfo: [NSLocalizedDescriptionKey: path + " 解析失败，已中止本次合并：" + error.localizedDescription])
                 }
             }
 
             var addedP = 0, updatedP = 0, addedW = 0, updatedW = 0, addedR = 0, addedC = 0, addedA = 0
-            var anyChanged = false
 
             // 试卷：先在本地副本上合并
             var workingPapers = papers
@@ -265,10 +274,10 @@ extension AppStore {
             var freshPapers: [Paper] = []
             var freshPaperIndex: [String: Int] = [:]
             let idxText = try await readText("papers/index.json")
-            if let list: [CloudPaperIndexItem] = decode([CloudPaperIndexItem].self, "papers/index.json", idxText) {
+            if let list: [CloudPaperIndexItem] = try decode([CloudPaperIndexItem].self, "papers/index.json", idxText) {
                 for it in list where Paper.isValidID(it.id) {
                     let pt = try await readText("papers/" + it.id + ".json")
-                    guard let p: Paper = decode(Paper.self, "papers/" + it.id + ".json", pt), p.id == it.id else { continue }
+                    guard let p: Paper = try decode(Paper.self, "papers/" + it.id + ".json", pt), p.id == it.id else { continue }
                     if let i = paperIndex[p.id] {
                         let local = Clock.date(workingPapers[i].updatedAt) ?? .distantPast
                         let remote = Clock.date(p.updatedAt) ?? .distantPast
@@ -293,7 +302,7 @@ extension AppStore {
             var freshWrong: [WrongItem] = []
             var freshWrongIndex: [String: Int] = [:]
             let wt = try await readText("wrong/wrong-book.json")
-            if let book: CloudWrongBookIn = decode(CloudWrongBookIn.self, "wrong/wrong-book.json", wt) {
+            if let book: CloudWrongBookIn = try decode(CloudWrongBookIn.self, "wrong/wrong-book.json", wt) {
                 for w in book.items {
                     if let i = wrongIndex[w.key] {
                         let merged = Self.mergeWrong(workingWrong[i], w)
@@ -314,7 +323,7 @@ extension AppStore {
             var workingRecords = records
             var recordsChanged = false
             let rt = try await readText("records/records.json")
-            if let list: [ExamRecord] = decode([ExamRecord].self, "records/records.json", rt) {
+            if let list: [ExamRecord] = try decode([ExamRecord].self, "records/records.json", rt) {
                 var seen = Set(workingRecords.map(\.id))
                 var fresh: [ExamRecord] = []
                 for r in list where !seen.contains(r.id) { seen.insert(r.id); fresh.append(r); addedR += 1 }
@@ -329,11 +338,15 @@ extension AppStore {
             var workingChats = chats
             var chatsChanged = false
             let ct = try await readText("chats/chats.json")
-            if let dict: [String: ChatSession] = decode([String: ChatSession].self, "chats/chats.json", ct) {
+            if let dict: [String: ChatSession] = try decode([String: ChatSession].self, "chats/chats.json", ct) {
                 for (k, v) in dict {
                     if let old = workingChats[k] {
-                        if (Clock.date(v.updatedAt) ?? .distantPast) > (Clock.date(old.updatedAt) ?? .distantPast) {
-                            workingChats[k] = v
+                        // 按消息并集合并（F-023）：两台设备各自追加的消息都保留，不再整份会话按 updatedAt 覆盖
+                        let merged = Self.mergeChatSession(old, v)
+                        if merged.turns != old.turns || merged.updatedAt != old.updatedAt
+                            || merged.title != old.title || merged.archived != old.archived
+                            || merged.kind != old.kind || merged.question != old.question {
+                            workingChats[k] = merged
                             chatsChanged = true
                         }
                     } else {
@@ -348,7 +361,7 @@ extension AppStore {
             var workingAttempts = attempts
             var attemptsChanged = false
             let at = try await readText("attempts/attempts.json")
-            if let dict: [String: Attempt] = decode([String: Attempt].self, "attempts/attempts.json", at) {
+            if let dict: [String: Attempt] = try decode([String: Attempt].self, "attempts/attempts.json", at) {
                 let paperIds = Set(workingPapers.map(\.id))
                 for (k, v) in dict where paperIds.contains(v.paperId) {
                     if let old = workingAttempts[k] {
@@ -366,28 +379,28 @@ extension AppStore {
             var studyChanged = false
             var studyTouched = 0
             let uqText = try await readText("study/user-question-states.json")
-            if let list: [UserQuestionState] = decode([UserQuestionState].self, "study/user-question-states.json", uqText) {
+            if let list: [UserQuestionState] = try decode([UserQuestionState].self, "study/user-question-states.json", uqText) {
                 let r = StudyMerge.mergeStates(mergedStudy.userQuestionStates, list)
                 if r.changed { mergedStudy.userQuestionStates = r.states; studyChanged = true; studyTouched += 1 }
             }
             let colText = try await readText("study/collections.json")
-            if let list: [StudyCollection] = decode([StudyCollection].self, "study/collections.json", colText) {
+            if let list: [StudyCollection] = try decode([StudyCollection].self, "study/collections.json", colText) {
                 let r = StudyMerge.mergeCollections(mergedStudy.collections, list)
                 if r.changed { mergedStudy.collections = r.list; studyChanged = true; studyTouched += 1 }
             }
             let itemText = try await readText("study/collection-items.json")
-            if let list: [CollectionItem] = decode([CollectionItem].self, "study/collection-items.json", itemText) {
+            if let list: [CollectionItem] = try decode([CollectionItem].self, "study/collection-items.json", itemText) {
                 let r = StudyMerge.mergeItems(mergedStudy.collectionItems, list)
                 if r.changed { mergedStudy.collectionItems = r.items; studyChanged = true; studyTouched += 1 }
             }
             var remoteReviewStates: [String: ReviewState] = [:]
             let rsText = try await readText("study/review-states.json")
-            if let list: [ReviewState] = decode([ReviewState].self, "study/review-states.json", rsText) {
+            if let list: [ReviewState] = try decode([ReviewState].self, "study/review-states.json", rsText) {
                 for s in list where !s.questionRef.isEmpty { remoteReviewStates[s.questionRef] = s }
             }
             var remoteEvents: [ReviewEvent] = []
             let reText = try await readText("study/review-events.json")
-            if let list: [ReviewEvent] = decode([ReviewEvent].self, "study/review-events.json", reText) {
+            if let list: [ReviewEvent] = try decode([ReviewEvent].self, "study/review-events.json", reText) {
                 remoteEvents = list
             }
             if !remoteReviewStates.isEmpty || !remoteEvents.isEmpty {
@@ -403,14 +416,14 @@ extension AppStore {
                 }
             }
             let planText = try await readText("study/daily-plan.json")
-            if let remotePlan: DailyPlanConfig = decode(DailyPlanConfig.self, "study/daily-plan.json", planText) {
+            if let remotePlan: DailyPlanConfig = try decode(DailyPlanConfig.self, "study/daily-plan.json", planText) {
                 let mergedPlan = StudyMerge.mergePlan(mergedStudy.dailyPlan, remotePlan)
                 if mergedPlan != mergedStudy.dailyPlan {
                     mergedStudy.dailyPlan = mergedPlan; studyChanged = true; studyTouched += 1
                 }
             }
             let dailyText = try await readText("study/daily-records.json")
-            if let list: [DailyStudyRecord] = decode([DailyStudyRecord].self, "study/daily-records.json", dailyText) {
+            if let list: [DailyStudyRecord] = try decode([DailyStudyRecord].self, "study/daily-records.json", dailyText) {
                 let r = StudyMerge.mergeDailyRecords(mergedStudy.dailyRecords, list)
                 if r.changed { mergedStudy.dailyRecords = r.records; studyChanged = true; studyTouched += 1 }
             }
@@ -424,18 +437,18 @@ extension AppStore {
             var mergedAssets = assets
             var v16Changed = false
             let qmText = try await readText("study/question-merges.json")
-            if let list: [QuestionMerge] = decode([QuestionMerge].self, "study/question-merges.json", qmText) {
+            if let list: [QuestionMerge] = try decode([QuestionMerge].self, "study/question-merges.json", qmText) {
                 let r = V16Merge.mergeMerges(mergedMerges, list)
                 if r.changed { mergedMerges = r.map; v16Changed = true }
             }
             let kpText = try await readText("study/knowledge-points.json")
-            if let list: [KnowledgePoint] = decode([KnowledgePoint].self, "study/knowledge-points.json", kpText) {
+            if let list: [KnowledgePoint] = try decode([KnowledgePoint].self, "study/knowledge-points.json", kpText) {
                 var remote = KnowledgeData(); remote.points = list
                 let r = V16Merge.mergeKnowledge(mergedKnowledge, remote)
                 if r.changed { mergedKnowledge = r.data; v16Changed = true }
             }
             let klText = try await readText("study/question-knowledge.json")
-            if let list: [QuestionKnowledgeLink] = decode([QuestionKnowledgeLink].self, "study/question-knowledge.json", klText) {
+            if let list: [QuestionKnowledgeLink] = try decode([QuestionKnowledgeLink].self, "study/question-knowledge.json", klText) {
                 var remote = KnowledgeData()
                 var links: [String: QuestionKnowledgeLink] = [:]
                 for l in list where !l.questionRef.isEmpty { links[l.questionRef] = l }
@@ -444,27 +457,31 @@ extension AppStore {
                 if r.changed { mergedKnowledge = r.data; v16Changed = true }
             }
             let aiText = try await readText("study/ai-analyses.json")
-            if let list: [WrongAnswerAnalysis] = decode([WrongAnswerAnalysis].self, "study/ai-analyses.json", aiText) {
+            if let list: [WrongAnswerAnalysis] = try decode([WrongAnswerAnalysis].self, "study/ai-analyses.json", aiText) {
                 let r = V16Merge.mergeAnalyses(mergedAnalyses, list)
                 if r.changed { mergedAnalyses = r.items; v16Changed = true }
             }
             let epText = try await readText("study/exam-plans.json")
-            if let remote: ExamPlanData = decode(ExamPlanData.self, "study/exam-plans.json", epText) {
+            if let remote: ExamPlanData = try decode(ExamPlanData.self, "study/exam-plans.json", epText) {
                 let r = V16Merge.mergeExamPlans(mergedExamPlans, remote)
                 if r.changed { mergedExamPlans = r.data; v16Changed = true }
             }
             let nfText = try await readText("study/notifications.json")
-            if let remote: NotificationPrefs = decode(NotificationPrefs.self, "study/notifications.json", nfText) {
+            if let remote: NotificationPrefs = try decode(NotificationPrefs.self, "study/notifications.json", nfText) {
                 let r = V16Merge.mergeNotifications(mergedNotifications, remote)
                 if r.changed { mergedNotifications = r.prefs; v16Changed = true }
             }
             let assetText = try await readText("assets/index.json")
-            if let remote: AssetIndex = decode(AssetIndex.self, "assets/index.json", assetText) {
+            if let remote: AssetIndex = try decode(AssetIndex.self, "assets/index.json", assetText) {
                 let r = V16Merge.mergeAssets(mergedAssets, remote)
                 if r.changed { mergedAssets = r.index; v16Changed = true }
                 for meta in mergedAssets.items where AssetStore.isValidRelativePath(meta.path) {
                     if AssetStore.exists(relativePath: meta.path) { continue }
-                    guard let bytes = try await client.getData(meta.path), !bytes.isEmpty else { continue }
+                    guard let bytes = try await client.getData(meta.path), !bytes.isEmpty else {
+                        // 404 / 空文件不再静默跳过（F-019）：写入资源级警告并出现在同步报告中
+                        warnings.append("远端资源缺失（404）或为空，已跳过：" + meta.assetId)
+                        continue
+                    }
                     // 下载资源校验 SHA-256（A34）；不匹配则不入库。
                     if !meta.sha256.isEmpty && HashUtil.sha256Hex(bytes) != meta.sha256 {
                         warnings.append("远端资源校验失败，已跳过：" + meta.assetId)
@@ -474,35 +491,108 @@ extension AppStore {
                         if !meta.originalName.isEmpty, let u = PhotoStore.url(meta.originalName) {
                             try? bytes.write(to: u, options: .atomic)
                         }
+                    } else {
+                        warnings.append("远端资源写入本地失败：" + meta.assetId)
                     }
                 }
             }
 
-            // 全部成功后一次性写回（A04）
-            if addedP > 0 || updatedP > 0 { papers = workingPapers; anyChanged = true }
-            if addedW > 0 || updatedW > 0 { wrong = workingWrong; anyChanged = true }
-            if recordsChanged { records = workingRecords; anyChanged = true }
-            if chatsChanged { chats = workingChats; anyChanged = true }
-            if attemptsChanged { attempts = workingAttempts; anyChanged = true }
-            if studyChanged {
-                study = mergedStudy
-                ensureDefaultCollections()
-                touchStudy()
-                anyChanged = true
-            }
-            if v16Changed {
-                questionMerges = mergedMerges
-                knowledge = mergedKnowledge
-                aiAnalyses = mergedAnalyses
-                examPlans = mergedExamPlans
-                notifications = mergedNotifications
-                assets = mergedAssets
-                AssetStore.setIndex(assets.items)
-                refreshExamPlanStatuses()
-                dataGeneration &+= 1
-                anyChanged = true
-            }
+            // 全部成功后一次性写回（A04）。下载期间其他窗口仍可能修改本地数据，
+            // 提交时以「当前最新本地数据」为基准再合并一次工作结果，避免旧快照覆盖新改动（F-021）。
+            let anyChanged = addedP > 0 || updatedP > 0 || addedW > 0 || updatedW > 0
+                || recordsChanged || chatsChanged || attemptsChanged || studyChanged || v16Changed
             if anyChanged {
+                if addedP > 0 || updatedP > 0 {
+                    var final = papers
+                    var idxByID: [String: Int] = [:]
+                    for (i, p) in final.enumerated() where idxByID[p.id] == nil { idxByID[p.id] = i }
+                    var prepend: [Paper] = []
+                    for p in workingPapers {
+                        if let i = idxByID[p.id] {
+                            let cur = Clock.date(final[i].updatedAt) ?? .distantPast
+                            let inc = Clock.date(p.updatedAt) ?? .distantPast
+                            if inc > cur { final[i] = p }
+                        } else {
+                            idxByID[p.id] = -1
+                            prepend.append(p)
+                        }
+                    }
+                    if !prepend.isEmpty { final.insert(contentsOf: prepend.reversed(), at: 0) }
+                    papers = final
+                }
+                if addedW > 0 || updatedW > 0 {
+                    var final = wrong
+                    var idxByKey: [String: Int] = [:]
+                    for (i, w) in final.enumerated() where idxByKey[w.key] == nil { idxByKey[w.key] = i }
+                    var prepend: [WrongItem] = []
+                    for w in workingWrong {
+                        if let i = idxByKey[w.key] {
+                            let m = Self.mergeWrong(final[i], w)
+                            if m != final[i] { final[i] = m }
+                        } else {
+                            idxByKey[w.key] = -1
+                            prepend.append(w)
+                        }
+                    }
+                    if !prepend.isEmpty { final.insert(contentsOf: prepend.reversed(), at: 0) }
+                    wrong = final
+                }
+                if recordsChanged {
+                    var final = records
+                    let seen = Set(final.map(\.id))
+                    let extra = workingRecords.filter { !seen.contains($0.id) }
+                    if !extra.isEmpty {
+                        final.append(contentsOf: extra)
+                        final.sort { (Clock.date($0.endAt) ?? .distantPast) > (Clock.date($1.endAt) ?? .distantPast) }
+                    }
+                    records = final
+                }
+                if chatsChanged {
+                    var final = chats
+                    for (k, v) in workingChats {
+                        if let old = final[k] {
+                            let m = Self.mergeChatSession(old, v)
+                            if m.turns != old.turns || m.updatedAt != old.updatedAt
+                                || m.title != old.title || m.archived != old.archived
+                                || m.kind != old.kind || m.question != old.question { final[k] = m }
+                        } else {
+                            final[k] = v
+                        }
+                    }
+                    chats = final
+                }
+                if attemptsChanged {
+                    var final = attempts
+                    for (k, v) in workingAttempts where final[k] == nil || v.savedAt > final[k]!.savedAt { final[k] = v }
+                    attempts = final
+                }
+                if studyChanged {
+                    var st = study
+                    st.userQuestionStates = StudyMerge.mergeStates(st.userQuestionStates, Array(mergedStudy.userQuestionStates.values)).states
+                    st.collections = StudyMerge.mergeCollections(st.collections, mergedStudy.collections).list
+                    st.collectionItems = StudyMerge.mergeItems(st.collectionItems, Array(mergedStudy.collectionItems.values)).items
+                    let rr = StudyMerge.mergeReview(localEvents: st.reviewEvents, remoteEvents: mergedStudy.reviewEvents,
+                                                    localStates: st.reviewStates, remoteStates: Array(mergedStudy.reviewStates.values))
+                    st.reviewEvents = rr.events
+                    st.reviewStates = rr.states
+                    st.dailyPlan = StudyMerge.mergePlan(st.dailyPlan, mergedStudy.dailyPlan)
+                    st.dailyRecords = StudyMerge.mergeDailyRecords(st.dailyRecords, Array(mergedStudy.dailyRecords.values)).records
+                    study = st
+                    ensureDefaultCollections()
+                    touchStudy()
+                }
+                if v16Changed {
+                    questionMerges = V16Merge.mergeMerges(questionMerges, Array(mergedMerges.values)).map
+                    knowledge = V16Merge.mergeKnowledge(knowledge, mergedKnowledge).data
+                    aiAnalyses = V16Merge.mergeAnalyses(aiAnalyses, mergedAnalyses).items
+                    examPlans = V16Merge.mergeExamPlans(examPlans, mergedExamPlans).data
+                    notifications = V16Merge.mergeNotifications(notifications, mergedNotifications).prefs
+                    assets = V16Merge.mergeAssets(assets, mergedAssets).index
+                    AssetStore.setIndex(assets.items)
+                    refreshExamPlanStatuses()
+                }
+                // 任何类别有变化都递增 dataGeneration，打开中的答题页/搜索能感知外部更新（F-020）
+                dataGeneration &+= 1
                 invalidateSearchCache()
                 save()
             }
@@ -535,5 +625,25 @@ extension AppStore {
         m.photos = Array(Set(a.photos + b.photos)).sorted()
         m.updatedAt = aNew ? a.updatedAt : b.updatedAt
         return m
+    }
+
+    /// AI 会话按消息并集合并（F-023）：同一会话在两台设备各自追加的消息都保留，不丢任何一边。
+    private static func mergeChatSession(_ a: ChatSession, _ b: ChatSession) -> ChatSession {
+        let ta = Clock.date(a.updatedAt) ?? .distantPast
+        let tb = Clock.date(b.updatedAt) ?? .distantPast
+        var out = ta >= tb ? a : b
+        var seen = Set<String>()
+        var turns: [AIChatMessage] = []
+        func key(_ m: AIChatMessage) -> String {
+            (m.turnId ?? "") + "\u{1F}" + m.role + "\u{1F}" + String(m.failed) + "\u{1F}" + m.content
+        }
+        for m in a.turns + b.turns {
+            let k = key(m)
+            if seen.insert(k).inserted { turns.append(m) }
+        }
+        out.turns = turns
+        // 元数据（标题/归档/题目快照）沿用更新时间较晚的一边；更新时间取两者较晚者，保证后续上传能覆盖旧端
+        out.updatedAt = ta >= tb ? a.updatedAt : b.updatedAt
+        return out
     }
 }

@@ -124,6 +124,8 @@ final class AppStore {
     @ObservationIgnored private var saveRunning = false
     /// 写盘期间又攒了新的改动：这一轮写完立刻再排一次。
     @ObservationIgnored private var saveDirty = false
+    /// 等待下一次写盘真正落盘结果的调用方（F-053：设置保存提示不再靠固定 sleep 猜测）。
+    @ObservationIgnored private var saveWaiters: [CheckedContinuation<String?, Never>] = []
 
     /// 派生数据缓存（科目列表 / 题目总数 / 试卷 ID 索引），按 papersRevision 判断是否过期。
     @ObservationIgnored private var subjectsCache: [String] = []
@@ -229,9 +231,16 @@ final class AppStore {
             try? "1".write(to: DataFile.seededFlagURL, atomically: true, encoding: .utf8)
             save()
         }
+        let quarantined = paperStore.reduce(0) { $0 + $1.quarantinedQuestions.count }
+        if quarantined > 0 {
+            let msg = "有 " + String(quarantined) + " 道题目无法识别或已损坏，已原样保留（导出备份不会丢失）。"
+            loadNotice = msg
+            toast(msg)
+        }
         if let note = r.brokenNote {
-            loadNotice = note + "。可在「设置 → 从备份文件恢复」找回；恢复前请不要再录入新题目。"
-            toast(loadNotice)
+            let broken = note + "。可在「设置 → 从备份文件恢复」找回；恢复前请不要再录入新题目。"
+            loadNotice = loadNotice.isEmpty ? broken : loadNotice + " " + broken
+            toast(broken)
         }
         if saveAfterLoad {
             saveAfterLoad = false
@@ -283,8 +292,26 @@ final class AppStore {
                 } else if me.saveError != nil {
                     me.saveError = nil
                 }
-                if me.saveDirty { me.save() }
+                if me.saveDirty {
+                    me.save()
+                } else {
+                    // 没有后续写盘了：唤醒等待落盘结果的调用方（成功返回 nil，失败返回原因）
+                    let waiters = me.saveWaiters
+                    me.saveWaiters.removeAll()
+                    let err = failure.map { "保存失败：" + $0 }
+                    for w in waiters { w.resume(returning: err) }
+                }
             }
+        }
+    }
+
+    /// 发起保存并等待本次（含排队中的后续）写盘真正完成；返回 nil 表示成功，否则为失败原因（F-053）。
+    func saveAndWait() async -> String? {
+        if saveLocked { return "数据写入已暂停，请先处理损坏的 data.json" }
+        save()
+        return await withCheckedContinuation { cont in
+            saveWaiters.append(cont)
+            // 极端兜底：若 save() 因 isLoading 只排了队，等加载完成触发的 save() 完成时会正常唤醒 waiter。
         }
     }
 
@@ -927,14 +954,34 @@ final class AppStore {
         return s
     }
 
-    /// 后台编码整库 JSON（145）：避免导出时主线程构建大文本。
+    /// 后台编码整库 JSON（145）：避免导出时主线程构建大文本；同时携带全部资源 blob（F-012）。
     func backupTextAsync() async -> String {
-        let payload = DataPayload(papers: paperStore, wrong: wrongStore, records: records, settings: settings,
-                                  chats: chats, attempts: attempts, study: study, assets: assets,
-                                  knowledge: knowledge, aiAnalyses: aiAnalyses, examPlans: examPlans,
-                                  notifications: notifications, questionMerges: questionMerges,
-                                  importTemplates: importTemplates)
+        let papersSnap = paperStore
+        let wrongSnap = wrong
+        let recordsSnap = records
+        let settingsSnap = settings
+        let chatsSnap = chats
+        let attemptsSnap = attempts
+        let studySnap = study
+        let assetsSnap = assets
+        let knowledgeSnap = knowledge
+        let aiAnalysesSnap = aiAnalyses
+        let examPlansSnap = examPlans
+        let notificationsSnap = notifications
+        let questionMergesSnap = questionMerges
+        let importTemplatesSnap = importTemplates
         return await Task.detached(priority: .userInitiated) {
+            // 与同步 backupText() 保持同一份完整 payload：后台线程收集资源文件，不阻塞主线程
+            var blobs: [String: String] = [:]
+            for meta in assetsSnap.items where AssetStore.isValidRelativePath(meta.path) {
+                guard let d = AssetStore.read(relativePath: meta.path), !d.isEmpty else { continue }
+                blobs[meta.assetId] = d.base64EncodedString()
+            }
+            let payload = DataPayload(papers: papersSnap, wrong: wrongSnap, records: recordsSnap, settings: settingsSnap,
+                                      chats: chatsSnap, attempts: attemptsSnap, study: studySnap, assets: assetsSnap,
+                                      knowledge: knowledgeSnap, aiAnalyses: aiAnalysesSnap, examPlans: examPlansSnap,
+                                      notifications: notificationsSnap, questionMerges: questionMergesSnap,
+                                      importTemplates: importTemplatesSnap, assetBlobs: blobs)
             let e = JSONEncoder()
             e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             guard let d = try? e.encode(payload), let s = String(data: d, encoding: .utf8) else { return "{}" }

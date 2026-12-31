@@ -2,6 +2,7 @@
 #include <stdlib.h>
 
 #include "../interpreter.h"
+#include "../../zyc_sandbox.h"
 
 
 static int Stdlib_ZeroValue = 0;
@@ -48,27 +49,28 @@ void StdlibStrtoul(struct ParseState *Parser, struct Value *ReturnValue,
 void StdlibMalloc(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = malloc(Param[0]->Val->Integer);
+    /* F-036：走带累计上限的沙箱堆分配器 */
+    ReturnValue->Val->Pointer = zyc_heap_malloc((size_t)Param[0]->Val->Integer);
 }
 
 void StdlibCalloc(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = calloc(Param[0]->Val->Integer,
-        Param[1]->Val->Integer);
+    ReturnValue->Val->Pointer = zyc_heap_calloc((size_t)Param[0]->Val->Integer,
+        (size_t)Param[1]->Val->Integer);
 }
 
 void StdlibRealloc(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = realloc(Param[0]->Val->Pointer,
-        Param[1]->Val->Integer);
+    ReturnValue->Val->Pointer = zyc_heap_realloc(Param[0]->Val->Pointer,
+        (size_t)Param[1]->Val->Integer);
 }
 
 void StdlibFree(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    free(Param[0]->Val->Pointer);
+    zyc_heap_free(Param[0]->Val->Pointer);
 }
 
 void StdlibRand(struct ParseState *Parser, struct Value *ReturnValue,
@@ -98,7 +100,8 @@ void StdlibExit(struct ParseState *Parser, struct Value *ReturnValue,
 void StdlibGetenv(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = getenv(Param[0]->Val->Pointer);
+    /* F-035：不向解释程序暴露宿主环境变量（HOME 等） */
+    ReturnValue->Val->Pointer = zyc_sandbox_getenv(Param[0]->Val->Pointer);
 }
 
 void StdlibSystem(struct ParseState *Parser, struct Value *ReturnValue,

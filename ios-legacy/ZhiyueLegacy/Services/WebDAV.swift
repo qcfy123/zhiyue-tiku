@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// 同步失败的四类原因，按「用户能不能自己修好」分开：
 /// 地址写错、凭据不对、服务器明确拒绝（带状态码和响应片段）、根本没连上。
@@ -7,6 +8,7 @@ enum DavError: LocalizedError {
     case auth
     case http(Int, String)
     case network(String)
+    case insecure(String)
 
     var errorDescription: String? {
         switch self {
@@ -18,7 +20,77 @@ enum DavError: LocalizedError {
             return "服务器返回 " + String(code) + (detail.isEmpty ? "" : "：" + detail)
         case .network(let detail):
             return detail
+        case .insecure(let detail):
+            return detail
         }
+    }
+}
+
+/// 网络安全底线（与原生版同规则，F-033）：默认只走 HTTPS；http 明文仅放行明确的局域网地址
+/// （RFC1918 私有 IPv4、回环、链路本地、IPv6 ULA/回环/链路本地、localhost、*.local、无点主机名）。
+enum NetSafety {
+    static func isLocalHost(_ host: String) -> Bool {
+        var h = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if h.hasPrefix("[") && h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+        while h.hasSuffix(".") { h.removeLast() }
+        guard !h.isEmpty else { return false }
+        if h == "localhost" || h.hasSuffix(".local") { return true }
+        if !h.contains(".") && !h.contains(":") { return true }
+        if isIPv4Literal(h) { return isLocalIPv4(h) }
+        if h.contains(":") { return isLocalIPv6(h) }
+        return false
+    }
+
+    private static func isIPv4Literal(_ h: String) -> Bool {
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { p in
+            !p.isEmpty && p.count <= 3 && p.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+    }
+
+    private static func isLocalIPv4(_ host: String) -> Bool {
+        var addr = in_addr()
+        guard inet_pton(AF_INET, host, &addr) == 1 else { return false }
+        let b = withUnsafeBytes(of: &addr) { Array($0) }
+        guard b.count == 4 else { return false }
+        switch b[0] {
+        case 10: return true
+        case 127: return true
+        case 169: return b[1] == 254
+        case 172: return (16...31).contains(b[1])
+        case 192: return b[1] == 168
+        default: return false
+        }
+    }
+
+    private static func isLocalIPv6(_ host: String) -> Bool {
+        var addr = in6_addr()
+        guard inet_pton(AF_INET6, host, &addr) == 1 else { return false }
+        let b = withUnsafeBytes(of: &addr) { Array($0) }
+        guard b.count == 16 else { return false }
+        if b[0...14].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }
+        if b[0...9].allSatisfy({ $0 == 0 }), b[10] == 0xff, b[11] == 0xff {
+            return isLocalIPv4("\(b[12]).\(b[13]).\(b[14]).\(b[15])")
+        }
+        if (b[0] & 0xfe) == 0xfc { return true }
+        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return true }
+        return false
+    }
+
+    static func plaintextBlockReason(_ url: URL, label: String = "服务器地址") -> String? {
+        guard url.scheme?.lowercased() == "http", let host = url.host, !isLocalHost(host) else { return nil }
+        return label + "是公网 http 明文地址，账号密码会不加密传输，已阻止请求。请改用 https；局域网 IP 或 .local 地址可继续用 http。"
+    }
+
+    static func httpWarning(_ base: String) -> String? {
+        let s = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let u = URL(string: s), u.scheme?.lowercased() == "http", let host = u.host else { return nil }
+        if isLocalHost(host) {
+            return "当前为局域网 http 明文连接：密码不加密传输，请仅在可信局域网内使用。"
+        }
+        return "公网地址必须使用 https：http 明文会泄露账号密码，请求将被阻止。"
     }
 }
 
@@ -53,17 +125,29 @@ struct WebDAVClient {
         s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? s
     }
 
-    func url(path: String) -> URL? {
-        // 根地址尾部斜杠全部去掉，后面统一用 "/" 拼段，避免出现 "//"。
+    /// 路径段安全校验（F-034）：拒绝 .、..、反斜杠、百分号（编码后的分隔符）与控制字符。
+    static func safeSegment(_ s: String) -> Bool {
+        if s.isEmpty || s == "." || s == ".." { return false }
+        if s.contains("\\") || s.contains("%") { return false }
+        return !s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    /// 目标服务器地址（不含代理包装），供明文检查用；任何路径段非法都整体拒绝。
+    private func directURL(path: String) -> URL? {
         var host = base
         while host.hasSuffix("/") { host.removeLast() }
         guard !host.isEmpty else { return nil }
 
-        // root 在前、调用方给的路径在后；空段丢掉，"a//b" 与 "a/b" 落到同一个地址。
         var target = host
         for seg in (root.split(separator: "/") + path.split(separator: "/")) where !seg.isEmpty {
+            guard WebDAVClient.safeSegment(String(seg)) else { return nil }
             target += "/" + WebDAVClient.enc(String(seg))
         }
+        return URL(string: target)
+    }
+
+    func url(path: String) -> URL? {
+        guard var target = directURL(path: path)?.absoluteString else { return nil }
 
         if !proxy.isEmpty {
             // 目标地址整体按 query 规则再转一次，否则代理会把其中的 & ? 当成自己的参数。
@@ -104,8 +188,21 @@ struct WebDAVClient {
     private func send(_ method: String, _ path: String, body: Data?,
                       contentType: String?, timeout: TimeInterval,
                       completion: @escaping (Result<(Int, Data), Error>) -> Void) {
+        guard let direct = directURL(path: path) else {
+            deliver(.failure(DavError.badURL), completion)
+            return
+        }
+        // 明文阻止（F-033）：目标地址与代理地址都检查，Basic 凭据绝不经公网 http 发送
+        if let why = NetSafety.plaintextBlockReason(direct) {
+            deliver(.failure(DavError.insecure(why)), completion)
+            return
+        }
         guard let target = url(path: path) else {
             deliver(.failure(DavError.badURL), completion)
+            return
+        }
+        if let why = NetSafety.plaintextBlockReason(target, label: proxy.isEmpty ? "服务器地址" : "代理地址") {
+            deliver(.failure(DavError.insecure(why)), completion)
             return
         }
 
@@ -140,15 +237,17 @@ struct WebDAVClient {
         }.resume()
     }
 
-    /// 建目录。201 = 新建成功；405 / 301 = 目录已存在；200 / 204 / 409 也都放过——
-    /// 各家服务端对「已存在」和「父目录还没建」的返回码并不统一，一律当成功处理。
+    /// 建目录。201 = 新建成功；405 / 301 = 目录已存在；200 / 204 也算成功。
+    /// F-029：409 表示上级目录不存在（或服务端拒绝创建），不再误报成功。
     func mkcol(_ path: String, completion: @escaping (Result<Void, Error>) -> Void) {
         send("MKCOL", path, body: nil, contentType: nil, timeout: 25) { result in
             switch result {
             case .success(let (code, body)):
                 switch code {
-                case 200, 201, 204, 301, 405, 409:
+                case 200, 201, 204, 301, 405:
                     completion(.success(()))
+                case 409:
+                    completion(.failure(DavError.http(409, "上级目录不存在或尚未创建")))
                 default:
                     completion(.failure(DavError.http(code, WebDAVClient.text(body))))
                 }
@@ -231,11 +330,12 @@ struct WebDAVClient {
         }
         send("PROPFIND", "meta.json", body: nil, contentType: nil, timeout: 25) { result in
             switch result {
-            case .success(let (code, _)):
+            case .success(let (code, body)):
                 if code == 207 || code == 200 || code == 404 {
                     completion(.success("可达：" + target.absoluteString))
                 } else {
-                    completion(.success("响应 " + String(code) + "：" + target.absoluteString))
+                    // F-030：非预期状态码一律报失败，UI 用实际状态码给出原因
+                    completion(.failure(DavError.http(code, "探测失败：" + target.absoluteString)))
                 }
             case .failure(let error):
                 completion(.failure(error))

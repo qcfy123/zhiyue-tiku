@@ -4,6 +4,7 @@
 #include <inttypes.h>
 
 #include "../interpreter.h"
+#include "../../zyc_sandbox.h"
 
 #define MAX_FORMAT (80)
 #define MAX_SCANF_ARGS (10)
@@ -464,14 +465,15 @@ int StdioBaseScanf(struct ParseState *Parser, FILE *Stream, char *StrIn,
 void StdioFopen(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = fopen(Param[0]->Val->Pointer,
+    /* F-035：解释程序禁止直接访问宿主文件系统 */
+    ReturnValue->Val->Pointer = zyc_sandbox_fopen(Param[0]->Val->Pointer,
         Param[1]->Val->Pointer);
 }
 
 void StdioFreopen(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = freopen(Param[0]->Val->Pointer,
+    ReturnValue->Val->Pointer = zyc_sandbox_freopen(Param[0]->Val->Pointer,
         Param[1]->Val->Pointer, Param[2]->Val->Pointer);
 }
 
@@ -511,13 +513,13 @@ void StdioFgets(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioRemove(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = remove(Param[0]->Val->Pointer);
+    ReturnValue->Val->Integer = zyc_sandbox_remove(Param[0]->Val->Pointer);
 }
 
 void StdioRename(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Integer = rename(Param[0]->Val->Pointer,
+    ReturnValue->Val->Integer = zyc_sandbox_rename(Param[0]->Val->Pointer,
         Param[1]->Val->Pointer);
 }
 
@@ -530,7 +532,7 @@ void StdioRewind(struct ParseState *Parser, struct Value *ReturnValue,
 void StdioTmpfile(struct ParseState *Parser, struct Value *ReturnValue,
     struct Value **Param, int NumArgs)
 {
-    ReturnValue->Val->Pointer = tmpfile();
+    ReturnValue->Val->Pointer = zyc_sandbox_tmpfile();
 }
 
 void StdioClearerr(struct ParseState *Parser, struct Value *ReturnValue,
