@@ -48,7 +48,7 @@ final class TodayDashboardViewModel {
     var refreshing = false
     /// 已完成的刷新键（置于 ObservationIgnored，避免仅因键变化触发多余重绘）。
     @ObservationIgnored private var lastKey = ""
-    @ObservationIgnored private var trendTask: Task<Void, Never>?
+    @ObservationIgnored private var trendTask: Task<([ZYDayAccuracy], Int, [ZYWeakPointStat]), Never>?
 
     init(store: AppStore) {
         self.store = store
@@ -557,13 +557,14 @@ private struct TodayDashboardPage: View {
     // MARK: - 备考信息
 
     private func examPlanCard(_ s: DailyPlanSnapshot) -> some View {
-        NavigationLink { ExamPlanListView() } label: {
+        let daysText: String = s.examDaysLeft.map { " · 距考试 " + String($0) + " 天" } ?? ""
+        let info: String = s.examPhaseLabel + " · 今日 " + String(s.totalTasks) + " 题" + daysText
+        return NavigationLink { ExamPlanListView() } label: {
             HStack(spacing: 12) {
                 ZYIconBadge(icon: "calendar", size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(s.examPlanName).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(s.examPhaseLabel + " · 今日 " + String(s.totalTasks) + " 题" + (s.examDaysLeft.map { " · 距考试 " + String($0) + " 天" } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(info).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 if let days = s.examDaysLeft {
