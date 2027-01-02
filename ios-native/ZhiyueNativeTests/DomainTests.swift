@@ -32,7 +32,7 @@ final class DomainTests: XCTestCase {
     func testGraderShortManualNeedsHumanReview() {
         var cfg = GradingCfg()
         cfg.shortMode = "manual"
-        let q = Question(id: "s1", type: .short, question: "简述光合作用", answer: "叶绿体把光能转化为化学能", score: 10)
+        let q = Question(id: "s1", type: .shortAnswer, question: "简述光合作用", answer: "叶绿体把光能转化为化学能", score: 10)
         let r = Grader(cfg).grade(q, "植物利用光能合成有机物")
         XCTAssertTrue(r.needManual)
         XCTAssertNil(r.correct)
@@ -40,7 +40,7 @@ final class DomainTests: XCTestCase {
 
     // MARK: - 复习调度
 
-    func testReviewScheduleProgressionAndReplay() {
+    func testReviewScheduleProgressionAndReplay() throws {
         let t = Date(timeIntervalSince1970: 1_780_000_000)
         let s0 = ReviewScheduler.freshState(questionRef: "paper-1:q1")
         let r1 = ReviewScheduler.schedule(current: s0, rating: .good, reviewedAt: t)
@@ -59,12 +59,12 @@ final class DomainTests: XCTestCase {
 
         // 事件重放与顺序计算得到同一状态
         let events = [r1.event, r2.event, r3.event]
-        let replayed = ReviewScheduler.replay(events: events)
-        XCTAssertEqual(replayed?.stage, r3.state.stage)
-        XCTAssertEqual(replayed?.intervalDays, r3.state.intervalDays)
-        XCTAssertEqual(replayed?.easeFactor, r3.state.easeFactor, accuracy: 0.0001)
-        XCTAssertEqual(replayed?.lapseCount, r3.state.lapseCount)
-        XCTAssertEqual(replayed?.nextReviewAt, r3.state.nextReviewAt)
+        let replayed = try XCTUnwrap(ReviewScheduler.replay(events: events))
+        XCTAssertEqual(replayed.stage, r3.state.stage)
+        XCTAssertEqual(replayed.intervalDays, r3.state.intervalDays)
+        XCTAssertEqual(replayed.easeFactor, r3.state.easeFactor, accuracy: 0.0001)
+        XCTAssertEqual(replayed.lapseCount, r3.state.lapseCount)
+        XCTAssertEqual(replayed.nextReviewAt, r3.state.nextReviewAt)
     }
 
     // MARK: - 搜索
@@ -158,7 +158,7 @@ final class DomainTests: XCTestCase {
                                             now: Date(timeIntervalSince1970: 1_780_000_000))
         let parsed = try BackupArchive.parseAndValidate(zip)
         XCTAssertEqual(parsed.manifest.appVersion, "1.7.0")
-        XCTAssertEqual(parsed.manifest.counts.papers, 2)
+        XCTAssertEqual(parsed.manifest.data.counts.papers, 2)
         XCTAssertEqual(parsed.files[meta.path], bytes)
         XCTAssertEqual(PayloadDigest.digest(parsed.payload), PayloadDigest.digest(p))
     }
