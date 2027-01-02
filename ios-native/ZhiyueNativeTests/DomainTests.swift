@@ -153,6 +153,8 @@ final class DomainTests: XCTestCase {
                              ownerType: "question", ownerRef: "paper-1:q1", role: "questionImage",
                              mimeType: "image/jpeg", size: bytes.count,
                              sha256: HashUtil.sha256Hex(bytes), createdAt: Fixtures.t0)
+        // 数据里的资源元数据必须与备份中的实际内容哈希一致（恢复端会校验这一点）
+        p.assets.items = [meta]
         let zip = try BackupArchive.makeZip(payload: p, assets: [(meta: meta, data: bytes)],
                                             appVersion: "1.7.0", platform: "ios",
                                             now: Date(timeIntervalSince1970: 1_780_000_000))
