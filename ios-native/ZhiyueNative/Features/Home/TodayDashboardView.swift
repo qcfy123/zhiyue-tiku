@@ -14,35 +14,37 @@ struct TodayDashboardView: View {
     }
 }
 
+/// 首页继续学习条目（文件级 Sendable 类型，供后台任务使用）。
+struct ZYAttemptPaper: Identifiable, Sendable {
+    let attempt: Attempt
+    let paper: Paper
+    var id: String { attempt.id }
+}
+
+struct ZYDayAccuracy: Identifiable, Sendable {
+    var id: String
+    var label: String
+    var value: Double?
+    var graded: Int
+}
+
+struct ZYWeakPointStat: Identifiable, Sendable {
+    var id: String
+    var name: String
+    var count: Int
+}
+
 @MainActor
 @Observable
 final class TodayDashboardViewModel {
-    struct AttemptPaper: Identifiable {
-        let attempt: Attempt
-        let paper: Paper
-        var id: String { attempt.id }
-    }
-
-    struct DayAccuracy: Identifiable {
-        var id: String
-        var label: String
-        var value: Double?
-        var graded: Int
-    }
-
-    struct WeakPoint: Identifiable {
-        var id: String
-        var name: String
-        var count: Int
-    }
 
     private let store: AppStore
 
     var snapshot: DailyPlanSnapshot?
-    var attempts: [AttemptPaper] = []
-    var trend: [DayAccuracy] = []
+    var attempts: [ZYAttemptPaper] = []
+    var trend: [ZYDayAccuracy] = []
     var gradedTotal = 0
-    var weakPoints: [WeakPoint] = []
+    var weakPoints: [ZYWeakPointStat] = []
     var refreshing = false
     /// 已完成的刷新键（置于 ObservationIgnored，避免仅因键变化触发多余重绘）。
     @ObservationIgnored private var lastKey = ""
@@ -73,7 +75,7 @@ final class TodayDashboardViewModel {
             .sorted { $0.savedAt > $1.savedAt }
             .compactMap { a in
                 guard let p = papers.first(where: { $0.id == a.paperId }) else { return nil }
-                return AttemptPaper(attempt: a, paper: p)
+                return ZYAttemptPaper(attempt: a, paper: p)
             }
         let records = store.records
         let wrongRefs = Set(store.wrong.filter { !$0.mastered }.map { QuestionRef.make($0.paperId, $0.question.id) })
@@ -83,9 +85,9 @@ final class TodayDashboardViewModel {
         let resolvedRefs = Dictionary(uniqueKeysWithValues: wrongRefs.map { ($0, RefMerge.resolve($0, merges)) })
 
         trendTask?.cancel()
-        let task = Task.detached(priority: .userInitiated) { () -> ([DayAccuracy], Int, [WeakPoint]) in
+        let task = Task.detached(priority: .userInitiated) { () -> ([ZYDayAccuracy], Int, [ZYWeakPointStat]) in
             // 近 7 次已判分作答的正确率（时间顺序）
-            var days: [DayAccuracy] = []
+            var days: [ZYDayAccuracy] = []
             var gradedSum = 0
             let recent = records.prefix(7).reversed()
             let formatter = DateFormatter()
@@ -95,7 +97,7 @@ final class TodayDashboardViewModel {
                 gradedSum += graded.count
                 let val: Double? = graded.isEmpty ? nil : Double(graded.filter { $0.correct == true }.count) / Double(graded.count)
                 let lbl = Clock.date(r.endAt).map { formatter.string(from: $0) } ?? String(i + 1)
-                days.append(DayAccuracy(id: r.id, label: lbl, value: val, graded: graded.count))
+                days.append(ZYDayAccuracy(id: r.id, label: lbl, value: val, graded: graded.count))
             }
             // 薄弱知识点：未掌握错题按知识点计数取前 3
             let active = points.filter { !$0.isDeleted }
@@ -106,9 +108,9 @@ final class TodayDashboardViewModel {
                     counts[pid, default: 0] += 1
                 }
             }
-            let weak = active.compactMap { p -> WeakPoint? in
+            let weak = active.compactMap { p -> ZYWeakPointStat? in
                 guard let c = counts[p.id], c > 0 else { return nil }
-                return WeakPoint(id: p.id, name: p.name, count: c)
+                return ZYWeakPointStat(id: p.id, name: p.name, count: c)
             }
             .sorted { $0.count > $1.count }
             return (Array(days), gradedSum, Array(weak.prefix(3)))

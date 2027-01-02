@@ -481,7 +481,7 @@ private struct SettingsPage: View {
             if vm.restoring {
                 HStack(spacing: 8) { ProgressView(); Text("正在恢复备份…").font(.footnote).foregroundColor(.secondary) }
             }
-            GlassNote(text: "恢复到本机会覆盖当前的题库、错题与记录。手机连电脑时，也可以在「文件」App → 我的 iPhone → 智阅题库 里直接看到 data.json。",
+            GlassNote(text: "恢复到本机会覆盖当前的题库、错题与记录。手机连电脑时，也可以在「文件」App → 我的 iPhone → 智阅题库 里查看 SQLite 主库与本机备份文件（data.json 为旧版兼容导出）。",
                       divider: true)
             if !vm.loadNotice.isEmpty {
                 GlassNote(text: vm.loadNotice, divider: true, tone: pal.warn)

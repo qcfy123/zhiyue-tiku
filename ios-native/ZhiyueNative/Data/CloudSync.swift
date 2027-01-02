@@ -158,7 +158,7 @@ extension AppStore {
         lines.append("① 后端：" + (cfg.provider == "webdav" ? "WebDAV" : "本机目录"))
         if cfg.provider != "webdav" {
             lines.append("本机目录：" + DataFile.directory.path)
-            lines.append("数据文件：data.json（可在「文件」App → 我的 iPhone → 智阅题库 → tiku 里取）")
+            lines.append("数据主库：zhiyue.sqlite（SQLite，可在「文件」App → 我的 iPhone → 智阅题库 → tiku 里取；data.json 仅作导入导出与兼容交换）")
             return lines.joined(separator: "\n")
         }
         if cfg.davBase.trimmingCharacters(in: .whitespaces).isEmpty {
