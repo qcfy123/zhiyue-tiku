@@ -151,10 +151,21 @@ final class AppStore {
 
     static var dir: URL { DataFile.directory }
 
+    // MARK: - 存储
+
+    /// 权威主存储后端：SQLite（GRDB）；只有数据库损坏且旧 JSON 可用时才回退旧后端。
+    @ObservationIgnored private var backend: PayloadBackend?
+    /// 当前存储名称（设置页「数据与存储」展示）。
+    private(set) var storageLabel = "SQLite"
+    /// 最近一次 JSON→SQLite 迁移报告（诊断用）。
+    private(set) var migrationReport: MigrationReport?
+    /// 已就绪的仓储集合（数据库后端时非 nil）：新页面 / 用例通过协议读取数据，不直接碰数据库。
+    private(set) var repositories: AppRepositories?
+
     // MARK: - 生命周期
 
     init() {
-        // 大文件读取与 JSON 解码放到后台，完成后一次性回主线程更新界面。
+        // 打开数据库 / 迁移 / 加载全部在后台，完成后一次性回主线程更新界面。
         Task.detached(priority: .userInitiated) { [weak self] in
             let result = Self.readDataFromDisk()
             guard let self else { return }
@@ -162,34 +173,35 @@ final class AppStore {
         }
     }
 
-    /// 后台读盘结果：成功时为 payload，解析失败时为留档说明 / 是否锁写。
+    /// 后台加载结果：成功时为 payload，解析失败时为留档说明 / 是否锁写。
     private struct LoadResult: Sendable {
+        var backend: PayloadBackend
         var payload: DataPayload?
         var brokenNote: String?
         var locked = false
+        var migration: MigrationReport?
+        var usedDatabase = true
     }
 
     private nonisolated static func readDataFromDisk() -> LoadResult {
-        var out = LoadResult()
-        guard FileManager.default.fileExists(atPath: DataFile.dataURL.path) else { return out }
-        do {
-            let data = try Data(contentsOf: DataFile.dataURL)
-            out.payload = try JSONDecoder().decode(DataPayload.self, from: data)
-        } catch {
-            // 解析失败绝不能当空库继续写盘：先把原文件改名留档，再决定后续。
-            let archived = DataFile.archiveBroken()
-            if let name = archived.name {
-                out.brokenNote = "data.json 解析失败，原文件已另存为 " + name
-            } else {
-                out.locked = true
-                out.brokenNote = "data.json 解析失败，且无法另存（" + (archived.error ?? "未知错误") + "），已暂停写入以免覆盖"
-            }
-        }
-        return out
+        let boot = StoreLauncher.boot()
+        return LoadResult(backend: boot.backend, payload: boot.payload, brokenNote: boot.brokenNote,
+                          locked: boot.locked, migration: boot.migration, usedDatabase: boot.usedDatabase)
     }
 
     /// 回到主线程一次性应用后台加载结果，再做旧数据迁移与首次示例题库写入。
     private func applyLoaded(_ r: LoadResult) {
+        backend = r.backend
+        storageLabel = r.backend.label
+        migrationReport = r.migration
+        if let grdb = r.backend as? GRDBPayloadBackend {
+            repositories = .grdb(grdb.db)
+        } else {
+            repositories = nil
+        }
+        if !r.usedDatabase {
+            loadNotice = "当前使用兼容 JSON 模式存储：本地数据库暂不可用，数据仍完整保存在 data.json。"
+        }
         if let p = r.payload {
             paperStore = p.papers
             papersRevision &+= 1
@@ -268,19 +280,21 @@ final class AppStore {
                                   knowledge: knowledge, aiAnalyses: aiAnalyses, examPlans: examPlans,
                                   notifications: notifications, questionMerges: questionMerges,
                                   importTemplates: importTemplates)
-        let url = DataFile.dataURL
+        let revisions: [String: Int] = [
+            PayloadRevisionKey.papers: papersRevision,
+            PayloadRevisionKey.wrong: wrongRevision,
+            PayloadRevisionKey.records: recordsRevision
+        ]
+        let backend = self.backend
         WidgetBridge.update(store: self)
         NotificationScheduler.refreshThrottled(store: self)
         saveQueue.async { [weak self] in
             var failure: String?
-            if let data = try? JSONEncoder().encode(payload) {
-                do {
-                    try data.write(to: url, options: .atomic)
-                } catch {
-                    failure = error.localizedDescription
-                }
-            } else {
-                failure = "数据编码失败"
+            do {
+                guard let backend else { throw PersistenceError.writeFailed("本地存储尚未就绪") }
+                try backend.save(payload, revisions: revisions)
+            } catch {
+                failure = error.localizedDescription
             }
             Task { @MainActor in
                 guard let me = self else { return }

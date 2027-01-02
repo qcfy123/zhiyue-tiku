@@ -121,9 +121,41 @@ struct AIClient {
 
     // MARK: - 对话
 
-    /// 流式对话（SSE）。标 @MainActor：await 回来之后 onDelta 仍在主线程调用。
+    /// 流式对话事件：SSE 增量 / 结束。
+    enum StreamEvent: Sendable {
+        case delta(String)
+        case done
+    }
+
+    /// 事件流：SSE 读取与解析在后台任务完成，主线程只消费增量（避免每个 token 回主线程解析）。
+    /// 取消迭代（任务取消 / 提前退出）会终止底层 URLSession 读取任务。
+    nonisolated func streamChat(_ messages: [AIChatMessage]) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) { [self] in
+                do {
+                    try await self.runStream(messages) { event in
+                        continuation.yield(event)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// 流式对话（兼容旧调用方）：内部消费事件流，onDelta 回到调用方所在的 MainActor。
     @MainActor
     func chat(_ messages: [AIChatMessage], onDelta: @escaping (String) -> Void) async throws {
+        for try await event in streamChat(messages) {
+            if Task.isCancelled { throw CancellationError() }
+            if case .delta(let d) = event { onDelta(d) }
+        }
+    }
+
+    private nonisolated func runStream(_ messages: [AIChatMessage],
+                                       emit: @escaping @Sendable (StreamEvent) -> Void) async throws {
         if key.isEmpty { throw AIError.noKey }
         if model.isEmpty { throw AIError.noModel }
 
@@ -167,18 +199,22 @@ struct AIClient {
                 if payload == "[DONE]" { break }
                 if let d = AIClient.delta(payload, format: cfg.format) {
                     accumulated += d
-                    onDelta(d)
+                    emit(.delta(d))
                 }
             } else if !t.isEmpty {
                 plain += line
             }
         }
         // 收到 [DONE] 不代表回答正文有效：累计正文必须非空才算成功（012）。
-        if !accumulated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        if !accumulated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            emit(.done)
+            return
+        }
         // 有的网关不按 SSE 走：整段 JSON 也认。
         if let whole = AIClient.whole(plain, format: cfg.format),
            !whole.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            onDelta(whole)
+            emit(.delta(whole))
+            emit(.done)
             return
         }
         throw AIError.empty

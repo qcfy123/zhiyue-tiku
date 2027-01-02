@@ -294,11 +294,24 @@ final class AITutorViewModel {
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             var acc = ""
+            // 流式增量批量刷新：SSE 解析在后台，界面最多约 60ms 更新一次，长回答不刷爆 SwiftUI。
+            let clock = ContinuousClock()
+            var lastFlush = clock.now
             do {
-                try await client.chat(msgs) { d in
-                    guard token == self.requestToken, slot < self.bubbles.count else { return }
-                    acc += d
-                    self.bubbles[slot].text = acc
+                for try await event in client.streamChat(msgs) {
+                    if Task.isCancelled { throw CancellationError() }
+                    guard token == self.requestToken else { return }
+                    switch event {
+                    case .delta(let d):
+                        acc += d
+                        let now = clock.now
+                        if now - lastFlush >= .milliseconds(60) {
+                            lastFlush = now
+                            if slot < self.bubbles.count { self.bubbles[slot].text = acc }
+                        }
+                    case .done:
+                        break
+                    }
                 }
                 guard token == self.requestToken else { return }
                 let final = acc.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,0 +1,59 @@
+name: Native 测试与构建校验
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/verify-native.yml'
+  pull_request:
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/verify-native.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: 构建并运行 Native 单元测试
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示 Xcode 版本
+        run: xcodebuild -version
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          cd ios-native
+          xcodegen generate
+          ls -l ZhiyueTikuNative.xcodeproj
+
+      - name: 运行 Native 单元测试（Simulator）
+        run: |
+          cd ios-native
+          DEST=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)
+          pick=None
+          for runtime, devs in d.get('devices', {}).items():
+              if 'iOS' not in runtime: continue
+              for dev in devs:
+                  if dev.get('isAvailable') and 'iPhone' in dev.get('name',''):
+                      pick=dev['name']; break
+              if pick: break
+          print(pick or '')
+          ")
+          if [ -z "$DEST" ]; then echo "no iPhone simulator available"; xcrun simctl list devices available; exit 1; fi
+          echo "destination: platform=iOS Simulator,name=$DEST"
+          xcodebuild -project ZhiyueTikuNative.xcodeproj \
+            -scheme ZhiyueNative \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,name=$DEST" \
+            -derivedDataPath build-tests \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            test

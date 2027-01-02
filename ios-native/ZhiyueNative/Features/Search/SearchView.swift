@@ -82,6 +82,7 @@ private struct SearchPage: View {
             QuizView(paper: run.paper, mode: run.mode, source: run.source)
         }
         .task(id: vm.indexKey) { await vm.loadIndex() }
+        .task(id: vm.filterKey) { await vm.refreshResults() }
     }
 
     private var searchBar: some View {

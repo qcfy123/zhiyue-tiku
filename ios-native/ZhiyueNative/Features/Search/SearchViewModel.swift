@@ -18,10 +18,15 @@ final class SearchViewModel {
     /// 点「开始练习」后生成的临时练习，非 nil 时推入答题页。
     var run: BuiltPractice?
 
+    /// 异步筛选结果：由 refreshResults() 在后台计算后写回，界面只读这里。
+    private(set) var results: [QuestionSearchItem] = []
+    /// 正在按新条件筛选（视图显示「正在更新结果」，旧结果不会被当成新命中）。
+    private(set) var resultsUpdating = false
+
     @ObservationIgnored private var cachedItems: [QuestionSearchItem] = []
     @ObservationIgnored private var cachedItemsKey = ""
-    @ObservationIgnored private var cachedResults: [QuestionSearchItem] = []
-    @ObservationIgnored private var cachedResultsKey = ""
+    @ObservationIgnored private var resultsKey = ""
+    @ObservationIgnored private var filterSeq = 0
     @ObservationIgnored private var cachedTags: [String] = []
     @ObservationIgnored private var cachedTagsRevision = -1
     var loadingIndex = true
@@ -89,9 +94,11 @@ final class SearchViewModel {
         if cachedItemsKey != key || cachedItems.isEmpty {
             cachedItems = items
             cachedItemsKey = key
-            cachedResultsKey = ""
+            resultsKey = ""
         }
         loadingIndex = false
+        // 索引到位后立刻按当前筛选条件算一次结果，避免停留在空列表。
+        await refreshResults()
     }
 
     var allItems: [QuestionSearchItem] {
@@ -101,21 +108,59 @@ final class SearchViewModel {
         return cachedItems
     }
 
-    var results: [QuestionSearchItem] {
-        let items = allItems
+    /// 当前筛选条件指纹（视图用 `.task(id:)` 驱动后台筛选）。
+    var filterKey: String {
+        let q = effectiveQuery()
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        return revisionsKey + "|" + String(q.hashValue) + "|" + (collectionId ?? "") + "|" + String(minute)
+    }
+
+    private func effectiveQuery() -> QuestionSearchQuery {
         var q = query
         if favoriteOnly { q.favorite = "yes" }
-        let now = Date()
-        let refs: Set<String>? = collectionId.map { Set(store.collectionRefs($0)) }
-        // 精确到分钟的缓存键：同一分钟内数据版本变化会失效，跨分钟到期状态也会刷新（016）。
-        let minute = Int(now.timeIntervalSince1970 / 60)
-        let key = revisionsKey + "|" + String(q.hashValue) + "|" + String(minute)
-            + "|" + (collectionId ?? "")
-        if cachedResultsKey != key {
-            cachedResults = QuestionSearchEngine.filter(items, query: q, now: now, collectionRefs: refs)
-            cachedResultsKey = key
+        return q
+    }
+
+    private func refsForFilter() -> Set<String>? {
+        collectionId.map { Set(store.collectionRefs($0)) }
+    }
+
+    /// 后台筛选：只接受仍与当前条件 / 数据版本一致的结果，过期任务不回写。
+    func refreshResults() async {
+        let key = filterKey
+        if resultsKey == key { return }
+        let items = allItems
+        guard !items.isEmpty else {
+            results = []
+            resultsKey = key
+            resultsUpdating = false
+            return
         }
-        return cachedResults
+        let q = effectiveQuery()
+        let refs = refsForFilter()
+        let now = Date()
+        filterSeq &+= 1
+        let seq = filterSeq
+        resultsUpdating = true
+        let filtered = await Task.detached(priority: .userInitiated) {
+            QuestionSearchEngine.filter(items, query: q, now: now, collectionRefs: refs)
+        }.value
+        guard !Task.isCancelled, seq == filterSeq, filterKey == key else { return }
+        results = filtered
+        resultsKey = key
+        resultsUpdating = false
+    }
+
+    /// 用户点「开始练习」时若结果尚未刷新，同步按当前条件补算一次，保证练的是眼前筛选。
+    private func resultsForAction() -> [QuestionSearchItem] {
+        let key = filterKey
+        if resultsKey == key { return results }
+        let q = effectiveQuery()
+        let now = Date()
+        let out = QuestionSearchEngine.filter(allItems, query: q, now: now, collectionRefs: refsForFilter())
+        results = out
+        resultsKey = key
+        return out
     }
 
     var subjects: [String] { store.allSubjects }
@@ -201,7 +246,7 @@ final class SearchViewModel {
             title = "专项练习"
         }
         let filters = query.toPracticeFilter()
-        run = PracticeBuilder.build(items: results, kind: kind, filters: filters,
+        run = PracticeBuilder.build(items: resultsForAction(), kind: kind, filters: filters,
                                     collectionId: collectionId ?? "", title: title,
                                     limit: 0, order: "original", mode: mode)
         if run == nil { store.toast("没有可练习的题目") }
