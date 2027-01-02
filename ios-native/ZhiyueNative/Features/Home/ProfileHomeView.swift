@@ -107,8 +107,7 @@ struct ProfileHomeView: View {
             Text("日常读写使用本机 SQLite 数据库；JSON / ZIP / WebDAV 保留为导入导出与跨端同步的兼容格式，网页版与旧版仍可直接读取备份。")
                 .font(.caption).foregroundStyle(.secondary)
             if let r = store.migrationReport {
-                Text("上次迁移：" + (r.state == "completed" ? "成功" : r.state) + " · " + (r.finishedAt ?? r.startedAt)
-                     + " · 原 data.json 备份为 " + (r.backupFile ?? "—"))
+                Text(migrationLine(r))
                     .font(.caption2).foregroundStyle(.secondary)
                 if let err = r.error, !err.isEmpty {
                     Text("失败原因：" + err).font(.caption2).foregroundStyle(pal.bad)
@@ -121,6 +120,13 @@ struct ProfileHomeView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .zyCard()
+    }
+
+    private func migrationLine(_ r: MigrationReport) -> String {
+        let stateText: String = r.state == "completed" ? "成功" : r.state
+        let when: String = r.finishedAt ?? r.startedAt
+        let backup: String = r.backupFile ?? "—"
+        return "上次迁移：" + stateText + " · " + when + " · 原 data.json 备份为 " + backup
     }
 
     // MARK: - 分组

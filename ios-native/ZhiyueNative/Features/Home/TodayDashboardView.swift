@@ -150,6 +150,7 @@ private struct TodayDashboardPage: View {
     @State private var reviewVM: ReviewViewModel?
     @State private var showImport = false
     @State private var showSearch = false
+    @State private var showReport = false
     /// 首页卡片显隐偏好（仅本机 UI 偏好，不进入数据契约 / 同步）。
     @AppStorage("zy.home.hiddenCards") private var hiddenCards = ""
 
@@ -235,6 +236,9 @@ private struct TodayDashboardPage: View {
         }
         .sheet(isPresented: $showImport) {
             ImportView().environment(\.flowBG, false)
+        }
+        .sheet(isPresented: $showReport) {
+            ReportView().environment(\.flowBG, false)
         }
         .sheet(isPresented: $showSearch) {
             NavigationStack {
@@ -493,11 +497,28 @@ private struct TodayDashboardPage: View {
         .accessibilityLabel(title)
     }
 
+    private var feedbackSubtitle: String {
+        if vm.gradedTotal < 10 {
+            return "数据不足：已判分作答 " + String(vm.gradedTotal) + " 题，累计 10 题以上展示趋势"
+        }
+        return "近 " + String(vm.trend.count) + " 次作答正确率"
+    }
+
+    private func accuracyPct(_ d: ZYDayAccuracy) -> String {
+        guard let v = d.value else { return "—" }
+        return String(format: "%.0f%%", v * 100)
+    }
+
+    private func accuracyAX(_ d: ZYDayAccuracy) -> String {
+        guard let v = d.value else { return d.label + " 没有判分" }
+        return d.label + " 正确率 " + String(format: "%.0f%%", v * 100)
+    }
+
     // MARK: - 学习反馈
 
     private var feedbackCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ZYSectionHeader(title: "学习反馈", subtitle: vm.gradedTotal < 10 ? "数据不足：已判分作答 " + String(vm.gradedTotal) + " 题，累计 10 题以上展示趋势" : "近 " + String(vm.trend.count) + " 次作答正确率")
+            ZYSectionHeader(title: "学习反馈", subtitle: feedbackSubtitle)
             if vm.gradedTotal < 10 {
                 HStack(spacing: 8) {
                     Image(systemName: "chart.bar").foregroundStyle(.secondary)
@@ -517,26 +538,27 @@ private struct TodayDashboardPage: View {
                                 }
                             }
                             .frame(height: 46)
-                            Text(d.value.map { String(format: "%.0f%%", $0 * 100) } ?? "—")
+                            Text(accuracyPct(d))
                                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(.secondary)
                             Text(d.label).font(.system(size: 9)).foregroundStyle(.tertiary).lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
                         .accessibilityElement(children: .combine)
-                        .accessibilityLabel(d.label + " " + (d.value.map { String(format: "正确率 %.0f%%", $0 * 100) } ?? "没有判分"))
+                        .accessibilityLabel(accuracyAX(d))
                     }
                 }
             }
             Divider().overlay(pal.line)
             HStack(spacing: 12) {
                 ZYStat(value: String(snap?.streakDays ?? 0) + " 天", label: "连续学习")
-                NavigationLink { ReportView() } label: {
+                Button { showReport = true } label: {
                     HStack(spacing: 4) {
                         Text("学习报告").font(.footnote.weight(.semibold)).foregroundStyle(pal.primary)
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(pal.primary)
                     }
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             if !vm.weakPoints.isEmpty {

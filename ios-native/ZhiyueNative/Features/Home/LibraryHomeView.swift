@@ -150,10 +150,15 @@ private struct LibraryHomePage: View {
 
     // MARK: - 页头 / 搜索
 
+    private var headerSubtitle: String {
+        let papersPart = String(vm.papers.count) + " 套试卷"
+        let questionsPart = String(vm.totalQuestions) + " 题"
+        let accuracyPart = "平均正确率 " + String(format: "%.0f%%", vm.accuracy * 100)
+        return papersPart + " · " + questionsPart + " · " + accuracyPart
+    }
+
     private var header: some View {
-        ZYPageHeader(title: "题库",
-                     subtitle: String(vm.papers.count) + " 套试卷 · " + String(vm.totalQuestions) + " 题 · 平均正确率 "
-                        + String(format: "%.0f%%", vm.accuracy * 100))
+        ZYPageHeader(title: "题库", subtitle: headerSubtitle)
     }
 
     private var searchEntry: some View {
